@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 303
+#define FW89_API_COUNT 320
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -318,6 +318,23 @@ struct fw89_api {
 	fw89_screen *(*fw89_file_pick)(fw89_app *app, const struct fw89_folder_pick *def, void *ctx);
 	int (*fw89_ui_gap)(int gap);
 	void (*fw89_error)(const char *text);
+	int (*fw89_radio_list)(struct fw89_radio_station **rows, size_t *count);
+	int (*fw89_radio_save)(const struct fw89_radio_station *station);
+	int (*fw89_radio_remove)(int64_t id);
+	struct fw89_stream_state (*fw89_stream_status)(void);
+	int (*fw89_stream_play)(const char *owner, const char *url, const char *title);
+	int (*fw89_stream_play_queue)(const char *owner, const struct fw89_session_item *items, unsigned count, unsigned index);
+	int (*fw89_stream_queue_item)(const char *owner, unsigned index, struct fw89_session_item *out);
+	int (*fw89_stream_jump)(const char *owner, unsigned index);
+	int (*fw89_stream_command)(enum fw89_stream_command cmd);
+	void (*fw89_stream_refresh_queue)(const char *owner);
+	void (*fw89_stream_stop)(const char *owner);
+	bool (*fw89_stream_release)(void);
+	fw89_screen *(*fw89_screen_replace)(fw89_screen *s, const struct fw89_screen_def *def, void *ctx);
+	bool (*fw89_screen_visible)(const fw89_screen *s);
+	int (*fw89_text_height)(int style);
+	void (*fw89_surface_text)(struct fw89_surface *surf, int x, int y, int style, uint16_t color, const char *utf8);
+	void (*fw89_editor_insert)(fw89_screen *s, const char *text);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -628,4 +645,21 @@ struct fw89_api {
 		fw89_file_pick, \
 		fw89_ui_gap, \
 		fw89_error, \
+		fw89_radio_list, \
+		fw89_radio_save, \
+		fw89_radio_remove, \
+		fw89_stream_status, \
+		fw89_stream_play, \
+		fw89_stream_play_queue, \
+		fw89_stream_queue_item, \
+		fw89_stream_jump, \
+		fw89_stream_command, \
+		fw89_stream_refresh_queue, \
+		fw89_stream_stop, \
+		fw89_stream_release, \
+		fw89_screen_replace, \
+		fw89_screen_visible, \
+		fw89_text_height, \
+		fw89_surface_text, \
+		fw89_editor_insert, \
 	}

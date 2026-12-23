@@ -364,6 +364,8 @@ add_library(fw89_sdk_impl STATIC
 	"${exports_c}"
 	src/api_table.c
 	src/audio.c
+	src/internet_radio.c
+	src/stream.c
 	src/cell.c
 	src/bluetooth.c
 	src/fs.c

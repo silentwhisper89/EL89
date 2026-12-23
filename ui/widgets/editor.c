@@ -277,6 +277,10 @@ void ui_editor_insert(fw89_screen *s, const char *sym) {
 		redraw(s);
 }
 
+void fw89_editor_insert(fw89_screen *s, const char *text) {
+	ui_editor_insert(s, text);
+}
+
 const struct mt *ui_editor_mt(fw89_screen *s) {
 	struct ui_editor *e = ed_of(s);
 	return e ? &e->m : NULL;

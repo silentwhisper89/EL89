@@ -39,3 +39,10 @@ void fw89_surface_blit(
         struct fw89_surface *surf, int x, int y, const uint16_t *src, int w, int h, int stride);
 /* A one-pixel line from x0, y0 to x1, y1, both ends included. */
 void fw89_surface_line(struct fw89_surface *surf, int x0, int y0, int x1, int y1, uint16_t color);
+
+/* Text on a surface, with the interface's own fonts (enum fw89_text_style in fw89/ui.h), at the
+   top of the font's line box. Drawn with the glyphs' own advances; clips to the surface.
+   (SDK 0.70) */
+int fw89_text_height(int style);
+void fw89_surface_text(struct fw89_surface *surf, int x, int y, int style, uint16_t color,
+        const char *utf8);

@@ -20,12 +20,14 @@
  *   fw89_device 2 629ce86d3353
  *   fw89_emoji_font 1 b2856369c98d
  *   fw89_key 1 abd335658623
+ *   fw89_radio_station 1 bb40e80692eb
  *   fw89_java_status 1 27c1bfccf4dc
  *   fw89_java_options 1 b99e979e321a
  *   fw89_song 1 3271ced5432f
  *   fw89_media_group 1 b5dd91bcee73
  *   fw89_media_status 1 b16fc547ffcb
  *   fw89_now 1 e037bffdd3fd
+ *   fw89_session_item 1 293f6cc46dca
  *   fw89_picture_info 1 4d29616522ce
  *   fw89_picture_opts 1 c74f6d74b43a
  *   fw89_picture 1 a61c53c197ca
@@ -33,6 +35,7 @@
  *   fw89_settings_def 1 83400885e817
  *   fw89_sms 1 e3b5d3280b36
  *   fw89_broadcast 1 79bf72905107
+ *   fw89_stream_state 1 a745b17cf599
  *   fw89_datetime 1 7c5706ca3d92
  *   fw89_row 1 acfb2bd51ba0
  *   fw89_editor_def 1 5321dc5c7a43
@@ -50,7 +53,7 @@
 #define FW89_STR_(x) #x
 #define FW89_STR(x)  FW89_STR_(x)
 
-#define FW89_ABI_COUNT 38
+#define FW89_ABI_COUNT 41
 #define FW89_ABI_STRUCTS \
 	"fw89_app_def:" FW89_STR(FW89_STRUCT_V_APP_DEF) "," \
 	"fw89_screen_def:" FW89_STR(FW89_STRUCT_V_SCREEN_DEF) "," \
@@ -68,12 +71,14 @@
 	"fw89_device:" FW89_STR(FW89_STRUCT_V_DEVICE) "," \
 	"fw89_emoji_font:" FW89_STR(FW89_STRUCT_V_EMOJI_FONT) "," \
 	"fw89_key:" FW89_STR(FW89_STRUCT_V_KEY) "," \
+	"fw89_radio_station:" FW89_STR(FW89_STRUCT_V_RADIO_STATION) "," \
 	"fw89_java_status:" FW89_STR(FW89_STRUCT_V_JAVA_STATUS) "," \
 	"fw89_java_options:" FW89_STR(FW89_STRUCT_V_JAVA_OPTIONS) "," \
 	"fw89_song:" FW89_STR(FW89_STRUCT_V_SONG) "," \
 	"fw89_media_group:" FW89_STR(FW89_STRUCT_V_MEDIA_GROUP) "," \
 	"fw89_media_status:" FW89_STR(FW89_STRUCT_V_MEDIA_STATUS) "," \
 	"fw89_now:" FW89_STR(FW89_STRUCT_V_NOW) "," \
+	"fw89_session_item:" FW89_STR(FW89_STRUCT_V_SESSION_ITEM) "," \
 	"fw89_picture_info:" FW89_STR(FW89_STRUCT_V_PICTURE_INFO) "," \
 	"fw89_picture_opts:" FW89_STR(FW89_STRUCT_V_PICTURE_OPTS) "," \
 	"fw89_picture:" FW89_STR(FW89_STRUCT_V_PICTURE) "," \
@@ -81,6 +86,7 @@
 	"fw89_settings_def:" FW89_STR(FW89_STRUCT_V_SETTINGS_DEF) "," \
 	"fw89_sms:" FW89_STR(FW89_STRUCT_V_SMS) "," \
 	"fw89_broadcast:" FW89_STR(FW89_STRUCT_V_BROADCAST) "," \
+	"fw89_stream_state:" FW89_STR(FW89_STRUCT_V_STREAM_STATE) "," \
 	"fw89_datetime:" FW89_STR(FW89_STRUCT_V_DATETIME) "," \
 	"fw89_row:" FW89_STR(FW89_STRUCT_V_ROW) "," \
 	"fw89_editor_def:" FW89_STR(FW89_STRUCT_V_EDITOR_DEF) "," \

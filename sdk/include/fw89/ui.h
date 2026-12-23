@@ -311,6 +311,8 @@ struct fw89_editor_def {
 
 /* The multi-tap editor as a screen of its own (doc/ui/README.md, "Multi-tap editor"). */
 fw89_screen *fw89_editor_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
+/* Insert text at the cursor of the editor shown by s. (SDK 0.70) */
+void fw89_editor_insert(fw89_screen *s, const char *text);
 
 /* Copy UTF-8 text to the volatile prose clipboard. */
 int fw89_copy_text(const char *text);

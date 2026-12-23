@@ -17,7 +17,10 @@
 #include <fw89/icons.h>
 #include <fw89/input.h>
 #include <fw89/java.h>
+#include <fw89/internet_radio.h>
 #include <fw89/media.h>
+#include <fw89/package_media.h>
+#include <fw89/stream.h>
 #include <fw89/picture.h>
 #include <fw89/program.h>
 #include <fw89/settings.h>

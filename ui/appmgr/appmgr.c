@@ -633,6 +633,27 @@ fw89_screen *fw89_screen_push(fw89_app *app, const struct fw89_screen_def *def, 
 	return ui_screen_push_with(app, def, ctx, NULL);
 }
 
+fw89_screen *fw89_screen_replace(
+        fw89_screen *s, const struct fw89_screen_def *def, void *ctx) {
+	if (!s || !s->app || s->app->top != s || !def)
+		return NULL;
+	fw89_screen *next = lv_malloc_zeroed(sizeof(*next));
+	if (!next)
+		return NULL;
+	*next = (fw89_screen){.def = def, .ctx = ctx, .app = s->app, .below = s->below,
+		.ret = s->ret, .sk_icon = FW89_ICON_NONE};
+	s->app->top = next;
+	if (built == s)
+		built = NULL;
+	ui_screen_free(s);
+	show_front();
+	return next;
+}
+
+bool fw89_screen_visible(const fw89_screen *s) {
+	return built == s && s->obj;
+}
+
 void fw89_screen_pop(fw89_screen *s) {
 	struct fw89_app *a = s->app;
 	if (!a || a->top != s)
