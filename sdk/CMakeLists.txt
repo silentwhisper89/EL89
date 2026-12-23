@@ -243,7 +243,7 @@ if(FW89_VIDEO_FFMPEG_PACKAGE AND TARGET fw89_ffmpeg)
 	# About 60 KiB of SDRAM while the library is open on SGOLD2. See doc/video.md.
 	set(ffmpeg_hot)
 	set(ffmpeg_hot_args)
-	if(FW89_BOARD MATCHES "^sgold2-")
+	if(FW89_BOARD MATCHES "^sgold2-" OR FW89_BOARD MATCHES "^(el71|e71)$")
 		set(ffmpeg_hot "${FW89_ROOT}/third_party/ffmpeg/package/sgold2.hot")
 		set(ffmpeg_hot_args --hot "${ffmpeg_hot}")
 	endif()

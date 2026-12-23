@@ -96,7 +96,7 @@ function(fw89_add_layer dir layer)
 endfunction()
 set(FW89_ROOT_THIRD_PARTY "${FW89_ROOT}/third_party")
 
-if(FW89_BOARD MATCHES "^sgold2-")
+if(FW89_BOARD MATCHES "^sgold2-" OR FW89_BOARD STREQUAL "el71" OR FW89_BOARD STREQUAL "e71")
 	add_library(fw89_usb STATIC hal/src/usb/usb.c)
 	target_include_directories(fw89_usb PRIVATE hal/include hal/regs "${FW89_OUT}/gen"
 		third_party/bsp third_party/bsp/lib/gen platform/include)

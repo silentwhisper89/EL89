@@ -12,8 +12,10 @@ phones = ["el71", "s75", "s68", "s66", "s65", "cx65", "cx70", "m65", "c75", "me7
 
 # id: the image header's board field (8 bytes; tools/fw89img/README.md). An image of one board
 # uses the board's name and carries its flash map; an image of several carries none.
+# EL89: EL71 builds as its own image. The E71/EL71 shared image embeds stock resources of both
+# phones and this tree has only the EL71 fullflash; "el71" returns when an E71 backup is available.
 [image."sgold2-240x320"]
-boards = ["el71", "e71"]
+boards = ["e71"]
 id = "240x320"
 
 [image."sgold2-132x176"]
