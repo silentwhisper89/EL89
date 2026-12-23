@@ -309,6 +309,19 @@ struct fw89_editor_def {
 	int (*count)(const char *text, unsigned *used, unsigned *limit);
 };
 
+/* Optional old-editor features. Pass NULL for the current behaviour. (SDK 0.71) */
+#define FW89_STRUCT_V_EDITOR_EXT 1
+struct fw89_editor_ext {
+	bool multiline; /* full-height field; Up/Down move between lines */
+	bool latin;     /* start in Latin, without prose prediction */
+	bool private_text; /* in a secret editor, do not reveal the letter being chosen */
+	void (*closed)(fw89_screen *s);
+	void (*options)(fw89_screen *s); /* custom left softkey (the old picker hook) */
+	void (*submit)(fw89_screen *s);  /* SEND; when NULL the prose options sheet is used */
+	void (*edited)(fw89_screen *s, const char *text); /* after every text change */
+	void (*counter)(const char *text, char *out, size_t cap);
+};
+
 /* The multi-tap editor as a screen of its own (doc/ui/README.md, "Multi-tap editor"). */
 fw89_screen *fw89_editor_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
 /* Insert text at the cursor of the editor shown by s. (SDK 0.70) */
@@ -323,6 +336,14 @@ fw89_screen *fw89_prose_push(fw89_app *app, const struct fw89_editor_def *def, v
 /* Like fw89_editor_push for a password: it shows stars, except for the letter being chosen.
    (SDK 0.68) */
 fw89_screen *fw89_secret_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
+
+/* The same editors with optional old-editor features. ext may be NULL. (SDK 0.71) */
+fw89_screen *fw89_editor_push_ex(fw89_app *app, const struct fw89_editor_def *def,
+        const struct fw89_editor_ext *ext, void *ctx);
+fw89_screen *fw89_prose_push_ex(fw89_app *app, const struct fw89_editor_def *def,
+        const struct fw89_editor_ext *ext, void *ctx);
+fw89_screen *fw89_secret_push_ex(fw89_app *app, const struct fw89_editor_def *def,
+        const struct fw89_editor_ext *ext, void *ctx);
 
 /* --- Folder and file picker (SDK 0.55) ---------------------------------------------------- */
 

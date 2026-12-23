@@ -39,6 +39,7 @@
  *   fw89_datetime 1 7c5706ca3d92
  *   fw89_row 1 acfb2bd51ba0
  *   fw89_editor_def 1 5321dc5c7a43
+ *   fw89_editor_ext 1 9a5d601edbc7
  *   fw89_folder_pick 1 666885f279d3
  *   fw89_term_def 1 1e947f01b72a
  *   fw89_dialog 1 f6049c50fb90
@@ -53,7 +54,7 @@
 #define FW89_STR_(x) #x
 #define FW89_STR(x)  FW89_STR_(x)
 
-#define FW89_ABI_COUNT 41
+#define FW89_ABI_COUNT 42
 #define FW89_ABI_STRUCTS \
 	"fw89_app_def:" FW89_STR(FW89_STRUCT_V_APP_DEF) "," \
 	"fw89_screen_def:" FW89_STR(FW89_STRUCT_V_SCREEN_DEF) "," \
@@ -90,6 +91,7 @@
 	"fw89_datetime:" FW89_STR(FW89_STRUCT_V_DATETIME) "," \
 	"fw89_row:" FW89_STR(FW89_STRUCT_V_ROW) "," \
 	"fw89_editor_def:" FW89_STR(FW89_STRUCT_V_EDITOR_DEF) "," \
+	"fw89_editor_ext:" FW89_STR(FW89_STRUCT_V_EDITOR_EXT) "," \
 	"fw89_folder_pick:" FW89_STR(FW89_STRUCT_V_FOLDER_PICK) "," \
 	"fw89_term_def:" FW89_STR(FW89_STRUCT_V_TERM_DEF) "," \
 	"fw89_dialog:" FW89_STR(FW89_STRUCT_V_DIALOG) "," \

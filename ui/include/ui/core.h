@@ -248,7 +248,8 @@ struct ui_mtfield {
 	char raw[MT_TEXT_MAX * 2 + 64]; /* the recolour-escaped text on screen */
 };
 
-/* The field's objects inside box, which sizes and styles it. */
+/* The field's objects inside box, which sizes and styles it. lines is the number of
+   visible lines; 0 fills the height of the field. */
 void ui_mtfield_init(struct ui_mtfield *f, lv_obj_t *box, unsigned lines);
 void ui_mtfield_draw(
         struct ui_mtfield *f, const struct mt *m, const char *prefix, enum ui_color prefix_color,

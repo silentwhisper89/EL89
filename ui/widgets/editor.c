@@ -30,7 +30,12 @@ struct ui_editor {
 	int (*count)(const char *, unsigned *, unsigned *);
 	char *title, *ext;
 	unsigned ext_len;
-	bool prose, selecting, secret;
+	bool prose, selecting, secret, multiline, private_text;
+	void (*closed)(fw89_screen *s);
+	void (*options)(fw89_screen *s);
+	void (*submit)(fw89_screen *s);
+	void (*edited)(fw89_screen *s, const char *text);
+	void (*counter)(const char *text, char *out, size_t cap);
 	unsigned anchor;
 	bool opened_empty;   /* the left softkey cancels while the field is empty */
 	struct ui_mtfield f; /* the field */
@@ -95,6 +100,10 @@ static void legend(struct ui_editor *e) {
 static void strip(struct ui_editor *e) {
 	struct prediction *t = e->t9;
 	struct mt *m = &e->m;
+	if (e->multiline && m->pend < 0 && !predicting(e)) {
+		lv_obj_clean(e->below);
+		return;
+	}
 	if (!predicting(e) || m->pend >= 0 || (!t->matches.count && !t->spelling)) {
 		legend(e);
 		return;
@@ -157,7 +166,7 @@ static void draw_secret(struct ui_editor *e) {
 	for (unsigned i = 0; *p; i++) {
 		const char *at = p;
 		tx_utf8_next(&p);
-		if (e->m.pend >= 0 && i + 1 == e->m.cur) {
+		if (e->m.pend >= 0 && !e->private_text && i + 1 == e->m.cur) {
 			memcpy(q, at, (size_t)(p - at));
 			q += p - at;
 		} else {
@@ -173,6 +182,8 @@ static void redraw(fw89_screen *s) {
 	struct mt *m = &e->m;
 	if (!e->f.label)
 		return;
+	if (e->edited && !e->secret && !e->private_text)
+		e->edited(s, m->text);
 	if (e->prose)
 		lv_label_set_recolor(e->f.label, !e->selecting);
 	if (e->secret)
@@ -187,13 +198,19 @@ static void redraw(fw89_screen *s) {
 		        label, e->selecting ? LV_MAX(m->cur, e->anchor) : LV_LABEL_TEXT_SELECTION_OFF);
 	}
 
-	char n[24];
 	ui_label_update(e->meta_l, e->selecting ? ui_tr("edit.mark") : mt_lang_label(m->lang));
-	unsigned used = m->len + e->ext_len, limit = m->max + e->ext_len;
-	if (e->count)
-		e->count(m->text, &used, &limit);
-	snprintf(n, sizeof(n), "%u/%u", used, limit);
-	ui_label_update(e->meta_r, n);
+	if (e->counter) {
+		char n[64];
+		e->counter(m->text, n, sizeof(n));
+		ui_label_update(e->meta_r, n);
+	} else {
+		char n[24];
+		unsigned used = m->len + e->ext_len, limit = m->max + e->ext_len;
+		if (e->count)
+			e->count(m->text, &used, &limit);
+		snprintf(n, sizeof(n), "%u/%u", used, limit);
+		ui_label_update(e->meta_r, n);
+	}
 	strip(e);
 
 	char pill[16];
@@ -204,10 +221,11 @@ static void redraw(fw89_screen *s) {
 	        [LEFT_NEXT] = "t9.cycle", [LEFT_SPELL] = "t9.spell", [LEFT_SAVE] = "t9.save"};
 	enum left left = left_action(e);
 	bool cancel = e->opened_empty && m->len == 0;
-	ui_strset(&s->sk_left, ui_tr(left != LEFT_DONE ? keys[left]
-	                               : cancel        ? "ui.cancel"
-	                                               : "ui.done"));
-	s->sk_icon = cancel ? FW89_ICON_X : FW89_ICON_CHECK;
+	ui_strset(&s->sk_left, ui_tr(e->options ? "ui.options"
+	                               : left != LEFT_DONE ? keys[left]
+	                               : cancel             ? "ui.cancel"
+	                                                    : "ui.done"));
+	s->sk_icon = cancel && !e->options ? FW89_ICON_X : FW89_ICON_CHECK;
 	ui_strset(&s->sk_right, ui_tr(m->len ? "ui.clear" : "ui.back"));
 	ui_screen_refresh_softkeys(s);
 	ui_changed();
@@ -230,7 +248,7 @@ void ui_editor_build(fw89_screen *s) {
 	lv_obj_set_style_radius(e->field, UI_RADIUS_M, 0);
 	lv_obj_set_style_pad_ver(e->field, UI_SPACE_S, 0);
 	lv_obj_set_style_pad_hor(e->field, UI_SPACE_M, 0);
-	ui_mtfield_init(&e->f, e->field, 3);
+	ui_mtfield_init(&e->f, e->field, e->multiline ? 0 : 3);
 	if (e->prose) {
 		lv_obj_set_style_bg_color(e->f.label, ui_color(UI_C_ACCENT), LV_PART_SELECTED);
 		lv_obj_set_style_text_color(e->f.label, ui_color(UI_C_ON_ACCENT), LV_PART_SELECTED);
@@ -244,6 +262,11 @@ void ui_editor_build(fw89_screen *s) {
 	e->meta_r = ui_label(meta, UI_T_CAPTION, UI_C_TEXT3, "");
 
 	e->below = ui_mtstrip_create(col);
+	if (e->multiline) {
+		lv_obj_move_to_index(meta, 0);
+		lv_obj_set_flex_grow(e->field, 1);
+		lv_obj_update_layout(col);
+	}
 	redraw(s);
 }
 
@@ -251,6 +274,8 @@ void ui_editor_free(fw89_screen *s) {
 	struct ui_editor *e = ed_of(s);
 	if (!e)
 		return;
+	if (e->closed)
+		e->closed(s);
 	if (HAS_T9 && e->t9) {
 		t9_flush();
 		lv_free(e->t9);
@@ -660,6 +685,18 @@ bool ui_editor_key(fw89_screen *s, const struct fw89_key *k) {
 	bool press = k->type == FW89_KEY_PRESS, nav = press || k->type == FW89_KEY_REPEAT;
 
 	sync_dictionary(e);
+	if (press && e->submit && k->role == FW89_ROLE_SEND) {
+		mt_commit(m);
+		redraw(s);
+		e->submit(s);
+		return true;
+	}
+	if (press && e->options && k->role == FW89_ROLE_SOFT_LEFT) {
+		mt_commit(m);
+		redraw(s);
+		e->options(s);
+		return true;
+	}
 	if (e->prose && press && k->role == FW89_ROLE_SEND) {
 		edit_menu(s, e);
 		return true;
@@ -740,13 +777,13 @@ bool ui_editor_key(fw89_screen *s, const struct fw89_key *k) {
 				mt_right(m);
 			break;
 		case FW89_ROLE_UP:
-			if (nav && e->prose)
+			if (nav && (e->prose || e->multiline))
 				move_line(e, -1);
 			else if (press)
 				mt_home(m);
 			break;
 		case FW89_ROLE_DOWN:
-			if (nav && e->prose)
+			if (nav && (e->prose || e->multiline))
 				move_line(e, 1);
 			else if (press)
 				mt_end(m);
@@ -770,8 +807,9 @@ static void editor_build(fw89_screen *s) {
 	char pill[16];
 	fw89_title_pill(s, mode(e, pill, sizeof(pill)));
 	bool cancel = e->opened_empty && e->m.len == 0;
-	fw89_softkeys(s, ui_tr(cancel ? "ui.cancel" : "ui.done"),
-	        cancel ? FW89_ICON_X : FW89_ICON_CHECK, ui_tr(e->m.len ? "ui.clear" : "ui.back"));
+	fw89_softkeys(s, ui_tr(e->options ? "ui.options" : cancel ? "ui.cancel" : "ui.done"),
+	        cancel && !e->options ? FW89_ICON_X : FW89_ICON_CHECK,
+	        ui_tr(e->m.len ? "ui.clear" : "ui.back"));
 	s->body = UI_BODY_EDITOR;
 }
 
@@ -783,20 +821,31 @@ enum input {
 	SECRET
 };
 
-static fw89_screen *push(
-        fw89_app *app, const struct fw89_editor_def *def, void *ctx, enum input input) {
+static fw89_screen *push(fw89_app *app, const struct fw89_editor_def *def, void *ctx,
+        enum input input, const struct fw89_editor_ext *ext) {
 	struct ui_editor *e = lv_malloc_zeroed(sizeof(*e));
 	LV_ASSERT_MALLOC(e);
 	unsigned ext_len = def->ext ? (unsigned)tx_utf8_length(def->ext) : 0;
 	unsigned max = def->max > ext_len ? def->max - ext_len : 1;
+	bool multiline = ext && ext->multiline;
+	bool latin = ext && ext->latin;
 	e->secret = input == SECRET;
+	e->multiline = multiline;
+	e->private_text = ext && ext->private_text;
+	e->closed = ext ? ext->closed : NULL;
+	e->options = ext ? ext->options : NULL;
+	e->submit = ext ? ext->submit : NULL;
+	e->edited = ext ? ext->edited : NULL;
+	e->counter = ext ? ext->counter : NULL;
 	mt_init(&e->m, def->text ? def->text : "",
-	        ui_lang_get() == UI_LANG_RU && !e->secret ? MT_RU : MT_EN, max, def->fat_name);
+	        ui_lang_get() == UI_LANG_RU && !e->secret && !latin ? MT_RU : MT_EN, max,
+	        def->fat_name);
 	if (e->secret) /* no capital where a sentence would have one */
 		e->m.mode = MT_LOWER;
 	if (def->digits)
 		mt_toggle_digits(&e->m);
-	e->prose = input == PROSE && !def->digits && !def->fat_name && !ext_len;
+	e->prose = (input == PROSE || (multiline && input != SECRET)) && !def->digits &&
+	           !def->fat_name && !ext_len && !latin;
 	if (HAS_T9 && e->prose && enabled(FW89_SYS_T9))
 		e->t9 = lv_malloc_zeroed(sizeof(*e->t9));
 	e->count = def->count;
@@ -809,13 +858,28 @@ static fw89_screen *push(
 }
 
 fw89_screen *fw89_editor_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx) {
-	return push(app, def, ctx, PLAIN);
+	return push(app, def, ctx, PLAIN, NULL);
 }
 
 fw89_screen *fw89_prose_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx) {
-	return push(app, def, ctx, PROSE);
+	return push(app, def, ctx, PROSE, NULL);
 }
 
 fw89_screen *fw89_secret_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx) {
-	return push(app, def, ctx, SECRET);
+	return push(app, def, ctx, SECRET, NULL);
+}
+
+fw89_screen *fw89_editor_push_ex(fw89_app *app, const struct fw89_editor_def *def,
+        const struct fw89_editor_ext *ext, void *ctx) {
+	return push(app, def, ctx, PLAIN, ext);
+}
+
+fw89_screen *fw89_prose_push_ex(fw89_app *app, const struct fw89_editor_def *def,
+        const struct fw89_editor_ext *ext, void *ctx) {
+	return push(app, def, ctx, PROSE, ext);
+}
+
+fw89_screen *fw89_secret_push_ex(fw89_app *app, const struct fw89_editor_def *def,
+        const struct fw89_editor_ext *ext, void *ctx) {
+	return push(app, def, ctx, SECRET, ext);
 }

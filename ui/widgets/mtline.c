@@ -66,7 +66,7 @@ static void place_box(
 
 void ui_mtfield_init(struct ui_mtfield *f, lv_obj_t *box, unsigned lines) {
 	memset(f, 0, sizeof(*f));
-	f->lines = lines ? lines : 1;
+	f->lines = lines; /* 0: fill the field height */
 	lv_obj_t *inner = ui_box(box);
 	lv_obj_set_size(inner, LV_PCT(100), LV_PCT(100));
 	f->inner = inner;
@@ -129,7 +129,9 @@ void ui_mtfield_draw(struct ui_mtfield *f, const struct mt *m, const char *prefi
 	int32_t line = lv_font_get_line_height(lv_obj_get_style_text_font(f->label, 0));
 	lv_point_t pc;
 	lv_label_get_letter_pos(f->label, raw_cur, &pc);
-	int32_t view = (int32_t)f->lines * line;
+	int32_t view = f->lines ? (int32_t)f->lines * line : lv_obj_get_height(f->inner);
+	if (view < line)
+		view = line;
 	if (pc.y - f->scroll + line > view)
 		f->scroll = pc.y + line - view;
 	if (pc.y < f->scroll)
