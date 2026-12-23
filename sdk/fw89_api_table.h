@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 323
+#define FW89_API_COUNT 328
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -338,6 +338,11 @@ struct fw89_api {
 	fw89_screen *(*fw89_editor_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
 	fw89_screen *(*fw89_prose_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
 	fw89_screen *(*fw89_secret_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
+	unsigned (*fw89_theme_scheme_count)(void);
+	const char *(*fw89_theme_scheme_id)(unsigned index);
+	const char *(*fw89_theme_scheme_name)(unsigned index);
+	unsigned (*fw89_theme_selected)(bool *light);
+	int (*fw89_theme_apply)(unsigned index, bool light);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -668,4 +673,9 @@ struct fw89_api {
 		fw89_editor_push_ex, \
 		fw89_prose_push_ex, \
 		fw89_secret_push_ex, \
+		fw89_theme_scheme_count, \
+		fw89_theme_scheme_id, \
+		fw89_theme_scheme_name, \
+		fw89_theme_selected, \
+		fw89_theme_apply, \
 	}

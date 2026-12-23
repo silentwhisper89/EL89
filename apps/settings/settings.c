@@ -281,6 +281,7 @@ static const struct fw89_screen_def eq_def = {
 
 enum {
 	D_BRIGHTNESS,
+	D_THEME,
 	D_BACKLIGHT,
 	D_WALLPAPER,
 	D_CPU,
@@ -306,6 +307,16 @@ static void display_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	i += D_FIRST;
 	if (i == D_BRIGHTNESS) {
 		slider(r, "settings.brightness", st_get(FW89_SYS_BRIGHTNESS), BRIGHTNESS_MAX, v);
+		return;
+	}
+	if (i == D_THEME) {
+		bool light = false;
+		fw89_theme_selected(&light);
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_CIRCLE;
+		r->label = fw89_tr("settings.theme");
+		r->sub = fw89_tr(light ? "settings.theme_light" : "settings.theme_dark");
+		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
 	if (i == D_WALLPAPER) {
@@ -342,9 +353,36 @@ static bool display_key(fw89_screen *s, const struct fw89_key *k) {
 	return true;
 }
 
+static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	bool light = false;
+	fw89_theme_selected(&light);
+	radio(r, fw89_tr(i ? "settings.theme_light" : "settings.theme_dark"), (i == 1) == light);
+}
+
+static void theme_activate(fw89_screen *s, unsigned row) {
+	(void)s;
+	int rc = fw89_theme_apply(0, row == 1);
+	if (rc)
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void theme_build(fw89_screen *s) {
+	bool light = false;
+	fw89_theme_selected(&light);
+	fw89_title(s, fw89_tr("settings.theme"));
+	fw89_list(s, 2, -1, theme_row, light ? 1 : 0);
+	back_softkeys(s, false);
+}
+
+static const struct fw89_screen_def theme_def = {
+        .id = "theme", .build = theme_build, .activate = theme_activate};
+
 static void display_activate(fw89_screen *s, unsigned row) {
 	row += D_FIRST;
-	if (row == D_BACKLIGHT)
+	if (row == D_THEME)
+		fw89_screen_push(fw89_screen_app(s), &theme_def, NULL);
+	else if (row == D_BACKLIGHT)
 		fw89_screen_push(fw89_screen_app(s), &backlight_def, NULL);
 	else if (row == D_WALLPAPER && fw89_wallpaper_set(NULL) == 0)
 		fw89_toast(fw89_tr("settings.wallpaper_done"), FW89_ICON_CHECK_CIRCLE);
