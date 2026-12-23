@@ -567,7 +567,8 @@ def sim_args(sim=None, imsi=None, operator=None, ki=None, pin1=None, storage=Non
 def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=None,
         startup=None, gdb=False, trace=None, trace_io=None, trace_log=None, trace_time=False,
         rw=False, gsm=(), sim=(), qemu=(), wait_serial=False, icount=None, imei=None, esn=None,
-        bt_socket=None, battery=BATTERY_MV, otp1=None, mic=None, camera=None, usb_ip=None, usb_serial=None):
+        bt_socket=None, battery=BATTERY_MV, otp1=None, mic=None, camera=None, usb_ip=None, usb_serial=None,
+        gui=False):
     d = rundir(name)
     flash = Path(flash).resolve()
     if not flash.is_file() or flash.is_relative_to(d.resolve()):
@@ -581,8 +582,10 @@ def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=N
     clone(flash, copy)
     note_source(flash)
 
-    args = [EMU, '--device', board_file(device, d, battery), '--fullflash', str(copy), '--headless',
-            '--qemu-monitor', f'unix:{d / "mon.sock"},server=on,wait=off']
+    args = [EMU, '--device', board_file(device, d, battery), '--fullflash', str(copy)]
+    if not gui:
+        args.append('--headless')
+    args += ['--qemu-monitor', f'unix:{d / "mon.sock"},server=on,wait=off']
     # The emulator opens the flash read-only unless told otherwise; with --rw it writes what the
     # phone programs back into the copy (after about 1 s, and in full when the VM stops).
     if rw:
@@ -870,6 +873,7 @@ def add_start_options(p):
     p.add_argument('--siemens-esn', metavar='HEX',
                    help="the ESN in the flash's OTP, instead of a sidecar's")
     p.add_argument('--serial', action='store_true', help='USART0 to build/run/NAME/serial.log')
+    p.add_argument('--gui', action='store_true', help='show the emulator window instead of headless')
     p.add_argument('--wait-serial', action='store_true',
                    help='serial-boot mode: wait for the first serial byte, then the boot ROM')
     p.add_argument('--wav', action='store_true', help='record audio to build/run/NAME/audio.wav')
@@ -914,7 +918,8 @@ def start_kwargs(a, qemu):
         gsm=gsm_args(a.gsm, a.gsm_arfcn, a.gsm_pcs1900, a.gsm_gsmtap),
         sim=sim_args(a.sim, a.sim_imsi, a.sim_operator, a.sim_ki, a.sim_pin1, a.sim_storage),
         qemu=qemu, wait_serial=a.wait_serial, icount=a.icount, imei=a.siemens_imei,
-        esn=a.siemens_esn, bt_socket=a.bt_socket, battery=a.battery, otp1=a.otp1, mic=a.mic, camera=a.camera)
+        esn=a.siemens_esn, bt_socket=a.bt_socket, battery=a.battery, otp1=a.otp1, mic=a.mic, camera=a.camera,
+        gui=a.gui)
 
 
 def decode_text(text):
