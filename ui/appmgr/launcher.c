@@ -95,8 +95,7 @@ static const char *menu_pack(char id[64]) {
 }
 
 static bool motion_enabled(void) {
-	/* The current firmware has no shared animation switch; the simplified artwork is static. */
-	return false;
+	return pref(PREF_ANIMATE) && ui_animations_on() && !ui_power.dark;
 }
 
 static enum launcher_view view(void) {

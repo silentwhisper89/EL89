@@ -8,8 +8,8 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.85**, firmware **0.85.3**, **364** public SDK functions.
-- Image: 6 426 916 bytes (81.7 % of the firmware region) in the final 0.85.3 build. Earlier
+- EL71 base: **API 0.85**, firmware **0.85.4**, **364** public SDK functions.
+- Image: 6 426 916 bytes (81.7 % of the firmware region) in the final 0.85.4 build. Earlier
   steps were 7 180 572 (fonts), 7 184 668 (theme runtime) and 6 422 812 (0.84 icon reduction).
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
   changes since then are additive. The Telegram package is rebuilt for 0.85 with its
@@ -156,9 +156,12 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   of positive custom gains) so boosted presets do not clip; flat stays bit-exact. The
   headroom is applied in the software pipeline and folded into the direct DSP gain. No API
   change. Host EQ tests pass.
-- 0.85.3 (current): the main menu opens Gallery instead of Pictures; the Pictures viewer
+- 0.85.3: the main menu opens Gallery instead of Pictures; the Pictures viewer
   stays available from Gallery and Files. No API change (still 364 functions); the image
   remains 6 426 916 bytes (81.7 %).
+- 0.85.4 (current): the launcher focus motion from the old branch is restored, with the
+  old profiles and speed, gated by the global Animations switch and the launcher Animate
+  icons setting. Multi-frame icon sequences are still unported. No API change.
 
 ## Tests done in the emulator
 
@@ -188,14 +191,17 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   with the preset table; the custom-gain check uses the boost-sum headroom.
 - 0.85.3 menu: the main menu Gallery entry received focus as "Gallery" and opened
   `gallery`; the old `pictures` viewer remains available from Gallery and Files.
+- 0.85.4 animation: with the global Animations switch on, moving focus ran the icon
+  animation: captured frames differed from the rest pose in the selected icon region until
+  the profile finished.
 - 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
   SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
   their artwork and the S40 fallback worked. A warm reset kept both selections. The final
   image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
-- Not yet rechecked on the final 0.85.3 image: the NatICQ and FasoleyRadio 0.81 packages; no
-  handset test for 0.85.3. The packages are API-additive, but a smoke test on a real phone is
+- Not yet rechecked on the final 0.85.4 image: the NatICQ and FasoleyRadio 0.81 packages; no
+  handset test for 0.85.4. The packages are API-additive, but a smoke test on a real phone is
   still recommended.
 
 ## Known gaps / next steps
@@ -203,8 +209,9 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - The legacy icon artwork tables remain in the source because `build-legacy.py` uses them to
   regenerate packs; the linked firmware only includes S40v3. The generated icon packs are
   checked in at `content/icons/`; the standard font pack is `content/fonts/`.
-- Icon animation engine from the old branch is not ported. The animations switch only gates
-  animations that exist in this base.
+- The launcher focus motion is restored (the old profiles and speed); the global Animations
+  switch gates it. Multi-frame icon sequences from the old `.7cicons` packs are still
+  unported; current `.el89icons` packs hold one image per key.
 - Theme conversion is available as the Python/Pillow CLI and as the .NET Framework 4.x
   Windows Forms `tools/el89theme/EL89ThemeTool.exe` (batch mode included). No theme
   export/preview yet.
