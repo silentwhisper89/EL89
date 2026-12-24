@@ -1,6 +1,6 @@
 # Contributors
 
-- **Boris Zavalov** ([@silentwhisper89-lang](https://github.com/silentwhisper89-lang)) —
+- **Boris Zavalov** ([@silentwhisper89](https://github.com/silentwhisper89)) —
   project author; EL71 hardware testing, product direction and the early EL89 visual style.
 - **DeepSeek Harness** — AI coding assistant (DeepSeek); firmware changes, emulator testing and
   the EL89 content-pack tooling in this repository.
