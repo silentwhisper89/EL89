@@ -838,6 +838,14 @@ def sections(elf):
     return result
 
 
+def firmware_version():
+    m = re.search(r'#define FW89_VERSION "([^"]+)"',
+                  (ROOT / 'sdk/include/fw89/version.h').read_text())
+    if not m:
+        raise BuildError('no FW89_VERSION in sdk/include/fw89/version.h')
+    return m.group(1)
+
+
 def finish_image(board, out, gen, elf, img, debug):
     """Checks the size against the fw region, prints the size summary and runs mkimage. An image
     several phones share gets its header from the first one's map: the regions it places are the
@@ -846,7 +854,8 @@ def finish_image(board, out, gen, elf, img, debug):
                       else f'flashmap-{SHARED_IMAGES[board][0]}.json')
     fmap = json.loads(flashmap.read_text())['flash']
     fw = next(r for r in fmap['region'] if r['kind'] == 'fw')
-    cmd = [FW89IMG, 'mkimage', '--flashmap', flashmap, '--elf', elf, '--out', img]
+    cmd = [FW89IMG, 'mkimage', '--flashmap', flashmap, '--elf', elf, '--out', img,
+           '--version', firmware_version()]
     if debug:
         cmd.append('--debug')
     img.unlink(missing_ok=True)
