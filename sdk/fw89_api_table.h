@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 346
+#define FW89_API_COUNT 356
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -361,6 +361,16 @@ struct fw89_api {
 	unsigned (*fw89_statusbar_bg_selected)(void);
 	int (*fw89_statusbar_bg_select)(unsigned index);
 	int (*fw89_icon_theme_install)(enum fw89_icon_group group, const char *path);
+	unsigned (*fw89_font_title_selected)(void);
+	int (*fw89_font_title_set)(unsigned family);
+	unsigned (*fw89_font_clock_selected)(void);
+	int (*fw89_font_clock_set)(unsigned family);
+	unsigned (*fw89_font_text_size)(void);
+	int (*fw89_font_text_size_set)(unsigned size);
+	unsigned (*fw89_font_smoothing_selected)(void);
+	int (*fw89_font_smoothing_set)(unsigned mode);
+	bool (*fw89_animations_enabled)(void);
+	int (*fw89_animations_set)(bool on);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -714,4 +724,14 @@ struct fw89_api {
 		fw89_statusbar_bg_selected, \
 		fw89_statusbar_bg_select, \
 		fw89_icon_theme_install, \
+		fw89_font_title_selected, \
+		fw89_font_title_set, \
+		fw89_font_clock_selected, \
+		fw89_font_clock_set, \
+		fw89_font_text_size, \
+		fw89_font_text_size_set, \
+		fw89_font_smoothing_selected, \
+		fw89_font_smoothing_set, \
+		fw89_animations_enabled, \
+		fw89_animations_set, \
 	}

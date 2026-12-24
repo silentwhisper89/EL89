@@ -31,6 +31,7 @@ void ui_core_init(void) {
 	ui_theme_restore();
 	ui_style_restore();
 	ui_font_restore();
+	ui_animations_restore();
 	ui_icon_themes_restore();
 	ui_statusbar_settings_restore();
 	lv_obj_t *root = ui_root();
@@ -41,7 +42,7 @@ void ui_core_init(void) {
 	ui_appmgr_init();
 	if (ui_power.charge_mode)
 		ui_sysmodal_show(UI_SYS_CHARGING, 0);
-	else if (!ui_test.noanim || ui_power.starting)
+	else if (ui_animations_on() || ui_power.starting)
 		ui_sysmodal_show(UI_SYS_BOOT, 0);
 	else
 		ui_power_pending_alert();
@@ -51,7 +52,7 @@ void ui_core_init(void) {
 void ui_core_started(void) {
 	ui_power.starting = false;
 	ui_sdk_started();
-	if (ui_test.noanim && ui_sysmodal_get() == UI_SYS_BOOT)
+	if (!ui_animations_on() && ui_sysmodal_get() == UI_SYS_BOOT)
 		ui_boot_done();
 }
 
@@ -177,7 +178,7 @@ static int command(int argc, char *argv[]) {
 	if (!strcmp(cmd, "test-cfg")) {
 		if (ui_test_set(argc - 1, argv + 1, &bad) < 0)
 			return fail(cmd, "bad", bad);
-		if (ui_test.noanim && ui_sysmodal_get() == UI_SYS_BOOT)
+		if (!ui_animations_on() && ui_sysmodal_get() == UI_SYS_BOOT)
 			ui_sysmodal_close();
 		ui_rebuild_all();
 		printf("test-cfg: OK\n");

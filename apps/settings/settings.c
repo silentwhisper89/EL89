@@ -330,7 +330,7 @@ static void display_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	if (i == D_FONT) {
 		r->kind = FW89_ROW_DOUBLE;
 		r->icon = FW89_ICON_FILE_TEXT;
-		r->label = fw89_tr("settings.font");
+		r->label = fw89_tr("settings.typography");
 		r->sub = fw89_font_name(fw89_font_selected());
 		r->tail = FW89_TAIL_NEXT;
 		return;
@@ -480,6 +480,128 @@ static void font_build(fw89_screen *s) {
 
 static const struct fw89_screen_def font_def = {
         .id = "font", .build = font_build, .activate = font_activate};
+
+enum {
+	TYP_FONT,
+	TYP_TEXT_SIZE,
+	TYP_TITLE_FONT,
+	TYP_CLOCK_FONT,
+	TYP_ANIMATIONS,
+	TYP_SMOOTHING,
+	TYP_COUNT
+};
+
+static const char *const typ_size_keys[] = {
+        "settings.size_small", "settings.size_normal", "settings.size_large"};
+static const char *const typ_smooth_keys[] = {"settings.smooth_gray", "settings.smooth_mono"};
+static const char *typ_size_choices[3];
+static const char *typ_smooth_choices[2];
+static const char *typ_family_choices[FW89_FONT_COUNT];
+
+static void typ_families_fill(void) {
+	typ_family_choices[0] = fw89_tr("settings.inherit_font");
+	for (unsigned i = 1; i < FW89_FONT_COUNT; i++)
+		typ_family_choices[i] = fw89_font_name(i);
+}
+
+static void typ_size_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && fw89_font_text_size_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typ_title_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && fw89_font_title_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typ_clock_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && fw89_font_clock_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typ_smooth_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && fw89_font_smoothing_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typography_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	r->kind = FW89_ROW_DOUBLE;
+	r->tail = FW89_TAIL_NEXT;
+	if (i == TYP_FONT) {
+		r->icon = FW89_ICON_FILE_TEXT;
+		r->label = fw89_tr("settings.font");
+		r->sub = fw89_font_name(fw89_font_selected());
+	} else if (i == TYP_TEXT_SIZE) {
+		r->icon = FW89_ICON_FILE_TEXT;
+		r->label = fw89_tr("settings.text_size");
+		r->sub = fw89_tr(typ_size_keys[fw89_font_text_size() < 3 ? fw89_font_text_size() : 1]);
+	} else if (i == TYP_TITLE_FONT) {
+		unsigned family = fw89_font_title_selected();
+		r->icon = FW89_ICON_LIST;
+		r->label = fw89_tr("settings.font_title");
+		r->sub = family ? fw89_font_name(family) : fw89_tr("settings.inherit_font");
+	} else if (i == TYP_CLOCK_FONT) {
+		unsigned family = fw89_font_clock_selected();
+		r->icon = FW89_ICON_CLOCK;
+		r->label = fw89_tr("settings.font_clock");
+		r->sub = family ? fw89_font_name(family) : fw89_tr("settings.inherit_font");
+	} else if (i == TYP_ANIMATIONS) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_PLAY;
+		r->label = fw89_tr("settings.animations");
+		r->tail = FW89_TAIL_TOGGLE;
+		r->on = fw89_animations_enabled();
+	} else if (i == TYP_SMOOTHING) {
+		unsigned mode = fw89_font_smoothing_selected();
+		r->icon = FW89_ICON_CIRCLE_NOTCH;
+		r->label = fw89_tr("settings.smoothing");
+		r->sub = fw89_tr(typ_smooth_keys[mode < 2 ? mode : 0]);
+	}
+}
+
+static void typography_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.typography"));
+	fw89_list(s, TYP_COUNT, -1, typography_row, 0);
+	back_softkeys(s, false);
+}
+
+static void typography_activate(fw89_screen *s, unsigned row) {
+	if (row == TYP_FONT) {
+		fw89_screen_push(fw89_screen_app(s), &font_def, NULL);
+	} else if (row == TYP_TEXT_SIZE) {
+		for (unsigned i = 0; i < 3; i++)
+			typ_size_choices[i] = fw89_tr(typ_size_keys[i]);
+		fw89_sheet(s, fw89_tr("settings.text_size"), typ_size_choices, 3,
+		        fw89_font_text_size() < 3 ? fw89_font_text_size() : 1, typ_size_chosen);
+	} else if (row == TYP_TITLE_FONT) {
+		typ_families_fill();
+		unsigned family = fw89_font_title_selected();
+		fw89_sheet(s, fw89_tr("settings.font_title"), typ_family_choices, FW89_FONT_COUNT,
+		        family < FW89_FONT_COUNT ? family : 0, typ_title_chosen);
+	} else if (row == TYP_CLOCK_FONT) {
+		typ_families_fill();
+		unsigned family = fw89_font_clock_selected();
+		fw89_sheet(s, fw89_tr("settings.font_clock"), typ_family_choices, FW89_FONT_COUNT,
+		        family < FW89_FONT_COUNT ? family : 0, typ_clock_chosen);
+	} else if (row == TYP_ANIMATIONS) {
+		if (fw89_animations_set(!fw89_animations_enabled()))
+			fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+	} else if (row == TYP_SMOOTHING) {
+		for (unsigned i = 0; i < 2; i++)
+			typ_smooth_choices[i] = fw89_tr(typ_smooth_keys[i]);
+		unsigned mode = fw89_font_smoothing_selected();
+		fw89_sheet(s, fw89_tr("settings.smoothing"), typ_smooth_choices, 2,
+		        mode < 2 ? mode : 0, typ_smooth_chosen);
+	}
+}
+
+static const struct fw89_screen_def typography_def = {
+        .id = "typography", .build = typography_build, .activate = typography_activate};
 
 static bool icons_import_done(fw89_screen *s, const char *path, void *ctx) {
 	(void)ctx;
@@ -691,7 +813,7 @@ static void display_activate(fw89_screen *s, unsigned row) {
 	if (row == D_THEME)
 		fw89_screen_push(fw89_screen_app(s), &theme_def, NULL);
 	else if (row == D_FONT)
-		fw89_screen_push(fw89_screen_app(s), &font_def, NULL);
+		fw89_screen_push(fw89_screen_app(s), &typography_def, NULL);
 	else if (row == D_ICONS)
 		fw89_screen_push(fw89_screen_app(s), &icons_def, NULL);
 	else if (row == D_STYLE)

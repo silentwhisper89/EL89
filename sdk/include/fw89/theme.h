@@ -12,3 +12,7 @@ unsigned fw89_theme_selected(bool *light);
 int fw89_theme_apply(unsigned index, bool light);
 /* Import a validated .7cscheme file into the phone's theme list. (SDK 0.78) */
 int fw89_theme_import(const char *path);
+
+/* Global UI animations (SDK 0.84): boot, charging, marquee, cursor. */
+bool fw89_animations_enabled(void);
+int fw89_animations_set(bool on);

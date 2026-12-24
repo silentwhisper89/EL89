@@ -70,6 +70,8 @@ void ui_theme_restore(void);
 void ui_style_restore(void);
 bool ui_relief_enabled(void);
 void ui_font_restore(void);
+void ui_animations_restore(void);
+bool ui_animations_on(void);
 void ui_icon_themes_restore(void);
 bool ui_icon_pack_classic(void);
 const lv_image_dsc_t *ui_icon_pack_image(const char *id, bool compact);

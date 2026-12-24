@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include <text/text.h>
+#include <fw89/font.h>
 #include <fw89/settings.h>
 #include <fw89/statusbar.h>
 
@@ -297,6 +298,13 @@ const lv_font_t *ui_font(enum ui_type t) {
 		return small_font();
 	if (t == UI_T_MONO)
 		return mono_font();
+	if (t == UI_T_BODY || t == UI_T_BODY_STRONG) {
+		unsigned size = fw89_font_text_size();
+		if (size == FW89_FONT_TEXT_SMALL)
+			t = t == UI_T_BODY_STRONG ? UI_T_CAPTION_STRONG : UI_T_CAPTION;
+		else if (size == FW89_FONT_TEXT_LARGE)
+			t = UI_T_TITLE;
+	}
 	return ui_typeface(t, type_fonts[t]);
 }
 
@@ -475,7 +483,7 @@ lv_obj_t *ui_col(lv_obj_t *parent, int32_t gap) {
 }
 
 void ui_label_data(lv_obj_t *label, bool focused) {
-	if (!focused || ui_test.noanim) {
+	if (!focused || !ui_animations_on()) {
 		lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
 		return;
 	}

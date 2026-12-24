@@ -81,7 +81,7 @@ void ui_mtfield_init(struct ui_mtfield *f, lv_obj_t *box, unsigned lines) {
 	lv_obj_set_width(f->label, LV_PCT(100));
 	f->cursor = ui_box(inner);
 	ui_set_bg(f->cursor, UI_C_ACCENT, LV_OPA_COVER);
-	if (!ui_test.noanim)
+	if (ui_animations_on())
 		f->blink = lv_timer_create(blink_cb, 500, f->cursor);
 	lv_obj_add_event_cb(inner, on_delete, LV_EVENT_DELETE, f);
 }

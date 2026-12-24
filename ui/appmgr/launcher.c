@@ -399,7 +399,7 @@ static lv_obj_t *plain_tile(
 static void slide(fw89_screen *s, enum launcher_view mode, unsigned old, unsigned first,
         enum fw89_role role) {
 #ifdef SEVENCMOS_SYSTEM
-	if (!motion_enabled() || ui_test.noanim)
+	if (!motion_enabled() || !ui_animations_on())
 		return;
 	int top = ui_body_top(s), bottom = top + ui_body_height(s);
 	int delta = (int)menu.first - (int)first;
