@@ -2,8 +2,8 @@
 #pragma once
 #include <stdbool.h>
 
-/* Theme selection (SDK 0.72). A small subset of the old 7cmOS theme API, currently with
-   one built-in colour scheme and its dark/light variants. */
+/* Theme selection (SDK 0.72). A subset of the old 7cmOS theme API: the FW89 scheme and
+   13 built-in 7cmOS colour schemes, each with dark and light variants. */
 unsigned fw89_theme_scheme_count(void);
 const char *fw89_theme_scheme_id(unsigned index);
 const char *fw89_theme_scheme_name(unsigned index);

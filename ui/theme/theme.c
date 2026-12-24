@@ -41,17 +41,54 @@ static const int32_t icon_px[UI_IS_COUNT] = {
 };
 
 void ui_theme_set(enum ui_theme_id t) {
-	theme = t;
+	theme = (unsigned)t < UI_THEME_COUNT ? t : UI_THEME_DEFAULT;
 }
 
 enum ui_theme_id ui_theme_get(void) {
 	return theme;
 }
 
+/* Scheme 0 is the base FW89 scheme; the other 13 are the built-in 7cmOS colour
+   schemes. The generated palette table has two variants per scheme, in this order. */
+static const char *const scheme_ids[] = {
+        "fw89",
+        "mint",
+        "blue",
+        "violet",
+        "amber",
+        "nordic_mint",
+        "graphite",
+        "siemens_ice",
+        "benq_silver",
+        "walkman",
+        "nokia_ocean",
+        "amber_terminal",
+        "bordeaux",
+        "high_contrast",
+};
+static const char *const scheme_labels[] = {
+        "settings.theme_fw89",
+        "settings.theme_mint",
+        "settings.theme_blue",
+        "settings.theme_violet",
+        "settings.theme_amber",
+        "settings.theme_nordic_mint",
+        "settings.theme_graphite",
+        "settings.theme_siemens_ice",
+        "settings.theme_benq_silver",
+        "settings.theme_walkman",
+        "settings.theme_nokia_ocean",
+        "settings.theme_amber_terminal",
+        "settings.theme_bordeaux",
+        "settings.theme_high_contrast",
+};
+_Static_assert(sizeof(scheme_ids) / sizeof(scheme_ids[0]) * 2 == UI_THEME_COUNT,
+        "theme schemes and generated palettes disagree");
+
 /* The selected variant is one small app-settings namespace; it is read before the first
    screen is built and written by fw89_theme_apply(). */
 static const struct fw89_setting theme_keys[] = {
-        {1, FW89_SETTING_INT, "variant", 0, 1, 0, NULL},
+        {1, FW89_SETTING_INT, "variant", 0, UI_THEME_COUNT - 1, 0, NULL},
 };
 static const struct fw89_settings_def theme_def = {
         .name = "ui-theme", .version = 1, .keys = theme_keys, .count = 1};
@@ -61,41 +98,43 @@ void ui_theme_restore(void) {
 	if (!st)
 		return;
 	int32_t value = fw89_settings_get_int(st, 1);
-	if (value == 0)
-		ui_theme_set(UI_THEME_DARK);
-	else if (value == 1)
-		ui_theme_set(UI_THEME_LIGHT);
+	if (value >= 0 && value < UI_THEME_COUNT)
+		ui_theme_set((enum ui_theme_id)value);
 	fw89_settings_close(st);
 }
 
 unsigned fw89_theme_scheme_count(void) {
-	return 1;
+	return sizeof(scheme_ids) / sizeof(scheme_ids[0]);
 }
 
 const char *fw89_theme_scheme_id(unsigned index) {
-	return index == 0 ? "fw89" : NULL;
+	return index < fw89_theme_scheme_count() ? scheme_ids[index] : NULL;
 }
 
 const char *fw89_theme_scheme_name(unsigned index) {
-	return index == 0 ? "FW89" : NULL;
+	return index < fw89_theme_scheme_count() ? ui_tr(scheme_labels[index]) : NULL;
 }
 
 unsigned fw89_theme_selected(bool *light) {
+	unsigned variant = (unsigned)ui_theme_get();
 	if (light)
-		*light = ui_theme_get() == UI_THEME_LIGHT;
-	return 0;
+		*light = (variant & 1) != 0;
+	return variant / 2;
 }
 
 int fw89_theme_apply(unsigned index, bool light) {
-	if (index != 0)
+	if (index >= fw89_theme_scheme_count())
 		return -EINVAL;
-	ui_theme_set(light ? UI_THEME_LIGHT : UI_THEME_DARK);
+	unsigned variant = index * 2 + (light ? 1 : 0);
+	if (variant >= UI_THEME_COUNT)
+		return -EINVAL;
+	ui_theme_set((enum ui_theme_id)variant);
 	int rc = 0;
 	fw89_settings *st = fw89_settings_open(&theme_def);
 	if (!st)
 		rc = -errno ? -errno : -EIO;
 	else {
-		rc = fw89_settings_set_int(st, 1, light ? 1 : 0);
+		rc = fw89_settings_set_int(st, 1, (int32_t)variant);
 		fw89_settings_close(st);
 	}
 	ui_rebuild_all();
