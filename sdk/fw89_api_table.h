@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 361
+#define FW89_API_COUNT 364
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -376,6 +376,9 @@ struct fw89_api {
 	int (*fw89_font_pack_install)(const char *path);
 	bool (*fw89_font_available)(unsigned family);
 	int (*fw89_theme_pack_install)(const char *path);
+	int (*fw89_theme_pack_install_to)(const char *path, bool card);
+	unsigned (*fw89_theme_user_count)(void);
+	int (*fw89_theme_user_delete)(unsigned index);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -744,4 +747,7 @@ struct fw89_api {
 		fw89_font_pack_install, \
 		fw89_font_available, \
 		fw89_theme_pack_install, \
+		fw89_theme_pack_install_to, \
+		fw89_theme_user_count, \
+		fw89_theme_user_delete, \
 	}

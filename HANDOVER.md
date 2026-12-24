@@ -8,11 +8,12 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.84**, firmware **0.84.0**, **361** public SDK functions.
-- Image: 7 180 572 bytes in the FreeType/font-pack step, 7 184 668 bytes after the theme pack
-  runtime, then 6 422 812 bytes (81.7 % of the firmware region) after only S40v3 was linked
-  as the built-in icon set. This is the final 0.84 image size.
-- Old `.pkg89` packages: 0.81, built against API 0.81; API changes since then are additive.
+- EL71 base: **API 0.85**, firmware **0.85.0**, **364** public SDK functions.
+- Image: 6 426 916 bytes (81.7 % of the firmware region) in the final 0.85 build. Earlier
+  steps were 7 180 572 (fonts), 7 184 668 (theme runtime) and 6 422 812 (0.84 icon reduction).
+- Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
+  changes since then are additive. The Telegram package is rebuilt for 0.85 with its
+  Storage setting.
 - Base binaries/fullflash are not in the repository: they contain stock firmware data and
   are built locally from the owner's EL71 backup.
 
@@ -85,7 +86,7 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   retesting hinting.
 - Public APIs added for this: title/clock family, text size, smoothing, hinting,
   `fw89_font_pack_install`, `fw89_font_available`, and the animations switch. The API count is
-  now 361.
+  now 364 (361 in 0.84).
 - Font files are loaded from `/data/Fonts` into a small RAM cache; installed files work as
   soon as the family is selected. Replacing a family that is already in the cache takes effect
   after a restart (there is no uninstall UI).
@@ -100,9 +101,12 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - Container: 160-byte header (magic `EL89THEM`) and 64-byte records. Formats: 1 = opaque
   RGB565, 2 = RGB565A8, 3 = UTF-8 text. Keys: `theme.7cscheme`, `wallpaper`, `body`,
   `header`, `statusbar`, `softbar`, `selection1`, `selection2`, `selection3`.
-- Installed packs extract to `/data/Themes/<user-id>/`; the user theme scanner looks for
-  `<dir>/theme.7cscheme`, so the existing theme list picks them up. Install row:
-  Settings → Display → Theme → Install theme pack.
+- Installed packs extract to `/data/Themes/<user-id>/` or `/card/Themes/<user-id>/`; the user
+  theme scanner looks for `<dir>/theme.7cscheme`, so the existing theme list picks them up.
+  Install row: Settings → Display → Theme → Install theme pack, then Phone memory or
+  Memory card. Delete row: Settings → Display → Theme → Delete theme (installed packs and
+  standalone `.7cscheme` files). `fw89_theme_pack_install_to`, `fw89_theme_user_count` and
+  `fw89_theme_user_delete` are the public calls.
 - Runtime: `ui/theme/theme_pack.c` loads the images when that user theme is selected.
   Screen backgrounds use the pack body or wallpaper; chrome bars use their images; focused
   rows use the A8 selection images; text gets a contrasting outline while a pack is active.
@@ -127,9 +131,11 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - 0.82: `.el89icons` menu packs, S40v3 base and the first Windows builder; API table 346.
 - 0.83: `.el89icons` status packs (kind 2) and the second Windows builder; still 346
   functions. The 0.83 base image was 7 803 164 bytes.
-- 0.84 (current): external TTF font packs, FreeType hinting, typography screen, animations
+- 0.84: external TTF font packs, FreeType hinting, typography screen, animations
   switch, 32 KiB UI stack, Siemens `.el89theme` converter/runtime, and the built-in icon
   reduction to S40v3. API table 361. The final base image is 6 422 812 bytes (81.7 %).
+- 0.85 (current): theme packs install to phone memory or the memory card and user themes can
+  be deleted from Settings; API table 364. The final base image is 6 426 916 bytes (81.7 %).
 
 ## Tests done in the emulator
 
@@ -142,14 +148,22 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   by the 32 KiB stack.
 - Themes: converted Sky pack, installed from card, selected in the theme list, background and
   chrome/selection images visible, theme selection and installed pack survive a warm reset.
+- 0.85 themes: installed the Sky pack to `/card/Themes`, verified the Theme list and the card
+  files; installed it again to check replacement; deleted the user theme from Settings and
+  confirmed it disappeared from the list. The installer validates the pack from memory and
+  leaves no temporary file.
+- 0.85 Telegram package: built against SDK 0.85, installed from a test image and launched the
+  setup screen. The setup **Storage** row opens the cache/download selection; both folders
+  can be switched independently between phone memory and the memory card, and the choice
+  survived a warm restart.
 - 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
   SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
   their artwork and the S40 fallback worked. A warm reset kept both selections. The final
   image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
-- Not yet rechecked on the final 0.84 image: the three 0.81 app packages; no handset test for
-  0.84. The app packages are API-additive, but a smoke test on a real phone or emulator is
+- Not yet rechecked on the final 0.85 image: the NatICQ and FasoleyRadio 0.81 packages; no
+  handset test for 0.85. The packages are API-additive, but a smoke test on a real phone is
   still recommended.
 
 ## Known gaps / next steps
@@ -162,6 +176,6 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - Theme conversion is available as the Python/Pillow CLI and as the .NET Framework 4.x
   Windows Forms `tools/el89theme/EL89ThemeTool.exe` (batch mode included). No theme
   export/preview yet.
-- Font pack/tool and theme pack are data packs; no uninstall UI. The app packages are
-  distributed separately.
+- Font packs remain data packs with no uninstall UI; theme packs can now be deleted from
+  Settings. The app packages are distributed separately.
 - Full handover includes private development notes; only this sanitized version is public.

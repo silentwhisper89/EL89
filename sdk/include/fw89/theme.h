@@ -15,6 +15,12 @@ int fw89_theme_import(const char *path);
 
 /* Install a .el89theme pack from the card. */
 int fw89_theme_pack_install(const char *path);
+/* Install to the phone, or to the memory card when CARD is true and it is mounted. (SDK 0.85) */
+int fw89_theme_pack_install_to(const char *path, bool card);
+/* User themes (imported .7cscheme files and installed theme packs), in display order. (SDK 0.85) */
+unsigned fw89_theme_user_count(void);
+/* Delete user theme INDEX: its pack directory or its .7cscheme file. (SDK 0.85) */
+int fw89_theme_user_delete(unsigned index);
 
 /* Global UI animations (SDK 0.84): boot, charging, marquee, cursor. */
 bool fw89_animations_enabled(void);

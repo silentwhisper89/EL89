@@ -420,9 +420,27 @@ static bool theme_import_done(fw89_screen *s, const char *path, void *ctx) {
 	return true;
 }
 
+static bool theme_pack_card;
+static int theme_delete_pending = -1;
+static unsigned theme_delete_count;
+static const char *theme_delete_choices[32];
+
+static const char *theme_user_label(unsigned index) {
+	unsigned total = fw89_theme_scheme_count();
+	unsigned users = fw89_theme_user_count();
+	if (index >= users || total < users)
+		return "";
+	unsigned scheme = total - users + index;
+	const char *name = fw89_theme_scheme_name(scheme);
+	if (name && name[0])
+		return name;
+	const char *id = fw89_theme_scheme_id(scheme);
+	return id ? id : "";
+}
+
 static bool theme_pack_done(fw89_screen *s, const char *path, void *ctx) {
 	(void)s;
-	if (fw89_theme_pack_install(path)) {
+	if (fw89_theme_pack_install_to(path, theme_pack_card)) {
 		fw89_toast(fw89_tr("settings.theme_pack_bad"), FW89_ICON_WARNING);
 		return false;
 	}
@@ -430,6 +448,82 @@ static bool theme_pack_done(fw89_screen *s, const char *path, void *ctx) {
 	if (ctx)
 		fw89_screen_rebuild(ctx);
 	return true;
+}
+
+static void theme_pack_pick(fw89_screen *s, bool card) {
+	theme_pack_card = card;
+	struct fw89_folder_pick pick = {
+	        .title = fw89_tr("settings.theme_pack_install"),
+	        .start = "/card",
+	        .done = theme_pack_done,
+	};
+	fw89_file_pick(fw89_screen_app(s), &pick, s);
+}
+
+static void theme_target_chosen(fw89_screen *s, int index) {
+	if (index < 0)
+		return;
+	theme_pack_pick(s, index != 0);
+}
+
+static void theme_pack_start(fw89_screen *s) {
+	struct fw89_status st;
+	fw89_status_get(&st);
+	if (st.card != FW89_CARD_MOUNTED) {
+		theme_pack_pick(s, false);
+		return;
+	}
+	const char *items[] = {
+	        fw89_tr("settings.theme_target_phone"),
+	        fw89_tr("settings.theme_target_card"),
+	};
+	fw89_sheet(s, fw89_tr("settings.theme_pack_install"), items, 2, 1, theme_target_chosen);
+}
+
+static void theme_delete_confirmed(fw89_screen *s, bool left) {
+	if (!left || theme_delete_pending < 0) {
+		theme_delete_pending = -1;
+		return;
+	}
+	int rc = fw89_theme_user_delete((unsigned)theme_delete_pending);
+	theme_delete_pending = -1;
+	if (rc)
+		fw89_toast(fw89_tr("settings.theme_delete_bad"), FW89_ICON_WARNING);
+	else
+		fw89_toast(fw89_tr("settings.theme_deleted"), FW89_ICON_CHECK_CIRCLE);
+	fw89_screen_rebuild(s);
+}
+
+static void theme_delete_chosen(fw89_screen *s, int index) {
+	if (index < 0 || (unsigned)index >= theme_delete_count)
+		return;
+	theme_delete_pending = index;
+	struct fw89_dialog d = {
+	        .icon = FW89_ICON_TRASH,
+	        .tone = FW89_TONE_DANGER,
+	        .title = fw89_tr("settings.theme_delete"),
+	        .name = theme_user_label((unsigned)index),
+	        .text = fw89_tr("settings.theme_delete_text"),
+	        .left = fw89_tr("settings.theme_delete_action"),
+	        .right = fw89_tr("ui.cancel"),
+	        .done = theme_delete_confirmed,
+	};
+	fw89_dialog_show(s, &d);
+}
+
+static void theme_delete_start(fw89_screen *s) {
+	unsigned n = fw89_theme_user_count();
+	if (!n) {
+		fw89_toast(fw89_tr("settings.theme_delete_none"), FW89_ICON_INFO);
+		return;
+	}
+	if (n > 32)
+		n = 32;
+	theme_delete_count = n;
+	for (unsigned i = 0; i < n; i++)
+		theme_delete_choices[i] = theme_user_label(i);
+	fw89_sheet(s, fw89_tr("settings.theme_delete"), theme_delete_choices, n, 0,
+	        theme_delete_chosen);
 }
 
 static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
@@ -446,6 +540,13 @@ static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		r->kind = FW89_ROW_SINGLE;
 		r->icon = FW89_ICON_FILE;
 		r->label = fw89_tr("settings.theme_pack_install");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == n + 2) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_TRASH;
+		r->label = fw89_tr("settings.theme_delete");
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -467,12 +568,11 @@ static void theme_activate(fw89_screen *s, unsigned row) {
 		return;
 	}
 	if (row == n + 1) {
-		struct fw89_folder_pick pick = {
-		        .title = fw89_tr("settings.theme_pack_install"),
-		        .start = "/card",
-		        .done = theme_pack_done,
-		};
-		fw89_file_pick(fw89_screen_app(s), &pick, s);
+		theme_pack_start(s);
+		return;
+	}
+	if (row == n + 2) {
+		theme_delete_start(s);
 		return;
 	}
 	int rc = fw89_theme_apply(row / 2, (row & 1) != 0);
@@ -485,7 +585,7 @@ static void theme_build(fw89_screen *s) {
 	unsigned scheme = fw89_theme_selected(&light);
 	unsigned n = fw89_theme_scheme_count() * 2;
 	fw89_title(s, fw89_tr("settings.theme"));
-	fw89_list(s, n + 2, -1, theme_row, scheme * 2 + (light ? 1 : 0));
+	fw89_list(s, n + 3, -1, theme_row, scheme * 2 + (light ? 1 : 0));
 	back_softkeys(s, false);
 }
 

@@ -73,6 +73,8 @@ void ui_font_restore(void);
 void ui_animations_restore(void);
 void ui_font_refresh(void);
 const char *ui_user_theme_path(unsigned index);
+int ui_theme_pack_remove_path(const char *path);
+int ui_user_theme_parse_id_data(const void *data, size_t size, char *id, size_t idlen);
 int ui_user_theme_validate(const char *path);
 int ui_user_theme_parse_id(const char *path, char *id, size_t idlen);
 bool ui_animations_on(void);

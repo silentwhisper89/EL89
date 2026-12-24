@@ -2,9 +2,10 @@
 /*
  * Siemens theme packs (.el89theme). A pack is a flat container like the icon/font packs:
  * a 160-byte header and records for theme.7cscheme, wallpaper, header, statusbar, softbar and
- * the three selection backgrounds. Installing extracts it to /data/Themes/<user-id>/; the
- * existing user-theme scanner then lists it, and the theme engine activates its assets when
- * that theme is selected.
+ * the three selection backgrounds. Installing extracts it to /data/Themes/<user-id>/, or to
+ * /card/Themes/<user-id>/ when the built-in Settings app chooses the card; the existing
+ * user-theme scanner then lists it, and the theme engine activates its assets when that
+ * theme is selected.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -17,12 +18,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <fw89/bus.h>
 #include <fw89/theme.h>
 
 #include "ui/core.h"
 #include "ui/theme_pack.h"
 
 #define TP_DIR       "/data/Themes"
+#define TP_CARD_DIR  "/card/Themes"
 #define TP_MAGIC     "EL89THEM"
 #define TP_FORMAT    1u
 #define TP_HEADER    160u
@@ -300,7 +303,40 @@ static int write_file(const char *path, const uint8_t *data, size_t size) {
 	return rc;
 }
 
-static int install_pack(const char *path) {
+int ui_theme_pack_remove_path(const char *path) {
+	if (!path || !*path)
+		return -EINVAL;
+	struct stat st;
+	if (stat(path, &st) < 0)
+		return -errno;
+	if (!S_ISDIR(st.st_mode))
+		return unlink(path) < 0 ? -errno : 0;
+	DIR *d = opendir(path);
+	if (!d)
+		return -errno;
+	struct dirent *e;
+	int rc = 0;
+	while ((e = readdir(d))) {
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+			continue;
+		char child[192];
+		int n = snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+		if (n < 0 || (size_t)n >= sizeof(child)) {
+			if (!rc)
+				rc = -ENAMETOOLONG;
+			continue;
+		}
+		int sub = ui_theme_pack_remove_path(child);
+		if (sub && !rc)
+			rc = sub;
+	}
+	closedir(d);
+	if (!rc && rmdir(path) < 0)
+		rc = -errno;
+	return rc;
+}
+
+static int install_pack(const char *path, bool card) {
 	if (!path || !*path)
 		return -EINVAL;
 	int fd = open(path, O_RDONLY);
@@ -356,19 +392,8 @@ static int install_pack(const char *path) {
 		return rc;
 	}
 
-	if (mkdir(TP_DIR, 0755) && errno != EEXIST) {
-		free(buf);
-		return -errno;
-	}
-	char tmp[64];
-	snprintf(tmp, sizeof(tmp), TP_DIR "/.el89theme.tmp");
-	rc = write_file(tmp, text->data, text->size);
 	char id[48] = {0};
-	if (!rc)
-		rc = ui_user_theme_validate(tmp);
-	if (!rc)
-		rc = ui_user_theme_parse_id(tmp, id, sizeof(id));
-	unlink(tmp);
+	rc = ui_user_theme_parse_id_data(text->data, text->size, id, sizeof(id));
 	if (rc) {
 		free(buf);
 		return rc;
@@ -377,8 +402,13 @@ static int install_pack(const char *path) {
 		free(buf);
 		return -EINVAL;
 	}
+	const char *dir = card ? TP_CARD_DIR : TP_DIR;
+	if (mkdir(dir, 0755) && errno != EEXIST) {
+		free(buf);
+		return -errno;
+	}
 	char dest[128];
-	if (snprintf(dest, sizeof(dest), TP_DIR "/%s", id) >= (int)sizeof(dest)) {
+	if (snprintf(dest, sizeof(dest), "%s/%s", dir, id) >= (int)sizeof(dest)) {
 		free(buf);
 		return -ENAMETOOLONG;
 	}
@@ -397,15 +427,32 @@ static int install_pack(const char *path) {
 		snprintf(out, sizeof(out), "%s/%s", dest, entries[i].key->file);
 		rc = write_file(out, entries[i].data, entries[i].size);
 	}
+	if (!rc) {
+		char other[128];
+		const char *other_dir = card ? TP_DIR : TP_CARD_DIR;
+		int n = snprintf(other, sizeof(other), "%s/%s", other_dir, id);
+		if (n > 0 && (size_t)n < sizeof(other))
+			(void)ui_theme_pack_remove_path(other);
+	}
 	free(buf);
 	return rc;
 }
 
-int fw89_theme_pack_install(const char *path) {
-	int rc = install_pack(path);
+int fw89_theme_pack_install_to(const char *path, bool card) {
+	if (card) {
+		struct fw89_status st;
+		fw89_status_get(&st);
+		if (st.card != FW89_CARD_MOUNTED)
+			return -ENODEV;
+	}
+	int rc = install_pack(path, card);
 	if (rc)
 		return rc;
 	ui_user_themes_refresh();
 	ui_theme_restore();
 	return 0;
+}
+
+int fw89_theme_pack_install(const char *path) {
+	return fw89_theme_pack_install_to(path, false);
 }

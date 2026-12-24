@@ -17,6 +17,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <fw89/theme.h>
+
 #include "ui/core.h"
 #include "theme_aliases.h"
 
@@ -592,6 +594,7 @@ void ui_user_themes_load(void) {
 	scan_dir("/card");
 	scan_dir("/data/Shared/Downloads");
 	scan_packs("/data/Themes");
+	scan_packs("/card/Themes");
 	sort_themes();
 }
 
@@ -675,9 +678,42 @@ int ui_user_theme_import(const char *path) {
 	return 0;
 }
 
+int fw89_theme_user_delete(unsigned index) {
+	ui_user_themes_load();
+	if (index >= user_theme_count)
+		return -EINVAL;
+	const char *path = user_themes[index].path;
+	const char *name = strrchr(path, '/');
+	char dir[USER_PATH_MAX];
+	bool pack = name && !strcmp(name + 1, "theme.7cscheme");
+	if (pack) {
+		size_t dlen = (size_t)(name - path);
+		if (dlen >= sizeof(dir))
+			return -ENAMETOOLONG;
+		memcpy(dir, path, dlen);
+		dir[dlen] = 0;
+		if (strncmp(dir, "/data/Themes/", 13) && strncmp(dir, "/card/Themes/", 13))
+			pack = false;
+	}
+	int rc;
+	if (pack)
+		rc = ui_theme_pack_remove_path(dir);
+	else
+		rc = unlink(path) < 0 ? -errno : 0;
+	if (!rc) {
+		ui_user_themes_refresh();
+		ui_theme_restore();
+	}
+	return rc;
+}
+
 unsigned ui_user_theme_count(void) {
 	ui_user_themes_load();
 	return user_theme_count;
+}
+
+unsigned fw89_theme_user_count(void) {
+	return ui_user_theme_count();
 }
 
 const char *ui_user_theme_id(unsigned index) {
@@ -698,6 +734,21 @@ const char *ui_user_theme_path(unsigned index) {
 int ui_user_theme_validate(const char *path) {
 	struct scheme_parsed parsed;
 	return path ? parse_file(path, &parsed) : -EINVAL;
+}
+
+int ui_user_theme_parse_id_data(const void *data, size_t size, char *id, size_t idlen) {
+	struct scheme_parsed parsed;
+	if (!data || !id || idlen < 2)
+		return -EINVAL;
+	int rc = parse_scheme(data, size, &parsed);
+	if (rc)
+		return rc;
+	for (size_t i = 0; i < sizeof(parsed.id) && i + 1 < idlen; i++) {
+		id[i] = parsed.id[i];
+		if (!parsed.id[i])
+			return 0;
+	}
+	return -ENAMETOOLONG;
 }
 
 int ui_user_theme_parse_id(const char *path, char *id, size_t idlen) {

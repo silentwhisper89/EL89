@@ -40,8 +40,10 @@ The Python converter reads `config.spc` (the `<res name=... src=...>` roles) and
 
 The `.el89theme` container uses magic `EL89THEM`, 160-byte header, 64-byte records and the
 same key/width/height/format/data-size layout as the other content packs (format 1 RGB565,
-2 RGB565A8, 3 text). Install from **Settings → Display → Theme → Install theme pack**; the
-extracted `theme.7cscheme` makes the pack appear in the normal theme list.
+2 RGB565A8, 3 text). Install from **Settings → Display → Theme → Install theme pack** and
+choose **Phone memory** or **Memory card**; the extracted `theme.7cscheme` makes the pack
+appear in the normal theme list. The same screen has **Delete theme** for installed packs
+and standalone `.7cscheme` files.
 
 Status colours are derived from the Siemens table; the primary text colour is contrast-checked
 against the body image and chrome text gets a contrasting outline. The converter uses the
