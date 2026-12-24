@@ -13,6 +13,10 @@
 #include "ui/core.h"
 
 static enum ui_theme_id theme = UI_THEME_DEFAULT;
+static unsigned current_scheme;
+static bool current_light;
+static bool custom_active;
+static uint32_t custom_palette[UI_C_COUNT];
 
 static const lv_font_t *const type_fonts[UI_T_COUNT] = {
         UI_FONT_CAPTION,
@@ -42,6 +46,9 @@ static const int32_t icon_px[UI_IS_COUNT] = {
 
 void ui_theme_set(enum ui_theme_id t) {
 	theme = (unsigned)t < UI_THEME_COUNT ? t : UI_THEME_DEFAULT;
+	custom_active = false;
+	current_scheme = (unsigned)theme / 2;
+	current_light = ((unsigned)theme & 1) != 0;
 }
 
 enum ui_theme_id ui_theme_get(void) {
@@ -84,19 +91,54 @@ static const char *const scheme_labels[] = {
 };
 _Static_assert(sizeof(scheme_ids) / sizeof(scheme_ids[0]) * 2 == UI_THEME_COUNT,
         "theme schemes and generated palettes disagree");
+#define THEME_BUILTIN_COUNT (sizeof(scheme_ids) / sizeof(scheme_ids[0]))
+
+const uint32_t *ui_theme_builtin_palette(unsigned scheme, bool light) {
+	return scheme < THEME_BUILTIN_COUNT ? ui_palette[scheme * 2 + (light ? 1 : 0)] : NULL;
+}
 
 /* The selected variant is one small app-settings namespace; it is read before the first
-   screen is built and written by fw89_theme_apply(). */
+   screen is built and written by fw89_theme_apply(). A user scheme is remembered by its
+   id, together with the fallback built-in variant. */
 static const struct fw89_setting theme_keys[] = {
         {1, FW89_SETTING_INT, "variant", 0, UI_THEME_COUNT - 1, 0, NULL},
+        {2, FW89_SETTING_STR, "user", 0, 48, 0, ""},
+        {3, FW89_SETTING_INT, "user-light", 0, 1, 0, NULL},
 };
 static const struct fw89_settings_def theme_def = {
-        .name = "ui-theme", .version = 1, .keys = theme_keys, .count = 1};
+        .name = "ui-theme", .version = 2, .keys = theme_keys, .count = 3};
+
+static int use_user_theme(unsigned index, bool light) {
+	uint32_t palette[UI_C_COUNT];
+	int rc = ui_user_theme_palette(index, light, palette);
+	if (rc)
+		return rc;
+	int parent = ui_user_theme_parent(index);
+	if (parent < 0 || (unsigned)parent >= THEME_BUILTIN_COUNT)
+		return -EINVAL;
+	custom_active = true;
+	memcpy(custom_palette, palette, sizeof(custom_palette));
+	current_scheme = (unsigned)THEME_BUILTIN_COUNT + index;
+	current_light = light;
+	theme = (enum ui_theme_id)((unsigned)parent * 2 + (light ? 1 : 0));
+	return 0;
+}
 
 void ui_theme_restore(void) {
+	ui_user_themes_load();
 	fw89_settings *st = fw89_settings_open(&theme_def);
 	if (!st)
 		return;
+	char uid[48] = {0};
+	fw89_settings_get_str(st, 2, uid, sizeof(uid));
+	if (uid[0]) {
+		int index = ui_user_theme_find(uid);
+		if (index >= 0 && !use_user_theme((unsigned)index,
+		        fw89_settings_get_int(st, 3) != 0)) {
+			fw89_settings_close(st);
+			return;
+		}
+	}
 	int32_t value = fw89_settings_get_int(st, 1);
 	if (value >= 0 && value < UI_THEME_COUNT)
 		ui_theme_set((enum ui_theme_id)value);
@@ -104,37 +146,56 @@ void ui_theme_restore(void) {
 }
 
 unsigned fw89_theme_scheme_count(void) {
-	return sizeof(scheme_ids) / sizeof(scheme_ids[0]);
+	return (unsigned)THEME_BUILTIN_COUNT + ui_user_theme_count();
 }
 
 const char *fw89_theme_scheme_id(unsigned index) {
-	return index < fw89_theme_scheme_count() ? scheme_ids[index] : NULL;
+	if (index < THEME_BUILTIN_COUNT)
+		return scheme_ids[index];
+	return ui_user_theme_id(index - (unsigned)THEME_BUILTIN_COUNT);
 }
 
 const char *fw89_theme_scheme_name(unsigned index) {
-	return index < fw89_theme_scheme_count() ? ui_tr(scheme_labels[index]) : NULL;
+	if (index < THEME_BUILTIN_COUNT)
+		return ui_tr(scheme_labels[index]);
+	return ui_user_theme_name(index - (unsigned)THEME_BUILTIN_COUNT);
 }
 
 unsigned fw89_theme_selected(bool *light) {
-	unsigned variant = (unsigned)ui_theme_get();
 	if (light)
-		*light = (variant & 1) != 0;
-	return variant / 2;
+		*light = current_light;
+	return current_scheme;
 }
 
 int fw89_theme_apply(unsigned index, bool light) {
-	if (index >= fw89_theme_scheme_count())
+	unsigned scheme_count = fw89_theme_scheme_count();
+	if (index >= scheme_count)
 		return -EINVAL;
-	unsigned variant = index * 2 + (light ? 1 : 0);
-	if (variant >= UI_THEME_COUNT)
-		return -EINVAL;
-	ui_theme_set((enum ui_theme_id)variant);
+	bool custom = index >= THEME_BUILTIN_COUNT;
+	int parent = 5;
+	if (!custom) {
+		unsigned variant = index * 2 + (light ? 1 : 0);
+		if (variant >= UI_THEME_COUNT)
+			return -EINVAL;
+		ui_theme_set((enum ui_theme_id)variant);
+	} else {
+		int rc = use_user_theme(index - (unsigned)THEME_BUILTIN_COUNT, light);
+		if (rc)
+			return rc;
+		parent = ui_user_theme_parent(index - (unsigned)THEME_BUILTIN_COUNT);
+	}
 	int rc = 0;
 	fw89_settings *st = fw89_settings_open(&theme_def);
 	if (!st)
 		rc = -errno ? -errno : -EIO;
 	else {
-		rc = fw89_settings_set_int(st, 1, (int32_t)variant);
+		rc = fw89_settings_set_int(st, 1,
+		        (int32_t)((custom ? parent : (int)index) * 2 + (light ? 1 : 0)));
+		if (!rc)
+			rc = fw89_settings_set_int(st, 3, light ? 1 : 0);
+		if (!rc)
+			rc = fw89_settings_set_str(st, 2,
+			        custom ? ui_user_theme_id(index - (unsigned)THEME_BUILTIN_COUNT) : "");
 		fw89_settings_close(st);
 	}
 	ui_rebuild_all();
@@ -142,11 +203,11 @@ int fw89_theme_apply(unsigned index, bool light) {
 }
 
 lv_color_t ui_color(enum ui_color c) {
-	return lv_color_hex(ui_palette[theme][c] & 0xFFFFFF);
+	return lv_color_hex((custom_active ? custom_palette[c] : ui_palette[theme][c]) & 0xFFFFFF);
 }
 
 lv_opa_t ui_color_opa(enum ui_color c) {
-	return (lv_opa_t)(ui_palette[theme][c] >> 24);
+	return (lv_opa_t)((custom_active ? custom_palette[c] : ui_palette[theme][c]) >> 24);
 }
 
 /* UI_T_MONO: the caption font, each glyph centred in a cell as wide as its '0'. */

@@ -68,6 +68,7 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/textinput/t9.c
 	${FW89_UI_DIR}/theme/theme.c
 	${FW89_UI_DIR}/theme/typeface.c
+	${FW89_UI_DIR}/theme/user_theme.c
 	${FW89_UI_DIR}/theme/surface_text.c
 	${FW89_UI_DIR}/widgets/editor.c
 	${FW89_UI_DIR}/widgets/list.c
