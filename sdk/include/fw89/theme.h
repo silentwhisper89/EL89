@@ -10,3 +10,5 @@ const char *fw89_theme_scheme_name(unsigned index);
 unsigned fw89_theme_selected(bool *light);
 /* Apply the scheme variant and remember it for the next start. 0, or a storage error. */
 int fw89_theme_apply(unsigned index, bool light);
+/* Import a validated .7cscheme file into the phone's theme list. (SDK 0.78) */
+int fw89_theme_import(const char *path);

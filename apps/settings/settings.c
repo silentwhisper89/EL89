@@ -383,8 +383,29 @@ static bool display_key(fw89_screen *s, const struct fw89_key *k) {
 	return true;
 }
 
+static bool theme_import_done(fw89_screen *s, const char *path, void *ctx) {
+	(void)s;
+	int rc = fw89_theme_import(path);
+	if (rc) {
+		fw89_toast(fw89_tr("settings.theme_bad"), FW89_ICON_WARNING);
+		return false;
+	}
+	fw89_toast(fw89_tr("settings.theme_imported"), FW89_ICON_CHECK_CIRCLE);
+	if (ctx)
+		fw89_screen_rebuild(ctx);
+	return true;
+}
+
 static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
+	unsigned n = fw89_theme_scheme_count() * 2;
+	if (i >= n) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_FILE;
+		r->label = fw89_tr("settings.theme_import");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
 	unsigned scheme = i / 2;
 	r->kind = FW89_ROW_DOUBLE;
 	r->label = fw89_theme_scheme_name(scheme);
@@ -392,7 +413,16 @@ static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 }
 
 static void theme_activate(fw89_screen *s, unsigned row) {
-	(void)s;
+	unsigned n = fw89_theme_scheme_count() * 2;
+	if (row >= n) {
+		struct fw89_folder_pick pick = {
+		        .title = fw89_tr("settings.theme_import"),
+		        .start = "/card",
+		        .done = theme_import_done,
+		};
+		fw89_file_pick(fw89_screen_app(s), &pick, s);
+		return;
+	}
 	int rc = fw89_theme_apply(row / 2, (row & 1) != 0);
 	if (rc)
 		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
@@ -403,7 +433,7 @@ static void theme_build(fw89_screen *s) {
 	unsigned scheme = fw89_theme_selected(&light);
 	unsigned n = fw89_theme_scheme_count() * 2;
 	fw89_title(s, fw89_tr("settings.theme"));
-	fw89_list(s, n, -1, theme_row, scheme * 2 + (light ? 1 : 0));
+	fw89_list(s, n + 1, -1, theme_row, scheme * 2 + (light ? 1 : 0));
 	back_softkeys(s, false);
 }
 

@@ -202,6 +202,13 @@ int fw89_theme_apply(unsigned index, bool light) {
 	return rc;
 }
 
+int fw89_theme_import(const char *path) {
+	int rc = ui_user_theme_import(path);
+	if (!rc)
+		ui_theme_restore();
+	return rc;
+}
+
 lv_color_t ui_color(enum ui_color c) {
 	return lv_color_hex((custom_active ? custom_palette[c] : ui_palette[theme][c]) & 0xFFFFFF);
 }

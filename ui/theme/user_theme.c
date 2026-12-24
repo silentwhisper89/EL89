@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "ui/core.h"
@@ -570,6 +571,86 @@ void ui_user_themes_load(void) {
 	scan_dir("/card");
 	scan_dir("/data/Shared/Downloads");
 	sort_themes();
+}
+
+void ui_user_themes_refresh(void) {
+	user_themes_loaded = false;
+	user_theme_count = 0;
+	ui_user_themes_load();
+}
+
+int ui_user_theme_import(const char *path) {
+	if (!path || !*path)
+		return -EINVAL;
+	struct scheme_parsed parsed;
+	int rc = parse_file(path, &parsed);
+	if (rc)
+		return rc;
+	char dest[128];
+	int n = snprintf(dest, sizeof(dest), "/data/Shared/Downloads/%s.7cscheme", parsed.id);
+	if (n < 0 || (size_t)n >= sizeof(dest))
+		return -ENAMETOOLONG;
+	if (strcmp(path, dest)) {
+		int fd = open(path, O_RDONLY);
+		if (fd < 0)
+			return -errno;
+		char *buf = malloc(SCHEME_MAX + 1);
+		if (!buf) {
+			close(fd);
+			return -ENOMEM;
+		}
+		size_t total = 0;
+		rc = 0;
+		for (;;) {
+			ssize_t got = read(fd, buf + total, SCHEME_MAX + 1 - total);
+			if (got < 0) {
+				if (errno == EINTR)
+					continue;
+				rc = -errno;
+				break;
+			}
+			if (!got)
+				break;
+			total += (size_t)got;
+			if (total > SCHEME_MAX) {
+				rc = -E2BIG;
+				break;
+			}
+		}
+		close(fd);
+		if (!rc) {
+			mkdir("/data/Shared", 0755);
+			mkdir("/data/Shared/Downloads", 0755);
+			const char *tmp = "/data/Shared/Downloads/.theme-import.tmp";
+			int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+			if (out < 0)
+				rc = -errno;
+			else {
+				size_t done = 0;
+				while (!rc && done < total) {
+					ssize_t wrote = write(out, buf + done, total - done);
+					if (wrote < 0) {
+						if (errno == EINTR)
+							continue;
+						rc = -errno;
+					} else {
+						done += (size_t)wrote;
+					}
+				}
+				if (close(out) && !rc)
+					rc = -errno;
+				if (!rc && rename(tmp, dest) < 0)
+					rc = -errno;
+				if (rc)
+					unlink(tmp);
+			}
+		}
+		free(buf);
+		if (rc)
+			return rc;
+	}
+	ui_user_themes_refresh();
+	return 0;
 }
 
 unsigned ui_user_theme_count(void) {

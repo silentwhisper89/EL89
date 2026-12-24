@@ -74,6 +74,8 @@ const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, b
 const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback);
 const uint32_t *ui_theme_builtin_palette(unsigned scheme, bool light);
 void ui_user_themes_load(void);
+void ui_user_themes_refresh(void);
+int ui_user_theme_import(const char *path);
 unsigned ui_user_theme_count(void);
 const char *ui_user_theme_id(unsigned index);
 const char *ui_user_theme_name(unsigned index);

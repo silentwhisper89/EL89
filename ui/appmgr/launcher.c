@@ -1017,4 +1017,7 @@ void fw89_launcher_settings_open(fw89_app *app) {
 }
 
 void ui_launcher_search(void) {
+	/* The old application-search session is not available in this app manager yet; the
+	   current Apps app already lists every installed application. */
+	ui_launcher_start("apps", NULL);
 }
