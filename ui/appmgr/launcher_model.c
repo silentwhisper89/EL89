@@ -23,15 +23,15 @@ static const struct launcher_node root[] = {
         {"extras", "launcher.extras", NULL, NULL, LAUNCH_FOLDER, LAUNCH_EXTRAS, LAUNCH_NO_ART,
                 FW89_ICON_FOLDER_SIMPLE},
         APP("settings"),
-        APP("telegram"),
-        APP("naticq"),
+        APP("pictures"),
+        APP("calculator"),
 };
 
 static const struct launcher_node organizer[] = {
         APP("calendar"), APP("notes"), APP("world_time"), APP("date_calc"),
 };
 static const struct launcher_node games[] = {
-        APP("music"), APP("radio"), APP("pictures"), APP("gallery"), APP("j2me"),
+        APP("music"), APP("pictures"), APP("gallery"), APP("j2me"),
         LINK("video", "video.name", "camera", "video", FW89_ICON_PLAY),
         LINK("manage-games", "launcher.manage_games", "apps", "manage", FW89_ICON_GEAR_SIX),
 };
