@@ -1,5 +1,28 @@
 # EL89 Siemens `.sdt` → `.el89theme` converter
 
+## Windows tool
+
+`EL89ThemeTool.exe` is a WinForms converter for Windows and **.NET Framework 4.x**. Add
+one or more `.sdt` files, choose an output folder and press «Конвертировать». The packs
+are written as `el89.theme.<slug>.el89theme`. The tool is unsigned like the icon builders;
+Windows SmartScreen may ask once. It uses System.Drawing/GDI+ for image fitting, so its
+image bytes and some derived colours can differ slightly from the Python path, but the
+resulting packs are compatible.
+
+Batch mode (no GUI, writes `batch.log` in the output folder):
+
+```powershell
+tools\el89theme\EL89ThemeTool.exe --batch OUTDIR theme1.sdt theme2.sdt
+```
+
+Rebuild from `EL89ThemeTool.cs` with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\el89theme\build.ps1
+```
+
+## Python command line
+
 `el89theme.py` reads Siemens EL71 `.sdt` ZIP themes and writes EL89 theme packs. It needs
 Python 3 and Pillow.
 
@@ -7,7 +30,7 @@ Python 3 and Pillow.
 python3 tools/el89theme/el89theme.py out/ path/to/*.sdt
 ```
 
-It reads `config.spc` (the `<res name=... src=...>` roles) and the 60-row
+The Python converter reads `config.spc` (the `<res name=... src=...>` roles) and the 60-row
 `SkinScheme.col` table (the first three non-numeric header lines are skipped), then writes:
 
 - `theme.7cscheme` — the user palette; id `user.<slug>`, inherits `builtin.fw89`;

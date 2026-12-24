@@ -157,8 +157,9 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   checked in at `content/icons/`; the standard font pack is `content/fonts/`.
 - Icon animation engine from the old branch is not ported. The animations switch only gates
   animations that exist in this base.
-- Theme converter is Python/Pillow, not a native Windows utility; theme files must be supplied
-  by the user. No theme export/preview yet.
+- Theme conversion is available as the Python/Pillow CLI and as the .NET Framework 4.x
+  Windows Forms `tools/el89theme/EL89ThemeTool.exe` (batch mode included). No theme
+  export/preview yet.
 - Font pack/tool and theme pack are data packs; no uninstall UI. The app packages are
   distributed separately.
 - Full handover includes private development notes; only this sanitized version is public.

@@ -60,15 +60,18 @@ user-supplied (the converter is in `tools/el89theme/`).
 
 - `tools/el89icons/` — the two Windows Forms icon-pack builders, plus their S40 resources.
   They are C# applications built against **.NET Framework 4.x** (yes, still).
+- `tools/el89theme/EL89ThemeTool.exe` — the Windows Forms `.sdt` → `.el89theme` converter
+  (.NET Framework 4.x, source and `build.ps1` next to it; `--batch OUT file1.sdt ...` for
+  scripted conversion).
 - `tools/el89icons/build-legacy.py` — exports the retained Classic/Siemens menu and
   SX1/Nokia/Sony/7cmOS/SGOLD2 status artwork to `.el89icons` packs.
 - `tools/el89fonts/el89fontpack.py` — builds a `.el89font` from the UI TTF files.
 - `tools/el89theme/el89theme.py` — converts a Siemens `.sdt` to an `.el89theme` pack.
 
-The font-pack builder is standard-library Python; the theme converter and the legacy icon
-exporter need Python 3 (the theme converter also needs Pillow). The icon builders need
-Windows and the .NET Framework 4.x `csc.exe`; prebuilt EXEs and build scripts live in
-`tools/el89icons/`.
+The font-pack builder uses only the Python 3 standard library; the legacy icon exporter
+uses Python 3, and the theme converter uses Python 3 with Pillow. The Windows icon and
+theme builders need Windows and the .NET Framework 4.x `csc.exe`; prebuilt EXEs and build
+scripts live in `tools/`.
 
 ## Build
 
