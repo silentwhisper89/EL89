@@ -18,6 +18,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\el89icons\build-status
 ```
 
 Run `EL89IconPackTool.exe` for the main menu or `EL89StatusPackTool.exe` for the status bar.
+
+## Legacy packaged sets
+
+The 0.84 firmware links only S40v3. The former compiled Classic and Siemens SGOLD2 menu
+artwork and the Siemens SX1, Nokia Classic, Sony Ericsson Classic, 7cmOS Legacy and Siemens
+SGOLD2 status artwork remain in `ui/theme/` as the source for installable packs:
+
+```sh
+python3 tools/el89icons/build-legacy.py build/el89icons-legacy
+```
+
+This writes `el89.classic.menu`, `el89.siemens.menu`, `el89.status.sx1`,
+`el89.status.nokia`, `el89.status.sony`, `el89.status.7cmos` and
+`el89.status.sgold2` `.el89icons` files plus a manifest. It uses only the Python 3
+standard library; the two Windows builders above remain the .NET Framework 4.x utilities.
+The generated packs install through the normal icon-pack rows and use S40v3 for missing
+keys.
 Each executable is a single file; the S40 base PNGs are embedded as resources. The
 `resources` and `status-resources` folders are only needed to rebuild them. The base icons were
 extracted from `ui/theme/launcher_packs.c` (menu) and `ui/theme/status_icons.c` (status),

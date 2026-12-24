@@ -16,30 +16,21 @@
 #include "ui/core.h"
 #include "ui/icon_packages.h"
 
-extern const lv_image_dsc_t *ui_classic_image(const char *id, bool compact);
-
 struct icon_pack {
 	const char *id;
 	const char *label;
 };
 
+/* Only S40v3 is compiled in. The SX1/Nokia/Sony/7cmOS/Siemens sets are .el89icons packs. */
 static const struct icon_pack packs[] = {
-        {"builtin.glyph", "settings.iconpack_glyph"},
-        {"builtin.classic", "settings.iconpack_classic"},
-        {"builtin.menu-siemens", "settings.iconpack_siemens"},
         {"builtin.s40v3.menu", "settings.iconpack_s40"},
 };
 #define PACK_COUNT (sizeof(packs) / sizeof(packs[0]))
 
-static const struct icon_pack status_packs[] = {
-        {"builtin.status.sx1", "Siemens SX1"},
-        {"builtin.status.nokia", "Nokia Classic"},
-        {"builtin.status.sony", "Sony Ericsson Classic"},
-        {"builtin.status.7cmos", "7cmOS Legacy"},
-        {"builtin.status.sgold2", "Siemens SGOLD2"},
+static const struct icon_pack status_packs[UI_STATUS_BUILTIN_COUNT] = {
         {"builtin.status.s40v3", "S40v3"},
 };
-#define STATUS_PACK_COUNT (sizeof(status_packs) / sizeof(status_packs[0]))
+#define STATUS_PACK_COUNT UI_STATUS_BUILTIN_COUNT
 
 static unsigned active_pack;
 static char active_external[64];
@@ -90,6 +81,13 @@ void ui_icon_themes_restore(void) {
 	char id[64] = {0};
 	fw89_settings_get_str(st, 1, id, sizeof(id));
 	fw89_settings_close(st);
+	/* Old built-in selections map to the replacement packs.  Glyph now falls back to S40. */
+	if (!strcmp(id, "builtin.glyph"))
+		snprintf(id, sizeof(id), "%s", "builtin.s40v3.menu");
+	else if (!strcmp(id, "builtin.classic"))
+		snprintf(id, sizeof(id), "%s", "el89.classic.menu");
+	else if (!strcmp(id, "builtin.menu-siemens"))
+		snprintf(id, sizeof(id), "%s", "el89.siemens.menu");
 	int index = pack_index(id);
 	if (index >= 0) {
 		active_pack = (unsigned)index;
@@ -238,10 +236,6 @@ int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id) {
 	return rc;
 }
 
-bool ui_icon_pack_classic(void) {
-	return !active_external[0] && active_pack == 1;
-}
-
 static const char *icon_semantic(const char *id) {
 	if (!strcmp(id, "messages"))
 		return "sms";
@@ -272,20 +266,6 @@ static const char *icon_semantic(const char *id) {
 	return id;
 }
 
-static const char *classic_asset(const char *key) {
-	if (!strncmp(key, "menu.", 5)) {
-		const char *subject = key + 5;
-		if (!strcmp(subject, "organizer"))
-			return "calendar";
-		if (!strcmp(subject, "installed"))
-			return "package";
-		if (!strcmp(subject, "folder"))
-			return "files";
-		return subject;
-	}
-	return key;
-}
-
 static const char *modern_key(const char *key, char *buf, size_t cap) {
 	if (!strncmp(key, "menu.", 5))
 		snprintf(buf, cap, "%s", key);
@@ -301,10 +281,7 @@ const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, b
 	if (!strcmp(pack, "inherit"))
 		effective = ui_icon_selection(FW89_APP_ICONS);
 	const char *key = icon_semantic(id);
-	if (!strcmp(effective, "builtin.classic"))
-		return ui_classic_image(classic_asset(key), compact);
-	if (!strcmp(effective, "builtin.menu-siemens") ||
-	        !strcmp(effective, "builtin.s40v3.menu")) {
+	if (!strcmp(effective, "builtin.s40v3.menu")) {
 		char full[128];
 		bool mono = false;
 		modern_key(key, full, sizeof(full));

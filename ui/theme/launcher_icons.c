@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: MIT */
+/* 7cmOS Classic bitmap app art. Not linked into the S40-only 0.84 base; exported by
+   tools/el89icons/build-legacy.py. */
 #include "ui/core.h"
 #include <string.h>
 static const uint8_t px_contacts40[] __attribute__((aligned(4))) = {

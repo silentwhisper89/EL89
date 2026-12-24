@@ -17,34 +17,45 @@
 #include "ui/icon_packages.h"
 #include "ui/theme_pack.h"
 
-static unsigned status_pack = 5;
+static unsigned status_pack = 0;
 static unsigned status_bg;
 
 static const struct fw89_setting statusbar_keys[] = {
-        {1, FW89_SETTING_INT, "icon_set", 0, 127, 5, NULL},
+        {1, FW89_SETTING_INT, "icon_set", 0, 127, 0, NULL},
         {2, FW89_SETTING_INT, "background", 0, 4, 0, NULL},
+        {3, FW89_SETTING_INT, "schema", 0, 1, 0, NULL},
 };
 static const struct fw89_settings_def statusbar_def = {
-        .name = "ui-statusbar", .version = 1, .keys = statusbar_keys, .count = 2};
+        .name = "ui-statusbar", .version = 1, .keys = statusbar_keys, .count = 3};
 
 void ui_statusbar_settings_restore(void) {
-	status_pack = 5;
+	status_pack = 0;
 	status_bg = 0;
 	fw89_settings *st = fw89_settings_open(&statusbar_def);
 	if (!st)
 		return;
 	int pack = fw89_settings_get_int(st, 1);
 	int bg = fw89_settings_get_int(st, 2);
-	unsigned count = 6 + ui_icon_packs_count_kind(2);
-	if (pack >= 0 && (unsigned)pack < count)
+	int schema = fw89_settings_get_int(st, 3);
+	unsigned ext_count = ui_icon_packs_count_kind(2);
+	unsigned count = UI_STATUS_BUILTIN_COUNT + ext_count;
+	if (schema < 1) {
+		/* 0.83 stored an index into the six compiled packs.  Preserve an
+		   external selection (6 + i); built-in selections now use S40v3. */
+		if (pack >= 6 && (unsigned)(pack - 6) < ext_count)
+			status_pack = UI_STATUS_BUILTIN_COUNT + (unsigned)(pack - 6);
+		fw89_settings_set_int(st, 1, (int32_t)status_pack);
+		fw89_settings_set_int(st, 3, 1);
+	} else if (pack >= 0 && (unsigned)pack < count) {
 		status_pack = (unsigned)pack;
+	}
 	if (bg >= 0 && bg < 5)
 		status_bg = (unsigned)bg;
 	fw89_settings_close(st);
 }
 
 unsigned fw89_statusbar_icon_count(void) {
-	return 6 + ui_icon_packs_count_kind(2);
+	return UI_STATUS_BUILTIN_COUNT + ui_icon_packs_count_kind(2);
 }
 
 unsigned fw89_statusbar_icon_selected(void) {
@@ -52,7 +63,7 @@ unsigned fw89_statusbar_icon_selected(void) {
 }
 
 int fw89_statusbar_icon_select(unsigned index) {
-	if (index >= 6 + ui_icon_packs_count_kind(2))
+	if (index >= UI_STATUS_BUILTIN_COUNT + ui_icon_packs_count_kind(2))
 		return -EINVAL;
 	int rc = 0;
 	fw89_settings *st = fw89_settings_open(&statusbar_def);

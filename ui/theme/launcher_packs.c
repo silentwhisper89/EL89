@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: MIT */
+/* S40v3 is the only built-in menu set in the 0.84 firmware. The Siemens SGOLD2 table is
+   retained as source for tools/el89icons/build-legacy.py. */
 #include "ui/icon_packages.h"
 #include <string.h>
 struct launcher_pack_row { const char *key; const lv_image_dsc_t *sizes[2]; };
@@ -14828,8 +14830,6 @@ const lv_image_dsc_t *ui_builtin_launcher(const char *id, const char *key, unsig
         *mono = false;
     if (!strcmp(id, "builtin.s40v3.menu"))
         return pack_lookup(key, s40_apps, sizeof(s40_apps) / sizeof(*s40_apps), size);
-    if (!strcmp(id, UI_SIEMENS_SUBJECTS))
-        return ui_siemens_icon(key, size);
     return NULL;
 }
 

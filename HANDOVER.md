@@ -9,8 +9,9 @@ packages and are not part of this repository.
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
 - EL71 base: **API 0.84**, firmware **0.84.0**, **361** public SDK functions.
-- Image: 7 180 572 bytes in the FreeType/font-pack step, then 7 184 668 bytes after the theme
-  pack runtime (91.4 % of the firmware region). Rebuild to confirm the final image size.
+- Image: 7 180 572 bytes in the FreeType/font-pack step, 7 184 668 bytes after the theme pack
+  runtime, then 6 422 812 bytes (81.7 % of the firmware region) after only S40v3 was linked
+  as the built-in icon set. This is the final 0.84 image size.
 - Old `.pkg89` packages: 0.81, built against API 0.81; API changes since then are additive.
 - Base binaries/fullflash are not in the repository: they contain stock firmware data and
   are built locally from the owner's EL71 backup.
@@ -48,8 +49,16 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   with a lower sorted ID shifts an external entry.
 - The two Windows builders are C# WinForms apps built against **.NET Framework 4.x**
   (`tools/el89icons/`). They start from the S40v3 base; C65 and the Siemens menu sets are not
-  used as tool bases. The base's built-in icon sets, including the Siemens ones, remain
-  compiled fallbacks.
+  used as tool bases.
+- Only S40v3 is linked into the firmware. The legacy tables are retained in the UI source
+  and `tools/el89icons/build-legacy.py` exports them as packs: `el89.classic.menu`,
+  `el89.siemens.menu`, `el89.status.sx1`, `el89.status.nokia`, `el89.status.sony`,
+  `el89.status.7cmos` and `el89.status.sgold2`. The generated set is what the release
+  content carries; the firmware itself contains no non-S40 icon set.
+- Old menu selections (`builtin.classic`, `builtin.menu-siemens`) map to the replacement
+  pack ids; the old `builtin.glyph` maps to S40v3. The status-bar setting has a schema stamp
+  so an old six-pack index is not read as an external-pack index; old built-in status
+  selections fall back to S40v3 once.
 - The external menu/status pack support is in `ui/theme/icon_pack.c`; the public entry point
   is `fw89_icon_theme_install(group, path)`. The Windows tools and resources are under
   `tools/el89icons/`.
@@ -115,8 +124,8 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - 0.83: `.el89icons` status packs (kind 2) and the second Windows builder; still 346
   functions. The 0.83 base image was 7 803 164 bytes.
 - 0.84 (current): external TTF font packs, FreeType hinting, typography screen, animations
-  switch, 32 KiB UI stack, Siemens `.el89theme` converter/runtime. API table 361. The base
-  image after theme support is 7 184 668 bytes.
+  switch, 32 KiB UI stack, Siemens `.el89theme` converter/runtime, and the built-in icon
+  reduction to S40v3. API table 361. The final base image is 6 422 812 bytes (81.7 %).
 
 ## Tests done in the emulator
 
@@ -129,6 +138,10 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   by the 32 KiB stack.
 - Themes: converted Sky pack, installed from card, selected in the theme list, background and
   chrome/selection images visible, theme selection and installed pack survive a warm reset.
+- 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
+  SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
+  their artwork and the S40 fallback worked. A warm reset kept both selections. The final
+  image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
 - Not yet rechecked on the final 0.84 image: the three 0.81 app packages; no handset test for
@@ -137,10 +150,8 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 
 ## Known gaps / next steps
 
-- Built-in menu/status icon sets are still compiled into the base; only fonts and themes have
-  been moved to separate content packs. If the policy is to keep actually only S40v3 in the
-  firmware, the remaining built-in sets need to be extracted to `.el89icons` and removed from
-  `launcher_packs.c`/`status_icons.c`.
+- The legacy icon artwork tables remain in the source because `build-legacy.py` uses them to
+  regenerate packs; the linked firmware only includes S40v3.
 - Icon animation engine from the old branch is not ported. The animations switch only gates
   animations that exist in this base.
 - Theme converter is Python/Pillow, not a native Windows utility; theme files must be supplied

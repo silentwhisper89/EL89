@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Old EL89 status-bar signal and battery artwork, selected regular single-SIM data. */
+/* Old EL89 status-bar signal and battery artwork. Only S40v3 is selected by the 0.84
+   firmware; the other sets are retained for tools/el89icons/build-legacy.py. */
 #include <stdio.h>
 
 #include "ui/core.h"
@@ -14789,23 +14790,27 @@ static const lv_image_dsc_t *const status_signals[STATUS_PACK_COUNT][2][5] = {{{
 static const lv_image_dsc_t *const status_s40[2][5] = {{&solo000,&solo001,&solo002,&solo003,&solo004},{&solo100,&solo101,&solo102,&solo103,&solo104}};
 static const lv_image_dsc_t *const status_batteries[STATUS_PACK_COUNT][2][4][11] = {{{{&b000_0,&b000_1,&b000_2,&b000_3,&b000_4,&b000_5,&b000_6,&b000_7,&b000_8,&b000_9,&b000_10},{&b001_0,&b001_1,&b001_2,&b001_3,&b001_4,&b001_5,&b001_6,&b001_7,&b001_8,&b001_9,&b001_10},{&b002_0,&b002_1,&b002_2,&b002_3,&b002_4,&b002_5,&b002_6,&b002_7,&b002_8,&b002_9,&b002_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}},{{&b010_0,&b010_1,&b010_2,&b010_3,&b010_4,&b010_5,&b010_6,&b010_7,&b010_8,&b010_9,&b010_10},{&b011_0,&b011_1,&b011_2,&b011_3,&b011_4,&b011_5,&b011_6,&b011_7,&b011_8,&b011_9,&b011_10},{&b012_0,&b012_1,&b012_2,&b012_3,&b012_4,&b012_5,&b012_6,&b012_7,&b012_8,&b012_9,&b012_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}}},{{{&b100_0,&b100_1,&b100_2,&b100_3,&b100_4,&b100_5,&b100_6,&b100_7,&b100_8,&b100_9,&b100_10},{&b101_0,&b101_1,&b101_2,&b101_3,&b101_4,&b101_5,&b101_6,&b101_7,&b101_8,&b101_9,&b101_10},{&b102_0,&b102_1,&b102_2,&b102_3,&b102_4,&b102_5,&b102_6,&b102_7,&b102_8,&b102_9,&b102_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}},{{&b110_0,&b110_1,&b110_2,&b110_3,&b110_4,&b110_5,&b110_6,&b110_7,&b110_8,&b110_9,&b110_10},{&b111_0,&b111_1,&b111_2,&b111_3,&b111_4,&b111_5,&b111_6,&b111_7,&b111_8,&b111_9,&b111_10},{&b112_0,&b112_1,&b112_2,&b112_3,&b112_4,&b112_5,&b112_6,&b112_7,&b112_8,&b112_9,&b112_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}}},{{{&b200_0,&b200_1,&b200_2,&b200_3,&b200_4,&b200_5,&b200_6,&b200_7,&b200_8,&b200_9,&b200_10},{&b201_0,&b201_1,&b201_2,&b201_3,&b201_4,&b201_5,&b201_6,&b201_7,&b201_8,&b201_9,&b201_10},{&b202_0,&b202_1,&b202_2,&b202_3,&b202_4,&b202_5,&b202_6,&b202_7,&b202_8,&b202_9,&b202_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}},{{&b210_0,&b210_1,&b210_2,&b210_3,&b210_4,&b210_5,&b210_6,&b210_7,&b210_8,&b210_9,&b210_10},{&b211_0,&b211_1,&b211_2,&b211_3,&b211_4,&b211_5,&b211_6,&b211_7,&b211_8,&b211_9,&b211_10},{&b212_0,&b212_1,&b212_2,&b212_3,&b212_4,&b212_5,&b212_6,&b212_7,&b212_8,&b212_9,&b212_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}}},{{{&b300_0,&b300_1,&b300_2,&b300_3,&b300_4,&b300_5,&b300_6,&b300_7,&b300_8,&b300_9,&b300_10},{&b301_0,&b301_1,&b301_2,&b301_3,&b301_4,&b301_5,&b301_6,&b301_7,&b301_8,&b301_9,&b301_10},{&b302_0,&b302_1,&b302_2,&b302_3,&b302_4,&b302_5,&b302_6,&b302_7,&b302_8,&b302_9,&b302_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}},{{&b310_0,&b310_1,&b310_2,&b310_3,&b310_4,&b310_5,&b310_6,&b310_7,&b310_8,&b310_9,&b310_10},{&b311_0,&b311_1,&b311_2,&b311_3,&b311_4,&b311_5,&b311_6,&b311_7,&b311_8,&b311_9,&b311_10},{&b312_0,&b312_1,&b312_2,&b312_3,&b312_4,&b312_5,&b312_6,&b312_7,&b312_8,&b312_9,&b312_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}}},{{{&b400_0,&b400_1,&b400_2,&b400_3,&b400_4,&b400_5,&b400_6,&b400_7,&b400_8,&b400_9,&b400_10},{&b401_0,&b401_1,&b401_2,&b401_3,&b401_4,&b401_5,&b401_6,&b401_7,&b401_8,&b401_9,&b401_10},{&b402_0,&b402_1,&b402_2,&b402_3,&b402_4,&b402_5,&b402_6,&b402_7,&b402_8,&b402_9,&b402_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}},{{&b410_0,&b410_1,&b410_2,&b410_3,&b410_4,&b410_5,&b410_6,&b410_7,&b410_8,&b410_9,&b410_10},{&b411_0,&b411_1,&b411_2,&b411_3,&b411_4,&b411_5,&b411_6,&b411_7,&b411_8,&b411_9,&b411_10},{&b412_0,&b412_1,&b412_2,&b412_3,&b412_4,&b412_5,&b412_6,&b412_7,&b412_8,&b412_9,&b412_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}}},{{{&b500_0,&b500_1,&b500_2,&b500_3,&b500_4,&b500_5,&b500_6,&b500_7,&b500_8,&b500_9,&b500_10},{&b501_0,&b501_1,&b501_2,&b501_3,&b501_4,&b501_5,&b501_6,&b501_7,&b501_8,&b501_9,&b501_10},{&b502_0,&b502_1,&b502_2,&b502_3,&b502_4,&b502_5,&b502_6,&b502_7,&b502_8,&b502_9,&b502_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}},{{&b510_0,&b510_1,&b510_2,&b510_3,&b510_4,&b510_5,&b510_6,&b510_7,&b510_8,&b510_9,&b510_10},{&b511_0,&b511_1,&b511_2,&b511_3,&b511_4,&b511_5,&b511_6,&b511_7,&b511_8,&b511_9,&b511_10},{&b512_0,&b512_1,&b512_2,&b512_3,&b512_4,&b512_5,&b512_6,&b512_7,&b512_8,&b512_9,&b512_10},{NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL}}}};
 
+static const lv_image_dsc_t *const status_s40_batteries[2][4][11] = {
+    {{&b500_0, &b500_1, &b500_2, &b500_3, &b500_4, &b500_5, &b500_6, &b500_7, &b500_8, &b500_9, &b500_10}, {&b501_0, &b501_1, &b501_2, &b501_3, &b501_4, &b501_5, &b501_6, &b501_7, &b501_8, &b501_9, &b501_10}, {&b502_0, &b502_1, &b502_2, &b502_3, &b502_4, &b502_5, &b502_6, &b502_7, &b502_8, &b502_9, &b502_10}, {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL}},
+    {{&b510_0, &b510_1, &b510_2, &b510_3, &b510_4, &b510_5, &b510_6, &b510_7, &b510_8, &b510_9, &b510_10}, {&b511_0, &b511_1, &b511_2, &b511_3, &b511_4, &b511_5, &b511_6, &b511_7, &b511_8, &b511_9, &b511_10}, {&b512_0, &b512_1, &b512_2, &b512_3, &b512_4, &b512_5, &b512_6, &b512_7, &b512_8, &b512_9, &b512_10}, {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL}}
+};
+
 const lv_image_dsc_t *ui_pack_signal(unsigned pack, bool lower, unsigned level, bool compact, bool dual) {
 	(void)lower; (void)compact; (void)dual;
 	if (level > 4) return NULL;
 	unsigned light = ui_theme_get() & 1;
-	if (pack >= 6) {
+	if (pack >= UI_STATUS_BUILTIN_COUNT) {
 		char key[24];
 		struct fw89_icon_theme info;
 		snprintf(key, sizeof(key), "sig.%u.%u", light, level);
-		if (ui_icon_packs_at_kind(2, pack - 6, &info)) {
+		if (ui_icon_packs_at_kind(2, pack - UI_STATUS_BUILTIN_COUNT, &info)) {
 			const lv_image_dsc_t *img = ui_icon_packs_image_kind(2, info.id, key, 0);
 			if (img)
 				return img;
 		}
 		return status_s40[light][level];
 	}
-	if (pack == 5) return status_s40[light][level];
-	if (pack < STATUS_PACK_COUNT) return status_signals[pack][light][level];
+	if (pack < UI_STATUS_BUILTIN_COUNT) return status_s40[light][level];
 	return NULL;
 }
 const lv_image_dsc_t *ui_pack_battery(unsigned pack, unsigned color, unsigned level) {
@@ -14813,17 +14818,17 @@ const lv_image_dsc_t *ui_pack_battery(unsigned pack, unsigned color, unsigned le
 	if (color == 3) color = 0;
 	if (color > 3) return NULL;
 	unsigned light = ui_theme_get() & 1;
-	if (pack >= 6) {
+	if (pack >= UI_STATUS_BUILTIN_COUNT) {
 		char key[24];
 		struct fw89_icon_theme info;
 		snprintf(key, sizeof(key), "bat.%u.%u.%u", light, color, level);
-		if (ui_icon_packs_at_kind(2, pack - 6, &info)) {
+		if (ui_icon_packs_at_kind(2, pack - UI_STATUS_BUILTIN_COUNT, &info)) {
 			const lv_image_dsc_t *img = ui_icon_packs_image_kind(2, info.id, key, 0);
 			if (img)
 				return img;
 		}
-		return status_batteries[5][light][color][level];
+		return status_s40_batteries[light][color][level];
 	}
-	if (pack >= STATUS_PACK_COUNT) return NULL;
-	return status_batteries[pack][light][color][level];
+	if (pack < UI_STATUS_BUILTIN_COUNT) return status_s40_batteries[light][color][level];
+	return NULL;
 }

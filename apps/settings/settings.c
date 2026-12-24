@@ -360,13 +360,16 @@ static void display_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		return;
 	}
 	if (i == D_STATUSBAR) {
-		static const char *const names[] = {"Siemens SX1", "Nokia Classic",
-		        "Sony Ericsson Classic", "7cmOS Legacy", "Siemens SGOLD2", "S40v3"};
+		static char status_sub[96];
 		unsigned pack = fw89_statusbar_icon_selected();
+		struct fw89_icon_theme info;
+		status_sub[0] = 0;
+		if (fw89_icon_theme_at(FW89_STATUS_ICONS, pack, &info))
+			snprintf(status_sub, sizeof(status_sub), "%s", info.name);
 		r->kind = FW89_ROW_DOUBLE;
 		r->icon = FW89_ICON_DEVICE_MOBILE;
 		r->label = fw89_tr("settings.statusbar");
-		r->sub = names[pack < sizeof(names) / sizeof(*names) ? pack : 0];
+		r->sub = status_sub;
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -700,7 +703,7 @@ static bool icons_import_done(fw89_screen *s, const char *path, void *ctx) {
 
 static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
-	static char names[32][96];
+	static char names[40][96];
 	struct fw89_icon_theme info;
 	if (i >= fw89_icon_theme_count(FW89_APP_ICONS)) {
 		r->kind = FW89_ROW_SINGLE;
