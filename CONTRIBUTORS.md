@@ -4,6 +4,7 @@
   project author; EL71 hardware testing, product direction and the early EL89 visual style.
 - **DeepSeek Harness** — AI coding assistant (DeepSeek); firmware changes, emulator testing and
   the EL89 content-pack tooling in this repository.
+- **Pavel Isaev** ([@no1tx](https://github.com/no1tx)) — contributor.
 - **FW89 contributors** — the upstream firmware this fork starts from.
 - **7cmOS authors** (perk11, dm468) — the UI, launcher and theme work it ports.
 
