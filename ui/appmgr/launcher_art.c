@@ -5,6 +5,20 @@
 #include "launcher_art.h"
 #include "launcher_compat.h"
 
+static const char *art_key(const struct launcher_node *node) {
+	if (node->kind == LAUNCH_FOLDER || node->kind == LAUNCH_COLLECTION) {
+		switch (node->folder) {
+		case LAUNCH_ORGANIZER: return "menu.organizer";
+		case LAUNCH_GAMES: return "menu.games";
+		case LAUNCH_EXTRAS: return "menu.extras";
+		case LAUNCH_INSTALLED: return "menu.installed";
+		case LAUNCH_QUICK: return "menu.quick";
+		default: return "menu.folder";
+		}
+	}
+	return node->target;
+}
+
 void ui_launcher_draw_icon(lv_obj_t *box, const struct launcher_node *node, enum launcher_view mode,
         uint16_t fallback_icon, const char *pack, unsigned size, bool selected, bool available,
         bool animate, unsigned speed) {
@@ -15,8 +29,9 @@ void ui_launcher_draw_icon(lv_obj_t *box, const struct launcher_node *node, enum
 	bool grid = mode == LAUNCH_CLASSIC || mode == LAUNCH_SYMBIAN ||
 	            mode == LAUNCH_LEGACY_GRID || hero;
 	bool compact = !grid;
-	const lv_image_dsc_t *art = node->target && available
-	        ? ui_icon_pack_image_for(pack, node->target, compact)
+	const char *key = art_key(node);
+	const lv_image_dsc_t *art = key && available
+	        ? ui_icon_pack_image_for(pack, key, compact)
 	        : NULL;
 	if (art) {
 		lv_obj_t *image = lv_image_create(box);

@@ -36,7 +36,7 @@ static const struct fw89_setting keys[] = {
         {PREF_SPEED, FW89_SETTING_INT, "speed", 0, 2, 1, NULL},
         {PREF_CUSTOM, FW89_SETTING_BOOL, "custom", 0, 1, 0, NULL},
         {PREF_LAST, FW89_SETTING_INT, "last", 0, 65535, 2, NULL},
-        {PREF_MENU_PACK, FW89_SETTING_STR, "icon_pack", 0, 64, 0, ""},
+        {PREF_MENU_PACK, FW89_SETTING_STR, "icon_pack", 0, 64, 0, "builtin.s40v3.menu"},
 };
 static const struct fw89_settings_def prefs_def = {
         .name = "launcher", .version = 1, .keys = keys, .count = PREF_COUNT - 1};
@@ -82,7 +82,7 @@ static bool save_pref(unsigned id, int value) {
 static void menu_pack_choice(char id[64]) {
 	bool legacy = pref(PREF_ART);
 	if (!prefs || !fw89_settings_get_str(prefs, PREF_MENU_PACK, id, 64)) {
-		strcpy(id, legacy ? UI_SIEMENS_SUBJECTS : "inherit");
+		strcpy(id, legacy ? "builtin.s40v3.menu" : "inherit");
 		return;
 	}
 	if (strcmp(id, "inherit") && !ui_icon_pack_exists(FW89_APP_ICONS, id))

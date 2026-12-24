@@ -323,11 +323,13 @@ void ui_statusbar_update(lv_obj_t *bar) {
 	stats_show();
 }
 
-lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock) {
+lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock, bool wallpaper) {
 	lv_obj_t *bar = ui_row(parent, UI_SPACE_XS);
 	lv_obj_set_size(bar, UI_SCREEN_W, UI_BAR_STATUS);
 	lv_obj_set_pos(bar, 0, 0);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
+	ui_set_bg(bar, UI_C_BG, wallpaper ? LV_OPA_80 : LV_OPA_COVER);
+	ui_panel_gradient(bar);
 	lv_obj_set_user_data(bar, clock ? bar : NULL);
 	ui_statusbar_update(bar);
 	return bar;
@@ -338,6 +340,7 @@ lv_obj_t *ui_header_create(lv_obj_t *parent, const char *title, bool data, const
 	lv_obj_t *hd = ui_row(parent, UI_SPACE_S);
 	lv_obj_set_size(hd, UI_SCREEN_W, UI_BAR_HEADER);
 	lv_obj_set_pos(hd, 0, UI_BAR_STATUS);
+	ui_set_bg(hd, UI_C_BAR, LV_OPA_COVER);
 	lv_obj_set_style_pad_hor(hd, UI_PAD, 0);
 	lv_obj_set_style_border_side(hd, LV_BORDER_SIDE_BOTTOM, 0);
 	lv_obj_set_style_border_width(hd, 1, 0);
@@ -359,6 +362,26 @@ lv_obj_t *ui_header_create(lv_obj_t *parent, const char *title, bool data, const
 	return hd;
 }
 
+static void softkey_seams(lv_event_t *event) {
+	lv_area_t bar;
+	lv_obj_get_coords(lv_event_get_target(event), &bar);
+	lv_layer_t *layer = lv_event_get_layer(event);
+	lv_draw_rect_dsc_t edge;
+	lv_draw_rect_dsc_init(&edge);
+	edge.bg_opa = 72;
+	int center = bar.x1 + lv_area_get_width(&bar) / 2;
+	for (int side = -1; side <= 1; side += 2) {
+		int x = center - 1 + side * (UI_ICON_INLINE / 2 + UI_SPACE_S);
+		lv_area_t line = {x, bar.y1 + 2, x, bar.y2 - 2};
+		edge.bg_color = lv_color_black();
+		lv_draw_rect(layer, &edge, &line);
+		line.x1++;
+		line.x2++;
+		edge.bg_color = lv_color_white();
+		lv_draw_rect(layer, &edge, &line);
+	}
+}
+
 void ui_softkeys_set(lv_obj_t *bar, const char *left, uint16_t icon, const char *right) {
 	ui_label_update(lv_obj_get_child(bar, 0), left ? left : "");
 	lv_obj_t *ic = lv_obj_get_child(bar, 1);
@@ -377,6 +400,7 @@ lv_obj_t *ui_softkeys_create(lv_obj_t *parent, const char *left, uint16_t icon, 
 	lv_obj_set_pos(bar, 0, UI_SCREEN_H - UI_BAR_SOFTKEY);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
 	ui_set_bg(bar, UI_C_BAR, LV_OPA_COVER);
+	lv_obj_add_event_cb(bar, softkey_seams, LV_EVENT_DRAW_MAIN_END, NULL);
 	lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_TOP, 0);
 	lv_obj_set_style_border_width(bar, 1, 0);
 	lv_obj_set_style_border_color(bar, ui_color(UI_C_LINE), 0);

@@ -50,7 +50,7 @@ const char *ui_icon_selection(enum fw89_icon_group group) {
 }
 
 static const struct fw89_setting icon_keys[] = {
-        {1, FW89_SETTING_STR, "apps", 0, 64, 0, "builtin.glyph"},
+        {1, FW89_SETTING_STR, "apps", 0, 64, 0, "builtin.s40v3.menu"},
 };
 static const struct fw89_settings_def icon_def = {
         .name = "ui-icon-theme", .version = 1, .keys = icon_keys, .count = 1};
@@ -112,7 +112,7 @@ bool ui_icon_pack_classic(void) {
 	return active_pack == 1;
 }
 
-static const char *icon_asset(const char *id) {
+static const char *icon_semantic(const char *id) {
 	if (!strcmp(id, "messages"))
 		return "sms";
 	if (!strcmp(id, "world_time"))
@@ -121,7 +121,47 @@ static const char *icon_asset(const char *id) {
 		return "date-calc";
 	if (!strcmp(id, "sim_services"))
 		return "sim-services";
+	if (!strcmp(id, "apps"))
+		return "menu.installed";
+	if (!strcmp(id, "gallery"))
+		return "pictures";
+	if (!strcmp(id, "video"))
+		return "camera";
+	if (!strcmp(id, "documents"))
+		return "files";
+	if (!strcmp(id, "viewer"))
+		return "pictures";
+	if (!strcmp(id, "speeddial"))
+		return "calls";
+	if (!strcmp(id, "terminal"))
+		return "files";
+	if (!strcmp(id, "developer") || !strcmp(id, "cellmon"))
+		return "settings";
+	if (!strcmp(id, "radio"))
+		return "music";
 	return id;
+}
+
+static const char *classic_asset(const char *key) {
+	if (!strncmp(key, "menu.", 5)) {
+		const char *subject = key + 5;
+		if (!strcmp(subject, "organizer"))
+			return "calendar";
+		if (!strcmp(subject, "installed"))
+			return "package";
+		if (!strcmp(subject, "folder"))
+			return "files";
+		return subject;
+	}
+	return key;
+}
+
+static const char *modern_key(const char *key, char *buf, size_t cap) {
+	if (!strncmp(key, "menu.", 5))
+		snprintf(buf, cap, "%s", key);
+	else
+		snprintf(buf, cap, "app.org.7cmos.%s", key);
+	return buf;
 }
 
 const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, bool compact) {
@@ -130,13 +170,15 @@ const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, b
 	const char *effective = pack;
 	if (!strcmp(pack, "inherit"))
 		effective = ui_icon_selection(FW89_APP_ICONS);
-	const char *asset = icon_asset(id);
+	const char *key = icon_semantic(id);
 	if (!strcmp(effective, "builtin.classic"))
-		return ui_classic_image(asset, compact);
+		return ui_classic_image(classic_asset(key), compact);
 	if (!strcmp(effective, "builtin.menu-siemens") ||
 	        !strcmp(effective, "builtin.s40v3.menu")) {
+		char full[128];
 		bool mono = false;
-		return ui_builtin_launcher(effective, asset, compact ? 28 : 40, &mono);
+		modern_key(key, full, sizeof(full));
+		return ui_builtin_launcher(effective, full, compact ? 28 : 40, &mono);
 	}
 	return NULL;
 }

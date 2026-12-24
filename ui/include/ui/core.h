@@ -105,6 +105,7 @@ void ui_label_update(lv_obj_t *label, const char *text);
 void ui_icon_set(lv_obj_t *label, uint16_t icon);
 void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
 void ui_set_bg(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
+bool ui_panel_gradient(lv_obj_t *obj);
 /* A horizontal row or vertical column (flex), items centred across. */
 lv_obj_t *ui_row(lv_obj_t *parent, int32_t gap);
 lv_obj_t *ui_col(lv_obj_t *parent, int32_t gap);
@@ -489,7 +490,7 @@ void ui_strset(char **dst, const char *s);
 
 /* --- Chrome and widgets (ui/chrome, ui/widgets) --------------------------------------------- */
 
-lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock);
+lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock, bool wallpaper);
 void ui_statusbar_update(lv_obj_t *bar);
 size_t ui_heap_free(void);
 /* Sample the enabled status bar widgets at most once a second while the screen is lit. */

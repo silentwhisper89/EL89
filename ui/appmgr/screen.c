@@ -99,7 +99,7 @@ void ui_screen_build(fw89_screen *s) {
 		lv_obj_t *wall = lv_image_create(s->obj);
 		lv_image_set_src(wall, ui_wallpaper());
 	}
-	s->status = has_status(s) ? ui_statusbar_create(s->obj, !s->noclock) : NULL;
+	s->status = has_status(s) ? ui_statusbar_create(s->obj, !s->noclock, s->wall) : NULL;
 	s->counter = NULL;
 	s->header = s->title && !s->full ?
 	        ui_header_create(s->obj, s->title, s->title_data, s->pill, &s->counter) : NULL;

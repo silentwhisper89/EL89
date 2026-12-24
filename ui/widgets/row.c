@@ -81,10 +81,12 @@ bool ui_row_refocus(lv_obj_t *row, bool focused) {
 	struct paints *ps = lv_obj_get_user_data(row);
 	if (!ps)
 		return false;
-	if (focused)
+	if (focused) {
 		ui_set_bg(row, UI_C_ACCENT, LV_OPA_COVER);
-	else
+		lv_obj_set_style_radius(row, 5, 0);
+	} else {
 		ui_set_bg(row, UI_C_ACCENT, LV_OPA_TRANSP);
+	}
 	for (unsigned i = 0; i < ps->n; i++) {
 		const struct paint *p = &ps->p[i];
 		if (p->op == PAINT_TINT) {
@@ -113,6 +115,8 @@ bool ui_menu_recolor(lv_obj_t *row, bool focused) {
 	if (lv_obj_get_child_count(tile) != 1 || !labels || labels > 2)
 		return false;
 	ui_set_bg(row, UI_C_ACCENT, focused ? LV_OPA_COVER : LV_OPA_TRANSP);
+	if (focused)
+		lv_obj_set_style_radius(row, 5, 0);
 	ui_set_bg(tile, focused ? UI_C_ON_ACCENT : UI_C_ACCENT_SOFT, focused ? 41 : LV_OPA_COVER);
 	tint(lv_obj_get_child(tile, 0), focused, UI_C_ACCENT, LV_OPA_COVER, false);
 	tint(lv_obj_get_child(text, 0), focused, UI_C_TEXT, LV_OPA_COVER, false);
@@ -198,8 +202,10 @@ static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bo
 	lv_obj_set_size(row, LV_PCT(100), ui_row_height(r->kind));
 	lv_obj_set_style_pad_left(row, UI_PAD, 0);
 	lv_obj_set_style_pad_right(row, sheet ? UI_PAD : UI_PAD + UI_SCROLLBAR, 0);
-	if (f)
+	if (f) {
 		ui_set_bg(row, UI_C_ACCENT, LV_OPA_COVER);
+		lv_obj_set_style_radius(row, 5, 0);
+	}
 
 	if (r->kind == FW89_ROW_SECTION) {
 		lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);

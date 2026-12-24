@@ -292,9 +292,76 @@ void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa) {
 	lv_obj_set_style_text_opa(obj, opa, 0);
 }
 
+static void gloss_highlight(lv_event_t *event) {
+	lv_obj_t *obj = lv_event_get_target(event);
+	if (lv_obj_get_style_bg_opa(obj, 0) != LV_OPA_COVER)
+		return;
+	lv_area_t box;
+	lv_obj_get_coords(obj, &box);
+	int height = lv_area_get_height(&box);
+	if (height < 8)
+		return;
+	int radius = lv_obj_get_style_radius(obj, 0);
+	lv_draw_rect_dsc_t shine;
+	lv_draw_rect_dsc_init(&shine);
+	shine.bg_color = lv_color_white();
+	shine.bg_opa = 35;
+	shine.radius = radius > 4 ? 4 : radius;
+	box.x1 += radius > 4 ? 3 : 1;
+	box.x2 -= radius > 4 ? 3 : 1;
+	box.y1++;
+	box.y2 = box.y1 + height * 2 / 5;
+	lv_layer_t *layer = lv_event_get_layer(event);
+	lv_draw_rect(layer, &shine, &box);
+	box.x1 += shine.radius;
+	box.x2 -= shine.radius;
+	box.y2 = box.y1;
+	shine.bg_opa = 102;
+	shine.radius = 0;
+	lv_draw_rect(layer, &shine, &box);
+}
+
+bool ui_panel_gradient(lv_obj_t *obj) {
+	if (!lv_obj_get_style_bg_opa(obj, 0))
+		return false;
+	lv_color_t base = lv_obj_get_style_bg_color(obj, 0);
+	lv_obj_set_style_bg_color(obj, lv_color_mix(lv_color_white(), base, 54), 0);
+	lv_obj_set_style_bg_grad_color(obj, lv_color_mix(lv_color_black(), base, 56), 0);
+	lv_obj_set_style_bg_grad_dir(obj, LV_GRAD_DIR_VER, 0);
+	return true;
+}
+
+static void focus_gradient(lv_obj_t *obj) {
+	lv_color_t base = lv_obj_get_style_bg_color(obj, 0);
+	lv_obj_set_style_bg_color(obj, lv_color_mix(lv_color_white(), base, 24), 0);
+	lv_obj_set_style_bg_grad_color(obj, lv_color_mix(lv_color_black(), base, 67), 0);
+	lv_obj_set_style_bg_grad_dir(obj, LV_GRAD_DIR_VER, 0);
+	lv_obj_remove_event_cb(obj, gloss_highlight);
+	lv_obj_add_event_cb(obj, gloss_highlight, LV_EVENT_DRAW_MAIN_END, NULL);
+}
+
+static void relief(lv_obj_t *obj, enum ui_color c) {
+	bool selection = c == UI_C_ACCENT || c == UI_C_ACCENT_SOFT;
+	bool panel = c == UI_C_BAR;
+	if (!selection && !panel)
+		return;
+	if (selection) {
+		focus_gradient(obj);
+		return;
+	}
+	lv_color_t base = ui_color(c);
+	lv_obj_set_style_bg_color(obj, lv_color_mix(lv_color_white(), base, 27), 0);
+	lv_obj_set_style_bg_grad_color(obj, lv_color_mix(lv_color_black(), base, 47), 0);
+	lv_obj_set_style_bg_grad_dir(obj, LV_GRAD_DIR_VER, 0);
+	lv_obj_remove_event_cb(obj, gloss_highlight);
+	lv_obj_add_event_cb(obj, gloss_highlight, LV_EVENT_DRAW_MAIN_END, NULL);
+}
+
 void ui_set_bg(lv_obj_t *obj, enum ui_color c, lv_opa_t opa) {
 	lv_obj_set_style_bg_color(obj, ui_color(c), 0);
 	lv_obj_set_style_bg_opa(obj, opa, 0);
+	if (opa == LV_OPA_COVER)
+		relief(obj, c);
 }
 
 lv_obj_t *ui_label(lv_obj_t *parent, enum ui_type t, enum ui_color c, const char *text) {
