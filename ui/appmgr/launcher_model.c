@@ -23,7 +23,7 @@ static const struct launcher_node root[] = {
         {"extras", "launcher.extras", NULL, NULL, LAUNCH_FOLDER, LAUNCH_EXTRAS, LAUNCH_NO_ART,
                 FW89_ICON_FOLDER_SIMPLE},
         APP("settings"),
-        APP("pictures"),
+        APP("gallery"),
         APP("calculator"),
 };
 
