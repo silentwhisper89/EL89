@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #pragma once
 
+#include <stdbool.h>
+
 /* 7cmOS UI font families (SDK 0.74). The built-in bitmap fonts remain the fallback. */
 enum fw89_font_family {
 	FW89_FONT_DEFAULT = 0,
@@ -17,6 +19,15 @@ enum fw89_font_text_size {
 	FW89_FONT_TEXT_NORMAL,
 	FW89_FONT_TEXT_LARGE,
 	FW89_FONT_TEXT_SIZE_COUNT,
+};
+
+/* TrueType hinting (SDK 0.84). */
+enum fw89_font_hinting {
+	FW89_FONT_HINT_OFF,
+	FW89_FONT_HINT_LIGHT,
+	FW89_FONT_HINT_NORMAL,
+	FW89_FONT_HINT_FULL,
+	FW89_FONT_HINT_COUNT,
 };
 
 /* Glyph smoothing (SDK 0.84). EL71 supports grayscale and monochrome. */
@@ -39,3 +50,9 @@ unsigned fw89_font_text_size(void);
 int fw89_font_text_size_set(unsigned size);
 unsigned fw89_font_smoothing_selected(void);
 int fw89_font_smoothing_set(unsigned mode);
+unsigned fw89_font_hinting_selected(void);
+int fw89_font_hinting_set(unsigned level);
+/* Install a .el89font pack into /data/Fonts. */
+int fw89_font_pack_install(const char *path);
+/* Whether the family's regular and bold files are installed. */
+bool fw89_font_available(unsigned family);

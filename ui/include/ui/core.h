@@ -71,6 +71,7 @@ void ui_style_restore(void);
 bool ui_relief_enabled(void);
 void ui_font_restore(void);
 void ui_animations_restore(void);
+void ui_font_refresh(void);
 bool ui_animations_on(void);
 void ui_icon_themes_restore(void);
 bool ui_icon_pack_classic(void);

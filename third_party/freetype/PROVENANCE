@@ -1,0 +1,10 @@
+FreeType 2.14.2, source package 2.14.2+dfsg-1ubuntu0.2 for Ubuntu 26.04 LTS.
+https://security.ubuntu.com/ubuntu/pool/main/f/freetype/
+Archive SHA-256 values come from the source package .dsc and are pinned in
+prepare.cmake. CMake unpacks the upstream and Debian archives in the build
+directory and applies debian/patches/series, including ftoption.patch.
+
+This software is based in part on the work of the FreeType Team.
+https://freetype.org/
+FreeType is used under the FreeType License in LICENSE.
+UBUNTU-COPYRIGHT lists licensing details for the Ubuntu source package.

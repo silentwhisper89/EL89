@@ -64,6 +64,12 @@ license = "MIT"
 files = ["third_party/lvgl/LICENCE.txt"]
 
 [[component]]
+row = "FreeType"
+name = "FreeType"
+license = "FreeType License"
+files = ["third_party/freetype/PROVENANCE", "third_party/freetype/LICENSE"]
+
+[[component]]
 row = "Mbed TLS 3.6.8"
 name = "Mbed TLS"
 license = "Apache-2.0"

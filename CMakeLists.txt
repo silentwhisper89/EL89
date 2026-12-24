@@ -24,6 +24,9 @@ set(FW89_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(FW89_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH "Python for tools/check_includes.py")
 
+# FreeType 2.14 for the UI typography hinting/LCD renderer (third_party/freetype).
+add_subdirectory("${FW89_ROOT}/third_party/freetype" freetype)
+
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)

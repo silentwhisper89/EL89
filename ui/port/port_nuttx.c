@@ -43,7 +43,7 @@
 #endif
 
 #define BUF_ROWS    (UI_DENSITY_COMPACT ? 44 : 40)
-#define STACK_SIZE  16384
+#define STACK_SIZE  32768
 /* FW89's policy; the stock firmware waits forever (doc/hw/display.md fact 74). */
 #define FLUSH_TIMEOUT_MS 100
 #define CFG_DATA         FW89_VAR "/fw89-test.cfg"

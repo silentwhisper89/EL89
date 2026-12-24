@@ -1,44 +1,38 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The 7cmOS UI font families, rendered by LVGL's TinyTTF. The generated bitmap fonts of
- * the active theme remain the fallback: a role without a selected TTF family, a missing
- * glyph or a failed TTF load draws exactly as before.
+ * The 7cmOS UI font families. The TTFs are no longer embedded: the typeface reads
+ * /data/Fonts/<family>.ttf, which .el89font packs install. Legacy options (no hinting,
+ * grayscale) use LVGL TinyTTF; hinting and monochrome smoothing use FreeType. The generated
+ * bitmap fonts of the active theme remain the fallback for every missing file or glyph.
  */
 #include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <fw89/font.h>
 #include <fw89/settings.h>
 #include <include/lvgl/font/lv_tiny_ttf.h>
 
 #include "ui/core.h"
+#include "ui/font_pack.h"
+#include "font_lvgl.h"
 
-#define EMBED(sym, path) \
-	__asm__(".pushsection .rodata\n.balign 4\n" #sym ":\n.incbin \"" FACE_DIR "/" path "\"\n" \
-	        #sym "_end:\n.popsection"); \
-	extern const unsigned char sym[], sym##_end[]
-#define PAIR(name) \
-	EMBED(name##_regular, #name "-400.ttf"); \
-	EMBED(name##_strong, #name "-600.ttf")
-PAIR(roboto);
-PAIR(opensans);
-EMBED(ubuntu_regular, "ubuntu-400.ttf");
-EMBED(ubuntu_strong, "ubuntu-700.ttf");
-EMBED(siemens, "siemens.ttf");
+#define FONT_MAX_FILE  (2u * 1024u * 1024u)
+#define FONT_CACHE_MAX 8u
 
-struct blob {
-	const unsigned char *start, *end;
+struct cached_font {
+	char name[32];
+	uint8_t *data;
+	size_t size;
 };
 
-#define BLOB(name) {name, name##_end}
-
-static const struct blob files[FW89_FONT_COUNT][2] = {
-	[FW89_FONT_ROBOTO] = {BLOB(roboto_regular), BLOB(roboto_strong)},
-	[FW89_FONT_OPEN_SANS] = {BLOB(opensans_regular), BLOB(opensans_strong)},
-	[FW89_FONT_SIEMENS] = {BLOB(siemens), BLOB(siemens)},
-	[FW89_FONT_UBUNTU] = {BLOB(ubuntu_regular), BLOB(ubuntu_strong)},
-};
+static struct cached_font cached[FONT_CACHE_MAX];
+static unsigned cached_count;
 
 static const uint8_t sizes[UI_T_COUNT] = {
 	[UI_T_CAPTION] = UI_TYPE_CAPTION_SIZE,
@@ -53,7 +47,9 @@ static const uint8_t sizes[UI_T_COUNT] = {
 struct face_slot {
 	unsigned family;
 	uint8_t smoothing;
+	uint8_t hinting;
 	lv_font_t *owner;
+	struct ui_ft_face *ft;
 	lv_font_t view;
 };
 
@@ -63,6 +59,7 @@ static unsigned title_family;
 static unsigned clock_family;
 static unsigned text_size = FW89_FONT_TEXT_NORMAL;
 static unsigned font_smoothing;
+static unsigned font_hinting;
 
 static unsigned role_family(enum ui_type role) {
 	if ((role == UI_T_TITLE || role == UI_T_HEADLINE) && title_family)
@@ -97,21 +94,115 @@ static const void *mono_bitmap_proxy(lv_font_glyph_dsc_t *dsc, lv_draw_buf_t *bu
 	return ret;
 }
 
+static bool ttf_magic(const uint8_t *data, size_t len) {
+	if (len < 4)
+		return false;
+	return (data[0] == 0 && data[1] == 1 && data[2] == 0 && data[3] == 0) ||
+	       !memcmp(data, "OTTO", 4) || !memcmp(data, "true", 4) ||
+	       !memcmp(data, "ttcf", 4);
+}
+
+static uint8_t *font_load(const char *name, size_t *len) {
+	for (unsigned i = 0; i < cached_count; i++)
+		if (!strcmp(cached[i].name, name)) {
+			*len = cached[i].size;
+			return cached[i].data;
+		}
+	if (cached_count >= FONT_CACHE_MAX)
+		return NULL;
+	char path[128];
+	if (snprintf(path, sizeof(path), "/data/Fonts/%s", name) >= (int)sizeof(path))
+		return NULL;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return NULL;
+	struct stat st;
+	if (fstat(fd, &st) < 0 || st.st_size <= 0 || (uintmax_t)st.st_size > FONT_MAX_FILE) {
+		close(fd);
+		return NULL;
+	}
+	size_t size = (size_t)st.st_size;
+	uint8_t *data = malloc(size);
+	if (!data) {
+		close(fd);
+		return NULL;
+	}
+	size_t got = 0;
+	while (got < size) {
+		ssize_t r = read(fd, data + got, size - got);
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			free(data);
+			close(fd);
+			return NULL;
+		}
+		if (!r) {
+			free(data);
+			close(fd);
+			return NULL;
+		}
+		got += (size_t)r;
+	}
+	close(fd);
+	if (!ttf_magic(data, size)) {
+		free(data);
+		return NULL;
+	}
+	struct cached_font *c = &cached[cached_count++];
+	snprintf(c->name, sizeof(c->name), "%s", name);
+	c->data = data;
+	c->size = size;
+	*len = size;
+	return data;
+}
+
+static void font_cache_clear(void) {
+	for (unsigned i = 0; i < cached_count; i++)
+		free(cached[i].data);
+	memset(cached, 0, sizeof(cached));
+	cached_count = 0;
+}
+
+void ui_font_refresh(void) {
+	for (unsigned i = 0; i < UI_T_COUNT; i++) {
+		if (slots[i].ft) {
+			ui_ft_destroy(slots[i].ft);
+			slots[i].ft = NULL;
+		}
+		if (slots[i].owner) {
+			lv_tiny_ttf_destroy(slots[i].owner);
+			slots[i].owner = NULL;
+		}
+		slots[i].family = ~0u;
+		slots[i].smoothing = 0xff;
+		slots[i].hinting = 0xff;
+	}
+	font_cache_clear();
+}
+
 const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback) {
 	if ((unsigned)role >= UI_T_COUNT)
 		return fallback;
 	struct face_slot *slot = &slots[role];
 	unsigned family = role_family(role);
 	unsigned smooth = font_smoothing;
+	unsigned hint = font_hinting;
 	if (family >= FW89_FONT_COUNT)
 		family = FW89_FONT_DEFAULT;
 	if (smooth >= FW89_FONT_SMOOTH_COUNT)
 		smooth = FW89_FONT_SMOOTH_GRAY;
-	if (slot->family == family && slot->smoothing == smooth) {
+	if (hint >= FW89_FONT_HINT_COUNT)
+		hint = FW89_FONT_HINT_OFF;
+	if (slot->family == family && slot->smoothing == smooth && slot->hinting == hint) {
 		if (!family)
 			return fallback;
-		if (slot->owner)
+		if (slot->ft || slot->owner)
 			return &slot->view;
+	}
+	if (slot->ft) {
+		ui_ft_destroy(slot->ft);
+		slot->ft = NULL;
 	}
 	if (slot->owner) {
 		lv_tiny_ttf_destroy(slot->owner);
@@ -119,6 +210,7 @@ const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback) {
 	}
 	slot->family = family;
 	slot->smoothing = (uint8_t)smooth;
+	slot->hinting = (uint8_t)hint;
 	if (!family)
 		return fallback;
 	bool strong = role == UI_T_CAPTION_STRONG || role == UI_T_BODY_STRONG ||
@@ -128,13 +220,23 @@ const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback) {
 		px = px <= 16 ? px : px == 17 ? 20 : px == 22 ? 26 : 64;
 	else if (role == UI_T_DISPLAY)
 		px = 54;
-	struct blob file = files[family][strong ? 1 : 0];
-	size_t len = (uintptr_t)file.end - (uintptr_t)file.start;
-	if (!file.start || !file.end || !len) {
+	const char *name = ui_font_file_name(family, strong);
+	if (!name) {
 		slot->family = FW89_FONT_DEFAULT;
 		return fallback;
 	}
-	slot->owner = lv_tiny_ttf_create_data_ex(file.start, len, (int32_t)px,
+	size_t len = 0;
+	const uint8_t *data = font_load(name, &len);
+	if (!data) {
+		slot->family = FW89_FONT_DEFAULT;
+		return fallback;
+	}
+	struct ui_font_options options = {.hinting = (uint8_t)hint, .smoothing = (uint8_t)smooth};
+	if (!ui_font_options_legacy(options))
+		slot->ft = ui_ft_create(&slot->view, data, len, px, fallback, options);
+	if (slot->ft)
+		return &slot->view;
+	slot->owner = lv_tiny_ttf_create_data_ex(data, len, (int32_t)px,
 	        LV_FONT_KERNING_NORMAL, role == UI_T_DISPLAY ? 16 : 64);
 	if (!slot->owner) {
 		slot->family = FW89_FONT_DEFAULT;
@@ -157,9 +259,11 @@ static const struct fw89_setting font_keys[] = {
         {4, FW89_SETTING_INT, "clock_family", 0, FW89_FONT_COUNT - 1, 0, NULL},
         {5, FW89_SETTING_INT, "smoothing", 0, FW89_FONT_SMOOTH_COUNT - 1,
          FW89_FONT_SMOOTH_GRAY, NULL},
+        {6, FW89_SETTING_INT, "hinting", 0, FW89_FONT_HINT_COUNT - 1,
+         FW89_FONT_HINT_OFF, NULL},
 };
 static const struct fw89_settings_def font_def = {
-        .name = "ui-font", .version = 1, .keys = font_keys, .count = 5};
+        .name = "ui-font", .version = 1, .keys = font_keys, .count = 6};
 
 void ui_font_restore(void) {
 	fw89_settings *st = fw89_settings_open(&font_def);
@@ -180,6 +284,9 @@ void ui_font_restore(void) {
 	value = fw89_settings_get_int(st, 5);
 	if (value >= 0 && value < FW89_FONT_SMOOTH_COUNT)
 		font_smoothing = (unsigned)value;
+	value = fw89_settings_get_int(st, 6);
+	if (value >= 0 && value < FW89_FONT_HINT_COUNT)
+		font_hinting = (unsigned)value;
 	fw89_settings_close(st);
 }
 
@@ -253,6 +360,19 @@ int fw89_font_smoothing_set(unsigned mode) {
 		return -EINVAL;
 	font_smoothing = mode;
 	int rc = font_store(5, (int32_t)mode);
+	ui_rebuild_all();
+	return rc;
+}
+
+unsigned fw89_font_hinting_selected(void) {
+	return font_hinting;
+}
+
+int fw89_font_hinting_set(unsigned level) {
+	if (level >= FW89_FONT_HINT_COUNT)
+		return -EINVAL;
+	font_hinting = level;
+	int rc = font_store(6, (int32_t)level);
 	ui_rebuild_all();
 	return rc;
 }

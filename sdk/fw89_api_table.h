@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 356
+#define FW89_API_COUNT 360
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -371,6 +371,10 @@ struct fw89_api {
 	int (*fw89_font_smoothing_set)(unsigned mode);
 	bool (*fw89_animations_enabled)(void);
 	int (*fw89_animations_set)(bool on);
+	unsigned (*fw89_font_hinting_selected)(void);
+	int (*fw89_font_hinting_set)(unsigned level);
+	int (*fw89_font_pack_install)(const char *path);
+	bool (*fw89_font_available)(unsigned family);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -734,4 +738,8 @@ struct fw89_api {
 		fw89_font_smoothing_set, \
 		fw89_animations_enabled, \
 		fw89_animations_set, \
+		fw89_font_hinting_selected, \
+		fw89_font_hinting_set, \
+		fw89_font_pack_install, \
+		fw89_font_available, \
 	}
