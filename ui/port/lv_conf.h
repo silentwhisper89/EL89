@@ -130,7 +130,9 @@
 #define LV_FONT_CUSTOM_DECLARE  extern const lv_font_t ui_font_body;
 #define LV_FONT_DEFAULT         &ui_font_body
 #define LV_USE_FREETYPE         0
-#define LV_USE_TINY_TTF         0
+#define LV_USE_TINY_TTF         1
+#define LV_TINY_TTF_FILE_SUPPORT 0
+#define LV_TINY_TTF_CACHE_KERNING_CNT 64
 
 /* Widgets: FW89 builds its own from objects, labels and images */
 #define LV_WIDGETS_HAS_DEFAULT_VALUE 0

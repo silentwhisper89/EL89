@@ -282,6 +282,7 @@ static const struct fw89_screen_def eq_def = {
 enum {
 	D_BRIGHTNESS,
 	D_THEME,
+	D_FONT,
 	D_BACKLIGHT,
 	D_WALLPAPER,
 	D_CPU,
@@ -320,6 +321,14 @@ static void display_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		r->icon = FW89_ICON_CIRCLE;
 		r->label = fw89_tr("settings.theme");
 		r->sub = theme_sub;
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == D_FONT) {
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_FILE_TEXT;
+		r->label = fw89_tr("settings.font");
+		r->sub = fw89_font_name(fw89_font_selected());
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -384,10 +393,32 @@ static void theme_build(fw89_screen *s) {
 static const struct fw89_screen_def theme_def = {
         .id = "theme", .build = theme_build, .activate = theme_activate};
 
+static void font_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	radio(r, fw89_font_name(i), i == fw89_font_selected());
+}
+
+static void font_activate(fw89_screen *s, unsigned row) {
+	(void)s;
+	if (fw89_font_set(row))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void font_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.font"));
+	fw89_list(s, FW89_FONT_COUNT, -1, font_row, fw89_font_selected());
+	back_softkeys(s, false);
+}
+
+static const struct fw89_screen_def font_def = {
+        .id = "font", .build = font_build, .activate = font_activate};
+
 static void display_activate(fw89_screen *s, unsigned row) {
 	row += D_FIRST;
 	if (row == D_THEME)
 		fw89_screen_push(fw89_screen_app(s), &theme_def, NULL);
+	else if (row == D_FONT)
+		fw89_screen_push(fw89_screen_app(s), &font_def, NULL);
 	else if (row == D_BACKLIGHT)
 		fw89_screen_push(fw89_screen_app(s), &backlight_def, NULL);
 	else if (row == D_WALLPAPER && fw89_wallpaper_set(NULL) == 0)

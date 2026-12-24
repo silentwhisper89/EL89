@@ -66,6 +66,8 @@ void ui_theme_set(enum ui_theme_id theme);
 enum ui_theme_id ui_theme_get(void);
 /* Load the user variant from settings before the first screen is built. */
 void ui_theme_restore(void);
+void ui_font_restore(void);
+const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback);
 lv_color_t ui_color(enum ui_color c);
 lv_opa_t ui_color_opa(enum ui_color c);
 const lv_font_t *ui_font(enum ui_type t);

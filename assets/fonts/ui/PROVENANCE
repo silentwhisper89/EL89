@@ -1,0 +1,30 @@
+7cmOS optional UI faces
+
+Roboto, Inter and Open Sans from Google Fonts (SIL OFL 1.1, see adjacent license files).
+Sources downloaded 2026-12-20 into build/ttf/{roboto,inter,opensans}.ttf
+https://github.com/google/fonts/tree/main/ofl/roboto  Roboto[wdth,wght].ttf
+https://github.com/google/fonts/tree/main/ofl/inter  Inter[opsz,wght].ttf
+https://github.com/google/fonts/tree/main/ofl/opensans  OpenSans[wdth,wght].ttf
+Static Latin and Cyrillic subsets at weights 400 and 600
+.venv/bin/python tools/fonts/ui_ttf.py build/ttf
+
+Siemens C60 Series Phone Font, copyright thekuzan21 2012.
+Creative Commons Attribution-ShareAlike 3.0 https://creativecommons.org/licenses/by-sa/3.0/
+https://fontstruct.com/fontstructions/show/709294/siemens-c60-series-phone-font
+Unmodified SIEMENS-C60-SERIES-PHONE-FONT.TTF supplied by the device owner.
+Input SHA256:
+29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031  build/ttf/inter.ttf
+36643644f318a812aab2d2ed3bb98f8cf0872527f835fe9398d95fe6b9adb878  build/ttf/opensans.ttf
+d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134  build/ttf/roboto.ttf
+902b2605b5fc5dfb405f7a3256a39cf9b5dc2f69e7a3f714fee5bbfcb6167f91  assets/fonts/ui/siemens.ttf
+
+Ubuntu 0.83, Ubuntu Font Licence 1.0 (LICENCE-ubuntu.txt).
+https://assets.ubuntu.com/v1/0cef8205-ubuntu-font-family-0.83.zip
+Ubuntu-R.ttf and Ubuntu-B.ttf, unmodified as ubuntu-400.ttf and ubuntu-700.ttf.
+
+Noto Sans, SIL OFL 1.1 (OFL-noto.txt).
+https://github.com/google/fonts/blob/main/ofl/notosans/NotoSans%5Bwdth,wght%5D.ttf
+.venv/bin/python tools/fonts/ui_ttf.py build/faces noto
+Input SHA256:
+61a2b342526fd552f19fef438bb9211a8212de19ad96e32a1209c039f1d68ecf  build/faces/ubuntu.zip
+bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d  build/faces/noto.ttf

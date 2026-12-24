@@ -67,6 +67,7 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/textinput/multitap.c
 	${FW89_UI_DIR}/textinput/t9.c
 	${FW89_UI_DIR}/theme/theme.c
+	${FW89_UI_DIR}/theme/typeface.c
 	${FW89_UI_DIR}/theme/surface_text.c
 	${FW89_UI_DIR}/widgets/editor.c
 	${FW89_UI_DIR}/widgets/list.c
@@ -81,6 +82,12 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/widgets/row.c
 	${FW89_UI_DIR}/widgets/text.c
 )
+
+file(GLOB FW89_UI_TTF CONFIGURE_DEPENDS "${FW89_UI_ROOT}/assets/fonts/ui/*.ttf")
+set_source_files_properties("${FW89_UI_DIR}/theme/typeface.c" PROPERTIES
+	COMPILE_DEFINITIONS "FACE_DIR=\"${FW89_UI_ROOT}/assets/fonts/ui\""
+	COMPILE_OPTIONS "-fno-lto"
+	OBJECT_DEPENDS "${FW89_UI_TTF}")
 
 function(fw89_ui_generate dir board)
 	set(root "${FW89_UI_ROOT}")

@@ -184,7 +184,11 @@ static const lv_font_t *small_font(void) {
 }
 
 const lv_font_t *ui_font(enum ui_type t) {
-	return t == UI_T_SMALL ? small_font() : t == UI_T_MONO ? mono_font() : type_fonts[t];
+	if (t == UI_T_SMALL)
+		return small_font();
+	if (t == UI_T_MONO)
+		return mono_font();
+	return ui_typeface(t, type_fonts[t]);
 }
 
 int32_t ui_line(enum ui_type t) {
