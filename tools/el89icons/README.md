@@ -8,7 +8,9 @@ tool uses the Siemens menu packs.
 ## Build and run
 
 Requirements: Windows with .NET Framework 4.x (`csc.exe` is in
-`C:\Windows\Microsoft.NET\Framework64\v4.0.30319`).
+`C:\Windows\Microsoft.NET\Framework64\v4.0.30319`). These are C# WinForms utilities
+built against .NET Framework 4.x; prebuilt `EL89IconPackTool.exe` and
+`EL89StatusPackTool.exe` are next to the sources, and the build scripts rebuild them.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\el89icons\build.ps1

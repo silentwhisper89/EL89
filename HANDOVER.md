@@ -1,0 +1,150 @@
+# EL89 handover
+
+This is the public, sanitized handover for the EL89 base and its content-pack tooling. The
+private working log contains local test paths, phone identifiers and app-package notes and is
+not committed. The three applications (NatICQ, FasoleyRadio, Telegram) are separate `.pkg89`
+packages and are not part of this repository.
+
+## Current state
+
+- Source branch: `el89-main-069`.
+- EL71 base: **API 0.84**, firmware **0.84.0**, **361** public SDK functions.
+- Image: 7 180 572 bytes in the FreeType/font-pack step, then 7 184 668 bytes after the theme
+  pack runtime (91.4 % of the firmware region). Rebuild to confirm the final image size.
+- Old `.pkg89` packages: 0.81, built against API 0.81; API changes since then are additive.
+- Base binaries/fullflash are not in the repository: they contain stock firmware data and
+  are built locally from the owner's EL71 backup.
+
+## Build
+
+- ARM GNU Toolchain 14.2.1 (`arm-none-eabi`), Python venv and the upstream FW89 build setup.
+- The first build downloads the pinned FreeType 2.14 Ubuntu source package from
+  `security.ubuntu.com`; subsequent builds use the cached tarballs under
+  `build/<board>/cmake/freetype/dist`.
+- `FW89_FULLFLASH_EL71` must point at a stock EL71 fullflash; no stock flash is bundled.
+- `third_party/siegsm` may be dirty during development and must not be committed.
+- Add submodules with `git submodule update --init --recursive` on a fresh clone.
+
+```sh
+export PATH="$HOME/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin:$PATH"
+export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
+.venv/bin/python tools/fw89.py build --board el71
+.venv/bin/python tools/fw89.py flash --board el71 --out build/el71/flash-test.bin
+```
+
+## Base features
+
+### Icons
+
+- `.el89icons` is a flat little-endian container: 160-byte header (magic `EL89ICON`) and 64-byte
+  records with RGB565A8 data. Kind 1 is the 12-slot main menu (40×40 and 28×28, S40v3 full
+  keys); kind 2 is the status bar (`sig.<theme>.<level>` and `bat.<theme>.<color>.<level>`,
+  76 images).
+- Files live in `/data/Icons/<id>.el89icons`. Menu and status packs have separate limits,
+  lists and RAM caches (up to 32 packs, 128 icons each, 512 KiB per file). Duplicate IDs are
+  rejected across kinds.
+- Menu selection is separate from the general app-icon selection. Status selection is stored
+  as an index in the `ui-statusbar` setting; this is a known limitation when an installed pack
+  with a lower sorted ID shifts an external entry.
+- The two Windows builders are C# WinForms apps built against **.NET Framework 4.x**
+  (`tools/el89icons/`). They start from the S40v3 base; C65 and the Siemens menu sets are not
+  used as tool bases. The base's built-in icon sets, including the Siemens ones, remain
+  compiled fallbacks.
+- The external menu/status pack support is in `ui/theme/icon_pack.c`; the public entry point
+  is `fw89_icon_theme_install(group, path)`. The Windows tools and resources are under
+  `tools/el89icons/`.
+
+### Fonts and typography
+
+- TTF families are external. The seven files are installed to `/data/Fonts` by a `.el89font`
+  pack: `roboto-400.ttf`, `roboto-600.ttf`, `opensans-400.ttf`, `opensans-600.ttf`,
+  `ubuntu-400.ttf`, `ubuntu-700.ttf`, `siemens.ttf`.
+- Without the font pack the typeface falls back to the generated bitmap fonts; the UI stays
+  usable. The font screen shows the installed family count and has an "Install font pack"
+  row.
+- `tools/el89fonts/el89fontpack.py` builds a pack from the files in `assets/fonts/ui`.
+- Typography live-options: text size (small/normal/large), main family, title family, clock
+  family, animations, grayscale/monochrome smoothing and FreeType hinting
+  (Off/Light/Normal/Full).
+- Legacy options (no hinting + grayscale) use LVGL TinyTTF; hinting or monochrome smoothing
+  uses FreeType through the old `font_render`/`font_lvgl` bridge. FreeType 2.14 is linked into
+  the UI from `third_party/freetype`; it is built with the Ubuntu subpixel patches.
+- The UI thread stack is 32 KiB. At 16 KiB, FreeType hinting with monochrome smoothing
+  overflowed the stack on the emulator (vsprintf/memcpy data abort). Do not lower it without
+  retesting hinting.
+- Public APIs added for this: title/clock family, text size, smoothing, hinting,
+  `fw89_font_pack_install`, `fw89_font_available`, and the animations switch. The API count is
+  now 361.
+- Font files are loaded from `/data/Fonts` into a small RAM cache; installed files work as
+  soon as the family is selected. Replacing a family that is already in the cache takes effect
+  after a restart (there is no uninstall UI).
+- Settings → Display → Typography contains the screen. The animations switch is stored in
+  `ui-animation`; it gates boot/charging/marquee/cursor/related motion. The test harness
+  `noanim` flag still wins.
+
+### Theme packs
+
+- Tool: `tools/el89theme/el89theme.py` (Python 3 + Pillow). It reads a Siemens `.sdt` ZIP
+  (config.spc roles, SkinScheme.col, images) and writes an `.el89theme` file.
+- Container: 160-byte header (magic `EL89THEM`) and 64-byte records. Formats: 1 = opaque
+  RGB565, 2 = RGB565A8, 3 = UTF-8 text. Keys: `theme.7cscheme`, `wallpaper`, `body`,
+  `header`, `statusbar`, `softbar`, `selection1`, `selection2`, `selection3`.
+- Installed packs extract to `/data/Themes/<user-id>/`; the user theme scanner looks for
+  `<dir>/theme.7cscheme`, so the existing theme list picks them up. Install row:
+  Settings → Display → Theme → Install theme pack.
+- Runtime: `ui/theme/theme_pack.c` loads the images when that user theme is selected.
+  Screen backgrounds use the pack body or wallpaper; chrome bars use their images; focused
+  rows use the A8 selection images; text gets a contrasting outline while a pack is active.
+- The converter derives the 19 root colours from the 60-entry colour table (the first three
+  lines are file headers). Primary text is chosen for contrast against the body image; chrome
+  images and an outline keep text readable. Selection text is contrast-checked against the
+  selection image. The converter uses the file stem as a display name when multiple `.sdt`
+  files carry the same Title (three of the supplied Vista themes do).
+- The `.sdt` files and converted theme packs are not committed; they are third-party artwork.
+  The theme list still shows Dark/Light entries for each user theme (existing 7cmOS
+  behaviour), so a pack appears twice.
+- Known approximation: the current UI uses one root text colour for menu and chrome, so the
+  stock Siemens per-bar text colours are not reproduced exactly; the outline makes the chosen
+  colour readable. Theme export/preview and per-bar text colours are open work.
+
+## Version history
+
+- 0.81: separate Selector style and Status bar screens; six built-in status sets; firmware
+  version reporting fixed.
+- 0.82: `.el89icons` menu packs, S40v3 base and the first Windows builder; API table 346.
+- 0.83: `.el89icons` status packs (kind 2) and the second Windows builder; still 346
+  functions. The 0.83 base image was 7 803 164 bytes.
+- 0.84 (current): external TTF font packs, FreeType hinting, typography screen, animations
+  switch, 32 KiB UI stack, Siemens `.el89theme` converter/runtime. API table 361. The base
+  image after theme support is 7 184 668 bytes.
+
+## Tests done in the emulator
+
+- Menu and status packs: install from card, list, select, active artwork, S40 fallback,
+  simultaneous menu+status external packs; C# default pack generation and installation.
+- Fonts: direct `/data/Fonts` test, `.el89font` installation from card, font-family selection,
+  screenshot checks for Ubuntu/Roboto/other families.
+- Hinting: FreeType Off/Light/Normal/Full setting UI, Normal, monochrome smoothing; confirmed
+  that FreeType is used for non-legacy options. The 16 KiB stack crash was reproduced and fixed
+  by the 32 KiB stack.
+- Themes: converted Sky pack, installed from card, selected in the theme list, background and
+  chrome/selection images visible, theme selection and installed pack survive a warm reset.
+- Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
+  in an earlier test image.
+- Not yet rechecked on the final 0.84 image: the three 0.81 app packages; no handset test for
+  0.84. The app packages are API-additive, but a smoke test on a real phone or emulator is
+  still recommended.
+
+## Known gaps / next steps
+
+- Built-in menu/status icon sets are still compiled into the base; only fonts and themes have
+  been moved to separate content packs. If the policy is to keep actually only S40v3 in the
+  firmware, the remaining built-in sets need to be extracted to `.el89icons` and removed from
+  `launcher_packs.c`/`status_icons.c`.
+- Icon animation engine from the old branch is not ported. The animations switch only gates
+  animations that exist in this base.
+- Theme converter is Python/Pillow, not a native Windows utility; theme files must be supplied
+  by the user. No theme export/preview yet.
+- Font pack/tool and theme pack are data packs; no uninstall UI. The app packages are
+  distributed separately.
+- Full handover includes private development notes; only this sanitized version is public.

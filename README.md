@@ -1,56 +1,82 @@
-# FW89
+# EL89
 
-FW89 is an open-source replacement firmware for Siemens and BenQ-Siemens phones built on the
-Infineon PMB887x basebands (ARM926EJ-S). It replaces the stock firmware in the phone's firmware
-slot and keeps the stock bootcore.
+EL89 is an early-style EL71 interface and content system on the **FW89 / 7cmOS** base. It keeps
+the stock desktop feel of the first EL89 builds, adds external content packs and restores a
+real typography screen.
 
-## Installed images
+The current source tree is **API 0.84 / firmware 0.84.0** (361 SDK functions). The EL71 image
+is 7 184 668 bytes (91.4 % of the firmware region). The three old applications
+(NatICQ, FasoleyRadio and Telegram) are separate `.pkg89` packages and are **not** part of
+this repository; they are distributed by the project author.
 
-| Image | Phones |
-| --- | --- |
-| `sgold2-240x320` | EL71 and E71 |
-| `sgold2-132x176` | S75 and S68 |
-| `sgold-132x176` | S66 |
+See [EL89.md](EL89.md) for the fork notes and API history, and
+[HANDOVER.md](HANDOVER.md) for the current development handover.
 
-FW89 detects the phone at startup. Each emulator fullflash still uses the matching model's
-stock backup. E71 support is experimental and has only been tested in the emulator.
+## What is in the base
 
-After [toolchain setup](doc/development.md), build an E71 emulator flash with the following
-commands. Use E71 v45 for the E71 backup. Setting `FW89_FULLFLASH_EL71` as well embeds the
-EL71 audio resources in the same image.
+- Early EL89 relief/panel style, the 7cmOS main menu/launcher, built-in schemes and the
+  S40v3 default icon set. Built-in Siemens/S40/status icon sets remain compiled fallbacks.
+- External `.el89icons` packs:
+  - main menu: 12 slots, 40×40 and 28×28 RGB565A8, S40v3 fallback;
+  - status bar: 2 themes × 5 signal levels and 2 themes × 3 battery colours × 11 levels,
+    S40v3 fallback.
+- A separate **Typography** screen: text size, main font, title font, clock font, animations,
+  grayscale/monochrome smoothing and real TrueType hinting (Off/Light/Normal/Full).
+- TTF families are no longer embedded in the firmware. They are installed as `.el89font`
+  packs into `/data/Fonts`; the built-in bitmap fonts remain the fallback.
+- Siemens `.sdt` themes can be converted to `.el89theme` packs: palette, wallpaper, app body,
+  header, status bar, softkey bar and selection backgrounds. The converter is in
+  `tools/el89theme/`; the runtime loads packs from `/data/Themes`.
+
+## Installing content
+
+| Pack | Install | Where it appears |
+| --- | --- | --- |
+| `.el89icons` (menu) | Settings → Display → Icons, or Main menu → Options → Settings → Menu icon pack | Icons / Menu icon pack |
+| `.el89icons` (status bar) | Settings → Display → Status bar → Icon set → Install icon pack | Icon set |
+| `.el89font` | Settings → Display → Typography → Font → Install font pack | Font family list |
+| `.el89theme` | Settings → Display → Theme → Install theme pack | Theme list |
+
+The menu and status packs have separate ids and separate in-memory caches. Font packs install
+the seven TTF files under `/data/Fonts`. Theme packs extract to `/data/Themes/<user-id>/` and
+the regular user-theme list picks them up. Content packs are supplied separately; this
+repository contains their builders, not the third-party `.sdt` themes.
+
+## Tools
+
+- `tools/el89icons/` — the two Windows Forms icon-pack builders, plus their S40 resources.
+  They are C# applications built against **.NET Framework 4.x** (yes, still).
+- `tools/el89fonts/el89fontpack.py` — builds a `.el89font` from the UI TTF files.
+- `tools/el89theme/el89theme.py` — converts a Siemens `.sdt` to an `.el89theme` pack.
+
+Both Python tools need Python 3 with Pillow. The icon builders need Windows and the .NET
+Framework 4.x `csc.exe`; prebuilt EXEs and build scripts live in `tools/el89icons/`.
+
+## Build
+
+Use the ARM GNU Toolchain 14.2.1, the Python venv and the upstream FW89 setup:
 
 ```sh
-export FW89_FULLFLASH_E71=/path/to/E71v45.bin
-python3 tools/fw89.py build --board e71
-python3 tools/fw89.py flash --board e71
+git submodule update --init --recursive
+python3 -m venv .venv
+.venv/bin/pip install -r tools/requirements.txt
+export PATH="$HOME/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin:$PATH"
+export FW89_FULLFLASH_EL71=/path/to/your/EL71_FULLFLASH.bin
+.venv/bin/python tools/fw89.py build --board el71
 ```
 
-Load `build/e71/flash.bin` on the `siemens-e71` profile in
-[pmb887x-emu](https://github.com/Azq2/pmb887x-emu). Keep this file private and use it
-only for emulation. It contains data from the backup.
+The first build downloads the pinned FreeType 2.14 source package from the Ubuntu archive
+(`third_party/freetype`). See [doc/development.md](doc/development.md) and [EL89.md](EL89.md)
+for the full emulator/firmware workflow. **No stock EL71 fullflash or built base image is
+included in this repository**; you need your own dump of your phone.
 
-## Documents
+## Licensing and credits
 
-- [Decisions](doc/decisions.md): what was decided, when and why.
-- [Architecture](doc/architecture.md): layers, flash image, boot, subsystems.
-- [Roadmap](doc/roadmap.md): milestones, tasks, dependencies and risks for version 1.
-- [Development](doc/development.md): toolchain setup, third-party pins, checks, worktrees.
-- [Task briefs](doc/tasks/): one brief per roadmap task.
-- [Research](doc/research/): what is known about the hardware, the stock firmware, the DSP, the
-  emulator and related projects, with sources.
-- [Hardware facts](doc/hw/) and [emulator gaps](doc/emu-gaps/): written while working.
-- [Hardware bring-up checklist](doc/hardware-bringup.md): how the owner tries FW89 on the real
-  phones (RAM boot first), what has been done, and what to watch.
-- [Java games](doc/java-games.md): where to put J2ME games and how they are shown.
-- [Third-party code](THIRD_PARTY.md): dependencies and the license policy.
-- [AGENTS.md](AGENTS.md) and [BRIEF.md](BRIEF.md): rules for everyone working on FW89, people and
-  agents.
+The source is MIT-licensed; see [LICENSE](LICENSE) and the per-component notices in
+[THIRD_PARTY.md](THIRD_PARTY.md). FreeType is used under the FreeType License. The uploaded
+`.sdt` themes, converted theme packs and the three application packages are not part of this
+repository. The built-in icon sets are the upstream FW89 sets; the new external icon, font
+and theme content is distributed separately.
 
-## License
-
-FW89's own code is MIT licensed ([LICENSE](LICENSE)). Third-party components keep their licenses;
-see [THIRD_PARTY.md](THIRD_PARTY.md). Every image contains phoneME, the Java VM (GPL-2.0-only),
-so **an image is GPL-2.0 as a whole** ([D61](doc/decisions.md), [java.md](doc/java.md)), and
-the Osmocom telephony stack, in every image too ([D66](doc/decisions.md)), makes it AGPL-3.0.
-FW89 never contains Siemens code: parts that cannot be
-rewritten, such as the DSP startup stream, are taken from the user's own fullflash at build time.
+Contributors are listed in [CONTRIBUTORS.md](CONTRIBUTORS.md), including the upstream
+**FW89 contributors** and the **7cmOS** authors (perk11, dm468).
