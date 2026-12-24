@@ -18,11 +18,11 @@
 #pragma once
 
 #define FW89_API_VERSION_MAJOR 0
-#define FW89_API_VERSION_MINOR 81
+#define FW89_API_VERSION_MINOR 82
 #define FW89_API_VERSION       ((FW89_API_VERSION_MAJOR << 8) | FW89_API_VERSION_MINOR)
 
 /* The firmware release version shown by About, the boot screen and the image header. */
-#define FW89_VERSION "0.81.0"
+#define FW89_VERSION "0.82.0"
 
 /* FW89_API_VERSION of the firmware this runs on. */
 unsigned fw89_api_version(void);

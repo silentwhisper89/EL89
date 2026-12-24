@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 345
+#define FW89_API_COUNT 346
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -360,6 +360,7 @@ struct fw89_api {
 	unsigned (*fw89_statusbar_bg_count)(void);
 	unsigned (*fw89_statusbar_bg_selected)(void);
 	int (*fw89_statusbar_bg_select)(unsigned index);
+	int (*fw89_icon_theme_install)(enum fw89_icon_group group, const char *path);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -712,4 +713,5 @@ struct fw89_api {
 		fw89_statusbar_bg_count, \
 		fw89_statusbar_bg_selected, \
 		fw89_statusbar_bg_select, \
+		fw89_icon_theme_install, \
 	}

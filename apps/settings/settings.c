@@ -481,11 +481,30 @@ static void font_build(fw89_screen *s) {
 static const struct fw89_screen_def font_def = {
         .id = "font", .build = font_build, .activate = font_activate};
 
+static bool icons_import_done(fw89_screen *s, const char *path, void *ctx) {
+	(void)ctx;
+	if (fw89_icon_theme_install(FW89_APP_ICONS, path)) {
+		fw89_toast(fw89_tr("settings.iconpack_bad"), FW89_ICON_WARNING);
+		return false;
+	}
+	fw89_toast(fw89_tr("settings.iconpack_installed"), FW89_ICON_CHECK_CIRCLE);
+	if (s)
+		fw89_screen_rebuild(s);
+	return true;
+}
+
 static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
-	static char names[4][96];
+	static char names[32][96];
 	struct fw89_icon_theme info;
-	if (i >= 4 || !fw89_icon_theme_at(FW89_APP_ICONS, i, &info)) {
+	if (i >= fw89_icon_theme_count(FW89_APP_ICONS)) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_FILE;
+		r->label = fw89_tr("settings.iconpack_install");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (!fw89_icon_theme_at(FW89_APP_ICONS, i, &info)) {
 		r->icon = FW89_ICON_NONE;
 		return;
 	}
@@ -494,8 +513,17 @@ static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 }
 
 static void icons_activate(fw89_screen *s, unsigned row) {
-	(void)s;
+	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
 	struct fw89_icon_theme info;
+	if (row >= count) {
+		struct fw89_folder_pick pick = {
+		        .title = fw89_tr("settings.iconpack_install"),
+		        .start = "/card",
+		        .done = icons_import_done,
+		};
+		fw89_file_pick(fw89_screen_app(s), &pick, s);
+		return;
+	}
 	if (fw89_icon_theme_at(FW89_APP_ICONS, row, &info) &&
 	        fw89_icon_theme_select(FW89_APP_ICONS, info.id))
 		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
@@ -503,14 +531,15 @@ static void icons_activate(fw89_screen *s, unsigned row) {
 
 static void icons_build(fw89_screen *s) {
 	struct fw89_icon_theme info;
+	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
 	unsigned focus = 0;
-	for (unsigned i = 0; i < fw89_icon_theme_count(FW89_APP_ICONS); i++)
+	for (unsigned i = 0; i < count; i++)
 		if (fw89_icon_theme_at(FW89_APP_ICONS, i, &info) && info.active) {
 			focus = i;
 			break;
 		}
 	fw89_title(s, fw89_tr("settings.icons"));
-	fw89_list(s, fw89_icon_theme_count(FW89_APP_ICONS), -1, icons_row, focus);
+	fw89_list(s, count + 1, -1, icons_row, focus);
 	back_softkeys(s, false);
 }
 

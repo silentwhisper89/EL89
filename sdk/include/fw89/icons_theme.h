@@ -22,3 +22,4 @@ unsigned fw89_icon_theme_count(enum fw89_icon_group group);
 bool fw89_icon_theme_at(enum fw89_icon_group group, unsigned row, struct fw89_icon_theme *out);
 int fw89_icon_theme_select(enum fw89_icon_group group, const char *id);
 int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id);
+int fw89_icon_theme_install(enum fw89_icon_group group, const char *path); /* SDK 0.82 */

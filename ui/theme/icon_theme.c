@@ -31,6 +31,7 @@ static const struct icon_pack packs[] = {
 #define PACK_COUNT (sizeof(packs) / sizeof(packs[0]))
 
 static unsigned active_pack;
+static char active_external[64];
 
 static int pack_index(const char *id) {
 	if (!id)
@@ -46,7 +47,9 @@ bool ui_icon_pack_exists(enum fw89_icon_group group, const char *id) {
 }
 
 const char *ui_icon_selection(enum fw89_icon_group group) {
-	return group == FW89_APP_ICONS ? packs[active_pack].id : "inherit";
+	if (group != FW89_APP_ICONS)
+		return "inherit";
+	return active_external[0] ? active_external : packs[active_pack].id;
 }
 
 static const struct fw89_setting icon_keys[] = {
@@ -56,30 +59,56 @@ static const struct fw89_settings_def icon_def = {
         .name = "ui-icon-theme", .version = 1, .keys = icon_keys, .count = 1};
 
 void ui_icon_themes_restore(void) {
+	ui_icon_packs_load();
 	fw89_settings *st = fw89_settings_open(&icon_def);
 	if (!st)
 		return;
 	char id[64] = {0};
 	fw89_settings_get_str(st, 1, id, sizeof(id));
-	int index = pack_index(id);
-	if (index >= 0)
-		active_pack = (unsigned)index;
 	fw89_settings_close(st);
+	int index = pack_index(id);
+	if (index >= 0) {
+		active_pack = (unsigned)index;
+		active_external[0] = 0;
+	} else if (ui_icon_packs_exists(id) && !ui_icon_packs_preload(id)) {
+		snprintf(active_external, sizeof(active_external), "%s", id);
+	} else if (id[0]) {
+		/* The saved pack is gone or damaged: the compiled S40v3 pack is the fallback. */
+		active_pack = (unsigned)(PACK_COUNT - 1);
+		active_external[0] = 0;
+	}
+}
+
+static int store_selection(const char *id) {
+	fw89_settings *st = fw89_settings_open(&icon_def);
+	if (!st)
+		return -errno ? -errno : -EIO;
+	int rc = fw89_settings_set_str(st, 1, id);
+	fw89_settings_close(st);
+	return rc;
 }
 
 unsigned fw89_icon_theme_count(enum fw89_icon_group group) {
-	return group == FW89_APP_ICONS ? (unsigned)PACK_COUNT : 0;
+	if (group != FW89_APP_ICONS)
+		return 0;
+	return (unsigned)PACK_COUNT + ui_icon_packs_count();
 }
 
 bool fw89_icon_theme_at(enum fw89_icon_group group, unsigned row, struct fw89_icon_theme *out) {
-	if (group != FW89_APP_ICONS || row >= PACK_COUNT || !out)
+	if (group != FW89_APP_ICONS || !out)
 		return false;
+	if (row >= PACK_COUNT) {
+		if (!ui_icon_packs_at(row - PACK_COUNT, out))
+			return false;
+		out->active = active_external[0] && !strcmp(out->id, active_external);
+		return true;
+	}
 	memset(out, 0, sizeof(*out));
 	snprintf(out->id, sizeof(out->id), "%s", packs[row].id);
 	snprintf(out->name, sizeof(out->name), "%s", ui_tr(packs[row].label));
 	snprintf(out->version, sizeof(out->version), "1.0");
 	out->installed = true;
-	out->active = row == active_pack;
+	out->active = !active_external[0] && row == active_pack;
 	return true;
 }
 
@@ -87,29 +116,53 @@ int fw89_icon_theme_select(enum fw89_icon_group group, const char *id) {
 	if (group != FW89_APP_ICONS)
 		return -ENOSYS;
 	int index = pack_index(id);
-	if (index < 0)
+	int rc;
+	if (index >= 0) {
+		active_pack = (unsigned)index;
+		active_external[0] = 0;
+		rc = store_selection(packs[index].id);
+		ui_rebuild_all();
+		return rc;
+	}
+	if (!ui_icon_packs_exists(id))
 		return -ENOENT;
-	active_pack = (unsigned)index;
-	int rc = 0;
-	fw89_settings *st = fw89_settings_open(&icon_def);
-	if (!st)
-		rc = -errno ? -errno : -EIO;
-	else {
-		rc = fw89_settings_set_str(st, 1, packs[index].id);
-		fw89_settings_close(st);
+	rc = ui_icon_packs_preload(id);
+	if (rc)
+		return rc;
+	snprintf(active_external, sizeof(active_external), "%s", id);
+	rc = store_selection(id);
+	ui_rebuild_all();
+	return rc;
+}
+
+int fw89_icon_theme_install(enum fw89_icon_group group, const char *path) {
+	if (group != FW89_APP_ICONS)
+		return -ENOSYS;
+	return ui_icon_packs_install(path);
+}
+
+int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id) {
+	if (group != FW89_APP_ICONS)
+		return -ENOSYS;
+	if (pack_index(id) >= 0)
+		return -ENOSYS;
+	if (!ui_icon_packs_exists(id))
+		return -ENOENT;
+	bool was_active = active_external[0] && !strcmp(active_external, id);
+	int rc = ui_icon_packs_remove(id);
+	if (rc)
+		return rc;
+	if (was_active) {
+		active_external[0] = 0;
+		active_pack = (unsigned)(PACK_COUNT - 1);
+		rc = store_selection(packs[active_pack].id);
 	}
 	ui_rebuild_all();
 	return rc;
 }
 
-int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id) {
-	(void)group;
-	(void)id;
-	return -ENOSYS;
-}
-
 bool ui_icon_pack_classic(void) {
-	return active_pack == 1;
+	return !active_external[0] && active_pack == 1;
 }
 
 static const char *icon_semantic(const char *id) {
@@ -179,6 +232,15 @@ const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, b
 		bool mono = false;
 		modern_key(key, full, sizeof(full));
 		return ui_builtin_launcher(effective, full, compact ? 28 : 40, &mono);
+	}
+	if (ui_icon_packs_exists(effective)) {
+		char full[128];
+		bool mono = false;
+		modern_key(key, full, sizeof(full));
+		const lv_image_dsc_t *art = ui_icon_packs_image(effective, full, compact ? 28 : 40);
+		if (art)
+			return art;
+		return ui_builtin_launcher("builtin.s40v3.menu", full, compact ? 28 : 40, &mono);
 	}
 	return NULL;
 }
