@@ -367,6 +367,41 @@ void audiod_eq_init(struct audiod_eq *eq, unsigned int rate) {
 	audiod_eq_set(eq, flat);
 }
 
+/* Boosting bands without a matching overall gain makes full-scale music clip in the band
+   filters. Built-in presets use headroom measured once at 32/44.1/48 kHz (the highest
+   response over the three, plus half a dB). Custom gains use the sum of their boosts: a
+   conservative bound, so custom changes stay instant instead of scanning the response. */
+static const uint16_t eq_preset_headroom[AUDIOD_EQ_PRESETS] = {
+        [AUDIOD_EQ_FLAT] = 32768,
+        [AUDIOD_EQ_BASS] = 15496,
+        [AUDIOD_EQ_TREBLE] = 15493,
+        [AUDIOD_EQ_VOCAL] = 20796,
+        [AUDIOD_EQ_ROCK] = 19516,
+        [AUDIOD_EQ_CUSTOM] = 32768,
+        [AUDIOD_EQ_POP] = 17676,
+        [AUDIOD_EQ_JAZZ] = 21894,
+        [AUDIOD_EQ_CLASSICAL] = 19482,
+};
+
+static uint16_t eq_headroom(const struct audiod_eq *eq) {
+	int boost = 0;
+
+	for (unsigned int p = 0; p < AUDIOD_EQ_PRESETS; p++)
+		if (!memcmp(eq->gains, audiod_eq_presets[p], AUDIOD_EQ_BANDS))
+			return eq_preset_headroom[p];
+	for (unsigned int b = 0; b < AUDIOD_EQ_BANDS; b++)
+		if (eq->gains[b] > 0)
+			boost += eq->gains[b];
+	if (!boost)
+		return 32768;
+	long gain = round_l(32768.0 * pow(10.0, -(boost + 0.5) / 20.0));
+	if (gain < 0)
+		gain = 0;
+	if (gain > 32768)
+		gain = 32768;
+	return (uint16_t)gain;
+}
+
 void audiod_eq_set(struct audiod_eq *eq, const int8_t gains[AUDIOD_EQ_BANDS]) {
 	eq->active = 0;
 	for (unsigned int b = 0; b < AUDIOD_EQ_BANDS; b++) {
@@ -385,6 +420,7 @@ void audiod_eq_set(struct audiod_eq *eq, const int8_t gains[AUDIOD_EQ_BANDS]) {
 		else
 			eq->active |= (uint8_t)(1u << b);
 	}
+	eq->headroom = eq_headroom(eq);
 }
 
 void audiod_eq_reset(struct audiod_eq *eq) {
@@ -400,6 +436,10 @@ static int32_t sat_q8(int64_t v) {
 void audiod_eq_process(struct audiod_eq *eq, int16_t *frames, size_t n) {
 	if (!eq->active)
 		return;
+	if (eq->headroom < 32768) {
+		for (size_t i = 0; i < n * 2; i++)
+			frames[i] = (int16_t)(((int32_t)frames[i] * eq->headroom + 16384) >> 15);
+	}
 	for (unsigned int ch = 0; ch < 2; ch++) {
 		for (unsigned int b = 0; b < AUDIOD_EQ_BANDS; b++) {
 			if (!(eq->active & (1u << b)))

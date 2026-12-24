@@ -287,5 +287,6 @@ Changing presets restarts the output with clear histories. A flat preset
 skips all passes. The EQ overlay excludes FIR interpolation and Bluetooth
 SBC analysis. Bluetooth with EQ, unsupported coefficients and non-native
 output use the software pipeline. The filter is in dsp/mp3/eq.asm and is
-shared by MP3, AAC and FLAC. The host DSP test compares consecutive blocks
+shared by MP3, AAC and FLAC. The equalizer headroom is folded into the DSP gain, which the
+core applies before the filter. The host DSP test compares consecutive blocks
 against an integer model including saturation.

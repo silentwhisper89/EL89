@@ -76,6 +76,7 @@ struct audiod_biquad {
 struct audiod_eq {
 	unsigned int rate;
 	uint8_t active; /* bands whose gain isn't 0 */
+	uint16_t headroom; /* Q15 pre-gain from the highest response, so boosts do not clip */
 	int8_t gains[AUDIOD_EQ_BANDS];
 	struct audiod_biquad bq[AUDIOD_EQ_BANDS];
 	int32_t z[AUDIOD_EQ_BANDS][2][4]; /* per band and channel: x1, x2, y1, y2 (Q8 samples) */

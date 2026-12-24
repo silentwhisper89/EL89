@@ -14,7 +14,8 @@ off direct output with a gap, D108):
   - pipeline: one fixture per format (WAV, MP3, AAC, Vorbis, FLAC, AMR-NB, AMR-WB) at 8, 16 or
     32 kHz, all played at 32 kHz: correlation >= 0.99 per channel with the host pipeline;
   - info: band-limited noise at 44.1 and 48 kHz, whose stock graphs filter: correlation reported;
-  - eq: a noise fixture with the flat and the bass preset: 40-80 Hz raised by 6 dB +-1 dB;
+  - eq: a noise fixture with the flat and the bass preset: 40-80 Hz raised by 6 dB +-1 dB
+    after subtracting the preset headroom;
   - seek: a 90 s CBR MP3 opened paused, sought to 60 s and played: lands within 100 ms;
   - pitch: 1 kHz at 22.05 kHz and 1.5 kHz at 48 kHz: dominant frequency within 0.5 %;
   - unplug: the headset pulled during playback: paused, output back on the loudspeaker.
@@ -33,6 +34,7 @@ reference are compared as mixes.
 """
 import argparse
 import hashlib
+import math
 import json
 import os
 import re
@@ -64,6 +66,7 @@ PIPELINE_MIN = 0.99
 PITCH_TOL = 0.005
 EQ_BAND = (40.0, 80.0)
 EQ_WANT_DB, EQ_TOL_DB = 6.0, 1.0
+EQ_BASS_HEADROOM_DB = 20 * math.log10(15496 / 32768.0)
 SEEK_MS, SEEK_TOL_MS = 60000, 100
 NL = r'\r?\n'
 STATUS = re.compile(r'audio: status state=(\w+) pos=(\d+) dur=(\d+) track=(\d+) format=\d+ '
@@ -409,12 +412,14 @@ def analyse_el71(wav, ref_dir, fx, marks, failures):
     flat = match(x, rate, ref_dir, 'eq.wav', cursor)
     bass = match(x, rate, ref_dir, 'eq.wav', flat.at + len(flat.t) - rate // 2)
     n = min(len(flat.s), len(bass.s))
-    gain = band_db(bass.s[:n], rate, *EQ_BAND) - band_db(flat.s[:n], rate, *EQ_BAND)
+    raw = band_db(bass.s[:n], rate, *EQ_BAND) - band_db(flat.s[:n], rate, *EQ_BAND)
+    gain = raw - EQ_BASS_HEADROOM_DB
     mid = band_db(bass.s[:n], rate, 900, 1100) - band_db(flat.s[:n], rate, 900, 1100)
-    print(f'eq: flat at {flat.at / rate:.2f} s, bass at {bass.at / rate:.2f} s: bass vs flat '
-          f'{gain:+.2f} dB at {EQ_BAND[0]:.0f}-{EQ_BAND[1]:.0f} Hz, {mid:+.2f} dB at 900-1100 Hz')
+    print(f'eq: flat at {flat.at / rate:.2f} s, bass at {bass.at / rate:.2f} s: raw bass vs '
+          f'flat {raw:+.2f} dB at {EQ_BAND[0]:.0f}-{EQ_BAND[1]:.0f} Hz, headroom-compensated '
+          f'{gain:+.2f} dB, {mid:+.2f} dB raw at 900-1100 Hz')
     if abs(gain - EQ_WANT_DB) > EQ_TOL_DB:
-        failures.append(f'eq: bass raises 40-80 Hz by {gain:.2f} dB '
+        failures.append(f'eq: bass raises 40-80 Hz by {gain:.2f} dB headroom-compensated '
                         f'(want {EQ_WANT_DB} +-{EQ_TOL_DB})')
     cursor = bass.at + n
     # Seek: the capture skips the time the DSP is stopped, so the seek's playback follows the

@@ -60,6 +60,11 @@ def band_db(x, rate, lo, hi):
     return 10 * np.log10(np.sum(spec[(f >= lo) & (f < hi)]))
 
 
+# Mirrors services/audiod/src/pipeline.c: Q15 pre-gain headroom per preset.
+EQ_HEADROOM = {'bass': 15496, 'treble': 15493, 'vocal': 20796, 'rock': 19516,
+               'pop': 17676, 'jazz': 21894, 'classical': 19482}
+
+
 @unittest.skipUnless(RENDER, 'AUDIOD_RENDER not set')
 class Render(unittest.TestCase):
     @classmethod
@@ -89,8 +94,9 @@ class Render(unittest.TestCase):
                     self.assertTrue(np.array_equal(x[:, 0], x[:, 1]))
 
     def test_eq_presets(self):
-        """Each preset's gain per band on noise, against the flat render: within 1.5 dB of the
-        band's gain (neighbouring bands overlap), and within 1 dB where the band is 0."""
+        """Each preset's headroom-compensated gain per band on noise, against the flat render:
+        within 1.5 dB of the band's gain (neighbouring bands overlap), and within 1 dB where the
+        band is 0."""
         src = WORK / 'eqnoise.wav'
         write_wav(src, 44100, noise(44100, 8, 2))
         _, r, flat = render(src)
@@ -102,14 +108,17 @@ class Render(unittest.TestCase):
                    'pop': (-1, 2, 4, 2, -1), 'jazz': (3, 1, -1, 1, 3),
                    'classical': (4, 3, -1, 2, 3)}
         for name, gains in presets.items():
+            trim = 20 * np.log10(EQ_HEADROOM[name] / 32768.0)
             _, _, x = render(src, '--eq', name)
             for (centre, (lo, hi)), g in zip(bands.items(), gains):
                 with self.subTest(preset=name, band=centre):
-                    d = band_db(x, r, lo, hi) - band_db(flat, r, lo, hi)
+                    d = band_db(x, r, lo, hi) - band_db(flat, r, lo, hi) - trim
                     self.assertLess(abs(d - g), 1.5 if g else 1.0, f'{d:+.2f} dB, preset {g:+d}')
+        gains = (12, 0, 0, 0, -12)
+        trim = -(sum(max(0, g) for g in gains) + 0.5)
         _, _, x = render(src, '--gains', '12,0,0,0,-12')
-        self.assertGreater(band_db(x, r, 40, 70) - band_db(flat, r, 40, 70), 10.5)
-        self.assertLess(band_db(x, r, 14000, 16000) - band_db(flat, r, 14000, 16000), -10.5)
+        self.assertGreater(band_db(x, r, 40, 70) - band_db(flat, r, 40, 70) - trim, 10.5)
+        self.assertLess(band_db(x, r, 14000, 16000) - band_db(flat, r, 14000, 16000) - trim, -10.5)
 
     def test_seek_and_volume(self):
         src = WORK / 'seeknoise.wav'

@@ -4,7 +4,7 @@ EL89 is an early-style EL71 interface and content system on the **FW89 / 7cmOS**
 the stock desktop feel of the first EL89 builds, adds external content packs and restores a
 real typography screen.
 
-The current source tree is **API 0.85 / firmware 0.85.1** (364 SDK functions). The EL71 image
+The current source tree is **API 0.85 / firmware 0.85.2** (364 SDK functions). The EL71 image
 is 6 426 916 bytes (81.7 % of the firmware region). The three old applications
 (NatICQ, FasoleyRadio and Telegram) are separate `.pkg89` packages and are **not** part of
 this repository; they are distributed by the project author. The 0.85 Telegram package adds a

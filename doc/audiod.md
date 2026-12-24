@@ -298,12 +298,17 @@ below 60 Hz and above 12 kHz.
 | custom | user, ±12 |
 
 Coefficients are Q28; samples carry 8 extra bits inside each band and saturate. Bands at 0 dB
-are skipped, so flat costs nothing. EQ runs before the volume gain, and boosts can clip a full
-scale source (as in most players).
+are skipped, so flat costs nothing. EQ runs before the volume gain in the software pipeline;
+the direct DSP path applies the volume-and-headroom gain before its filters. Boosted presets have
+pre-gain headroom: the built-in table uses the highest response over 32/44.1/48 kHz plus half
+a dB, and custom gains use the sum of their positive gains plus half a dB, so full-scale
+material does not clip. Flat bypasses both the EQ and the headroom.
 
-Measured: the host test (`test_audiod_render.py`) checks every preset against flat on noise,
-within 1.5 dB of each band's gain and within 1 dB where it is 0. In the emulator, bass raises
-40-80 Hz by **+5.86 dB** (preset 6 dB) and 900-1100 Hz by +0.45 dB.
+Measured: the host test (`test_audiod_render.py`) checks every preset against flat on noise
+after subtracting its headroom, within 1.5 dB of each band's gain and within 1 dB where it is
+0. In the emulator, the raw bass level is about 6.5 dB lower than flat from the headroom;
+headroom-compensated, bass raises 40-80 Hz by **+5.86 dB** (preset 6 dB) and 900-1100 Hz by
++0.45 dB.
 
 ## Beeps and focus
 
@@ -462,7 +467,7 @@ open.
 |---|---|---|
 | Pipeline match, 32 kHz headset graph (WAV, MP3, AAC, Vorbis, FLAC, AMR-NB, AMR-WB) | 0.994-1.000 per channel | WAV: 0.959 raw, 0.99996 through the graph's fitted response |
 | 44.1 / 48 kHz headset graphs (info) | 0.952 / 0.954 raw, 0.9995 / 0.9997 through the graphs' fitted responses | |
-| EQ bass vs flat, 40-80 Hz | +5.86 dB | |
+| EQ bass 40-80 Hz vs flat (headroom-compensated) | +5.86 dB | |
 | Seek to 60 s | lands at 60000.0 ms | |
 | Pitch 22.05 / 48 kHz | 1000.00 / 1500.00 Hz | |
 | Headset plug, unplug | output moves, unplug pauses | not detectable (gap) |

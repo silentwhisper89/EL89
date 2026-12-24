@@ -8,8 +8,8 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.85**, firmware **0.85.1**, **364** public SDK functions.
-- Image: 6 426 916 bytes (81.7 % of the firmware region) in the final 0.85.1 build. Earlier
+- EL71 base: **API 0.85**, firmware **0.85.2**, **364** public SDK functions.
+- Image: 6 426 916 bytes (81.7 % of the firmware region) in the final 0.85.2 build. Earlier
   steps were 7 180 572 (fonts), 7 184 668 (theme runtime) and 6 422 812 (0.84 icon reduction).
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
   changes since then are additive. The Telegram package is rebuilt for 0.85 with its
@@ -126,6 +126,17 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   stock Siemens per-bar text colours are not reproduced exactly; the outline makes the chosen
   colour readable. Theme export/preview and per-bar text colours are open work.
 
+### Equalizer headroom
+
+- `services/audiod/src/pipeline.c` keeps the Q15 pre-gain table for the built-in presets
+  (bass 15496, treble 15493, vocal 20796, rock 19516, pop 17676, jazz 21894, classical
+  19482), measured as the highest response over 32/44.1/48 kHz plus 0.5 dB. Custom gains
+  use the sum of their positive gains plus 0.5 dB. Flat bypasses the pre-gain.
+- The software pipeline scales the input before the filters. The direct DSP path folds the
+  same factor into the gain passed to the DSP, which the core applies before EQ.
+- `audiod.unit` and `audiod.render` pass; their EQ measurements subtract the preset headroom
+  before comparing the band shapes.
+
 ## Version history
 
 - 0.81: separate Selector style and Status bar screens; six built-in status sets; firmware
@@ -138,9 +149,13 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   reduction to S40v3. API table 361. The final base image is 6 422 812 bytes (81.7 %).
 - 0.85: theme packs install to phone memory or the memory card and user themes can be
   deleted from Settings; API table 364. The final base image is 6 426 916 bytes (81.7 %).
-- 0.85.1 (current): theme packs show as one fixed entry in the Theme list; focus text on a
-  pack selection image is chosen black or white from the image. No API change (still 364
+- 0.85.1: theme packs show as one fixed entry in the Theme list; focus text on a pack
+  selection image is chosen black or white from the image. No API change (still 364
   functions); the image remains 6 426 916 bytes (81.7 %).
+- 0.85.2 (current): the equalizer applies recalculated headroom (preset table and the sum
+  of positive custom gains) so boosted presets do not clip; flat stays bit-exact. The
+  headroom is applied in the software pipeline and folded into the direct DSP gain. No API
+  change. Host EQ tests pass.
 
 ## Tests done in the emulator
 
@@ -166,14 +181,16 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   focus text on its dark blue bar and Coming Spring had black text on its light bar. The
   Display row showed a pack name without a Dark/Light suffix. Adding the standalone Terra
   `.7cscheme` made 44 rows, keeping its Dark and Light rows.
+- 0.85.2 audio: `test_audiod.c` passes with the headroom trim, and `audiod.render` passes
+  with the preset table; the custom-gain check uses the boost-sum headroom.
 - 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
   SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
   their artwork and the S40 fallback worked. A warm reset kept both selections. The final
   image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
-- Not yet rechecked on the final 0.85.1 image: the NatICQ and FasoleyRadio 0.81 packages; no
-  handset test for 0.85.1. The packages are API-additive, but a smoke test on a real phone is
+- Not yet rechecked on the final 0.85.2 image: the NatICQ and FasoleyRadio 0.81 packages; no
+  handset test for 0.85.2. The packages are API-additive, but a smoke test on a real phone is
   still recommended.
 
 ## Known gaps / next steps

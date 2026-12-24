@@ -983,6 +983,14 @@ static uint16_t output_gain(const struct player *p) {
 	return p->cfg.out->digital_gain ? p->cfg.out->digital_gain(p->level, p->vol.gain) : p->vol.gain;
 }
 
+/* The direct DSP output applies its gain before the EQ filters, so fold the EQ headroom into
+   that gain. The software pipeline does the same scaling itself (pipeline.c). */
+static uint16_t eq_direct_gain(uint16_t gain, const struct audiod_eq *eq) {
+	if (!eq->active || eq->headroom >= 32768)
+		return gain;
+	return (uint16_t)(((uint32_t)gain * eq->headroom + 16384u) >> 15);
+}
+
 static int out_start(struct player *p, unsigned int rate, bool direct) {
 	int err;
 
@@ -999,7 +1007,7 @@ static int out_start(struct player *p, unsigned int rate, bool direct) {
 	pthread_mutex_unlock(&p->mu);
 	err = p->cfg.out->start(p->cfg.out_ctx, rate, output, step);
 	if (!err && direct) {
-		err = p->cfg.out->direct_start(p->cfg.out_ctx, channels, gain);
+		err = p->cfg.out->direct_start(p->cfg.out_ctx, channels, eq_direct_gain(gain, &p->eq));
 		if (!err && p->eq.active)
 			err = p->cfg.out->direct_eq ? p->cfg.out->direct_eq(&p->eq) : -ENOTSUP;
 		if (err)
@@ -1466,7 +1474,7 @@ static void *output_main(void *arg) {
 			pthread_mutex_unlock(&p->mu);
 			p->cfg.out->volume(p->cfg.out_ctx, step);
 			if (direct)
-				p->cfg.out->direct_gain(p->cfg.out_ctx, gain);
+				p->cfg.out->direct_gain(p->cfg.out_ctx, eq_direct_gain(gain, &p->eq));
 			pthread_mutex_lock(&p->mu);
 		}
 		if (direct) {

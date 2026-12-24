@@ -320,6 +320,7 @@ static double eq_measure(unsigned int rate, const int8_t gains[AUDIOD_EQ_BANDS],
 
 	audiod_eq_init(&eq, rate);
 	audiod_eq_set(&eq, gains);
+	double trim = 20 * log10((double)eq.headroom / 32768.0);
 	for (size_t i = 0; i < n; i++)
 		s[2 * i] = s[2 * i + 1] = (int16_t)lrint(4000.0 * sin(2 * PI * f * i / rate));
 	in_rms = rms(s + n, n / 2, 2);
@@ -327,7 +328,7 @@ static double eq_measure(unsigned int rate, const int8_t gains[AUDIOD_EQ_BANDS],
 	out_rms = rms(s + n, n / 2, 2);
 	CHECK(rms(s + n + 1, n / 2, 2) == out_rms);
 	free(s);
-	return 20 * log10(out_rms / in_rms);
+	return 20 * log10(out_rms / in_rms) - trim;
 }
 
 static void test_eq(void) {
