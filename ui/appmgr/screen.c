@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "ui/core.h"
+#include "ui/theme_pack.h"
 #include "sdk_port.h"
 
 char *ui_strdup(const char *s) {
@@ -95,6 +96,11 @@ void ui_screen_build(fw89_screen *s) {
 	s->obj = ui_box(ui_root());
 	lv_obj_set_size(s->obj, UI_SCREEN_W, UI_SCREEN_H);
 	ui_set_bg(s->obj, UI_C_BG, LV_OPA_COVER);
+	const lv_image_dsc_t *pack_bg = ui_theme_pack_image(UI_TP_BODY);
+	if (!pack_bg)
+		pack_bg = ui_theme_pack_wallpaper();
+	if (pack_bg)
+		lv_obj_set_style_bg_image_src(s->obj, pack_bg, 0);
 	if (s->wall) {
 		lv_obj_t *wall = lv_image_create(s->obj);
 		lv_image_set_src(wall, ui_wallpaper());

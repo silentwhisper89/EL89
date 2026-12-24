@@ -21,6 +21,7 @@
 #include <safefile/safefile.h>
 
 #include "ui/core.h"
+#include "ui/theme_pack.h"
 #include "ui_images.h"
 
 #define WALL_MAGIC "FW89WAL"
@@ -100,6 +101,9 @@ static const lv_image_dsc_t *tint(int theme) {
 const lv_image_dsc_t *ui_wallpaper(void) {
 	if (W.px)
 		return &W.dsc;
+	const lv_image_dsc_t *pack = ui_theme_pack_wallpaper();
+	if (pack)
+		return pack;
 	int theme = (int)ui_theme_get();
 	if (theme == UI_IMG_WALL_THEME) {
 		free(W.tinted);

@@ -15,6 +15,7 @@
 
 #include "ui/core.h"
 #include "ui/icon_packages.h"
+#include "ui/theme_pack.h"
 
 static unsigned status_pack = 5;
 static unsigned status_bg;
@@ -444,9 +445,16 @@ lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock, bool wallpaper) {
 	case 3: alpha = LV_OPA_COVER; break;
 	case 4: alpha = LV_OPA_COVER; grad = false; break;
 	}
-	ui_set_bg(bar, UI_C_BG, alpha);
-	if (grad)
-		ui_panel_gradient(bar);
+	const lv_image_dsc_t *theme_img = ui_theme_pack_image(UI_TP_STATUS);
+	if (theme_img && status_bg != 1 && status_bg != 4) {
+		ui_set_bg(bar, UI_C_BG, LV_OPA_TRANSP);
+		lv_obj_set_style_bg_image_src(bar, theme_img, 0);
+		lv_obj_set_style_bg_image_opa(bar, status_bg == 2 ? LV_OPA_60 : LV_OPA_COVER, 0);
+	} else {
+		ui_set_bg(bar, UI_C_BG, alpha);
+		if (grad)
+			ui_panel_gradient(bar);
+	}
 	lv_obj_set_user_data(bar, clock ? bar : NULL);
 	ui_statusbar_update(bar);
 	return bar;
@@ -458,6 +466,11 @@ lv_obj_t *ui_header_create(lv_obj_t *parent, const char *title, bool data, const
 	lv_obj_set_size(hd, UI_SCREEN_W, UI_BAR_HEADER);
 	lv_obj_set_pos(hd, 0, UI_BAR_STATUS);
 	ui_set_bg(hd, UI_C_BAR, LV_OPA_COVER);
+	const lv_image_dsc_t *theme_head = ui_theme_pack_image(UI_TP_HEADER);
+	if (theme_head) {
+		ui_set_bg(hd, UI_C_BAR, LV_OPA_TRANSP);
+		lv_obj_set_style_bg_image_src(hd, theme_head, 0);
+	}
 	lv_obj_set_style_pad_hor(hd, UI_PAD, 0);
 	lv_obj_set_style_border_side(hd, LV_BORDER_SIDE_BOTTOM, 0);
 	lv_obj_set_style_border_width(hd, 1, 0);
@@ -519,6 +532,11 @@ lv_obj_t *ui_softkeys_create(lv_obj_t *parent, const char *left, uint16_t icon, 
 	lv_obj_set_pos(bar, 0, UI_SCREEN_H - UI_BAR_SOFTKEY);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
 	ui_set_bg(bar, UI_C_BAR, LV_OPA_COVER);
+	const lv_image_dsc_t *theme_soft = ui_theme_pack_image(UI_TP_SOFTKEY);
+	if (theme_soft) {
+		ui_set_bg(bar, UI_C_BAR, LV_OPA_TRANSP);
+		lv_obj_set_style_bg_image_src(bar, theme_soft, 0);
+	}
 	lv_obj_add_event_cb(bar, softkey_seams, LV_EVENT_DRAW_MAIN_END, NULL);
 	lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_TOP, 0);
 	lv_obj_set_style_border_width(bar, 1, 0);

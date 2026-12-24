@@ -13,6 +13,9 @@ int fw89_theme_apply(unsigned index, bool light);
 /* Import a validated .7cscheme file into the phone's theme list. (SDK 0.78) */
 int fw89_theme_import(const char *path);
 
+/* Install a .el89theme pack from the card. */
+int fw89_theme_pack_install(const char *path);
+
 /* Global UI animations (SDK 0.84): boot, charging, marquee, cursor. */
 bool fw89_animations_enabled(void);
 int fw89_animations_set(bool on);

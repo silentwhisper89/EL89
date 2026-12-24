@@ -417,13 +417,32 @@ static bool theme_import_done(fw89_screen *s, const char *path, void *ctx) {
 	return true;
 }
 
+static bool theme_pack_done(fw89_screen *s, const char *path, void *ctx) {
+	(void)s;
+	if (fw89_theme_pack_install(path)) {
+		fw89_toast(fw89_tr("settings.theme_pack_bad"), FW89_ICON_WARNING);
+		return false;
+	}
+	fw89_toast(fw89_tr("settings.theme_pack_installed"), FW89_ICON_CHECK_CIRCLE);
+	if (ctx)
+		fw89_screen_rebuild(ctx);
+	return true;
+}
+
 static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
 	unsigned n = fw89_theme_scheme_count() * 2;
-	if (i >= n) {
+	if (i == n) {
 		r->kind = FW89_ROW_SINGLE;
 		r->icon = FW89_ICON_FILE;
 		r->label = fw89_tr("settings.theme_import");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == n + 1) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_FILE;
+		r->label = fw89_tr("settings.theme_pack_install");
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -435,11 +454,20 @@ static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 
 static void theme_activate(fw89_screen *s, unsigned row) {
 	unsigned n = fw89_theme_scheme_count() * 2;
-	if (row >= n) {
+	if (row == n) {
 		struct fw89_folder_pick pick = {
 		        .title = fw89_tr("settings.theme_import"),
 		        .start = "/card",
 		        .done = theme_import_done,
+		};
+		fw89_file_pick(fw89_screen_app(s), &pick, s);
+		return;
+	}
+	if (row == n + 1) {
+		struct fw89_folder_pick pick = {
+		        .title = fw89_tr("settings.theme_pack_install"),
+		        .start = "/card",
+		        .done = theme_pack_done,
 		};
 		fw89_file_pick(fw89_screen_app(s), &pick, s);
 		return;
@@ -454,7 +482,7 @@ static void theme_build(fw89_screen *s) {
 	unsigned scheme = fw89_theme_selected(&light);
 	unsigned n = fw89_theme_scheme_count() * 2;
 	fw89_title(s, fw89_tr("settings.theme"));
-	fw89_list(s, n + 1, -1, theme_row, scheme * 2 + (light ? 1 : 0));
+	fw89_list(s, n + 2, -1, theme_row, scheme * 2 + (light ? 1 : 0));
 	back_softkeys(s, false);
 }
 

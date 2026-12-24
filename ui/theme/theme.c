@@ -13,6 +13,7 @@
 #include <fw89/statusbar.h>
 
 #include "ui/core.h"
+#include "ui/theme_pack.h"
 
 static enum ui_theme_id theme = UI_THEME_DEFAULT;
 static unsigned current_scheme;
@@ -89,6 +90,7 @@ static const int32_t icon_px[UI_IS_COUNT] = {
 void ui_theme_set(enum ui_theme_id t) {
 	theme = (unsigned)t < UI_THEME_COUNT ? t : UI_THEME_DEFAULT;
 	custom_active = false;
+	ui_theme_pack_activate(NULL);
 	current_scheme = (unsigned)theme / 2;
 	current_light = ((unsigned)theme & 1) != 0;
 }
@@ -158,6 +160,7 @@ static int use_user_theme(unsigned index, bool light) {
 	int parent = ui_user_theme_parent(index);
 	if (parent < 0 || (unsigned)parent >= THEME_BUILTIN_COUNT)
 		return -EINVAL;
+	ui_theme_pack_activate(ui_user_theme_path(index));
 	custom_active = true;
 	memcpy(custom_palette, palette, sizeof(custom_palette));
 	current_scheme = (unsigned)THEME_BUILTIN_COUNT + index;
@@ -336,9 +339,21 @@ void ui_obj_move_to_index_quiet(lv_obj_t *o, int32_t index) {
 	lv_display_enable_invalidation(d, true);
 }
 
+static void text_outline(lv_obj_t *obj, lv_color_t c) {
+	if (!ui_theme_pack_active())
+		return;
+	uint32_t rgb = lv_color_to_u32(c) & 0xFFFFFFu;
+	int r = (int)((rgb >> 16) & 0xFF), g = (int)((rgb >> 8) & 0xFF), b = (int)(rgb & 0xFF);
+	bool light = r * 299 + g * 587 + b * 114 > 128000;
+	lv_obj_set_style_text_outline_stroke_width(obj, 1, 0);
+	lv_obj_set_style_text_outline_stroke_color(obj, light ? lv_color_black() : lv_color_white(), 0);
+	lv_obj_set_style_text_outline_stroke_opa(obj, LV_OPA_COVER, 0);
+}
+
 void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa) {
 	lv_obj_set_style_text_color(obj, ui_color(c), 0);
 	lv_obj_set_style_text_opa(obj, opa, 0);
+	text_outline(obj, ui_color(c));
 }
 
 static void gloss_highlight(lv_event_t *event) {
@@ -418,7 +433,7 @@ void ui_set_bg(lv_obj_t *obj, enum ui_color c, lv_opa_t opa) {
 lv_obj_t *ui_label(lv_obj_t *parent, enum ui_type t, enum ui_color c, const char *text) {
 	lv_obj_t *l = lv_label_create(parent);
 	lv_obj_set_style_text_font(l, ui_font(t), 0);
-	lv_obj_set_style_text_color(l, ui_color(c), 0);
+	ui_set_text_color(l, c, LV_OPA_COVER);
 	lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
 	lv_obj_set_height(l, ui_line(t));
 	lv_label_set_text(l, text ? text : "");
@@ -457,7 +472,7 @@ void ui_icon_set(lv_obj_t *label, uint16_t icon) {
 lv_obj_t *ui_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum ui_color c) {
 	lv_obj_t *l = lv_label_create(parent);
 	lv_obj_set_style_text_font(l, icon_fonts[size], 0);
-	lv_obj_set_style_text_color(l, ui_color(c), 0);
+	ui_set_text_color(l, c, LV_OPA_COVER);
 	lv_obj_set_size(l, icon_px[size], icon_px[size]);
 	lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
 	ui_icon_set(l, icon);

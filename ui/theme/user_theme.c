@@ -21,7 +21,7 @@
 #include "theme_aliases.h"
 
 #define SCHEME_MAX (64u * 1024u)
-#define USER_THEMES_MAX 16
+#define USER_THEMES_MAX 32
 #define USER_PATH_MAX 160
 
 struct scheme_parsed {
@@ -551,6 +551,27 @@ static void scan_dir(const char *dir) {
 	closedir(d);
 }
 
+/* Theme packs are directories under /data/Themes with theme.7cscheme inside. */
+static void scan_packs(const char *dir) {
+	DIR *d = opendir(dir);
+	if (!d)
+		return;
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		char path[USER_PATH_MAX];
+		int n = snprintf(path, sizeof(path), "%s/%s/theme.7cscheme", dir, e->d_name);
+		if (n < 0 || (size_t)n >= sizeof(path))
+			continue;
+		struct stat st;
+		if (stat(path, &st) || !S_ISREG(st.st_mode))
+			continue;
+		add_file(path);
+	}
+	closedir(d);
+}
+
 static void sort_themes(void) {
 	for (unsigned i = 1; i < user_theme_count; i++) {
 		struct user_theme t = user_themes[i];
@@ -570,6 +591,7 @@ void ui_user_themes_load(void) {
 	user_theme_count = 0;
 	scan_dir("/card");
 	scan_dir("/data/Shared/Downloads");
+	scan_packs("/data/Themes");
 	sort_themes();
 }
 
@@ -666,6 +688,31 @@ const char *ui_user_theme_id(unsigned index) {
 const char *ui_user_theme_name(unsigned index) {
 	ui_user_themes_load();
 	return index < user_theme_count ? user_themes[index].name : NULL;
+}
+
+const char *ui_user_theme_path(unsigned index) {
+	ui_user_themes_load();
+	return index < user_theme_count ? user_themes[index].path : NULL;
+}
+
+int ui_user_theme_validate(const char *path) {
+	struct scheme_parsed parsed;
+	return path ? parse_file(path, &parsed) : -EINVAL;
+}
+
+int ui_user_theme_parse_id(const char *path, char *id, size_t idlen) {
+	struct scheme_parsed parsed;
+	if (!path || !id || idlen < 2)
+		return -EINVAL;
+	int rc = parse_file(path, &parsed);
+	if (rc)
+		return rc;
+	for (size_t i = 0; i < sizeof(parsed.id) && i + 1 < idlen; i++) {
+		id[i] = parsed.id[i];
+		if (!parsed.id[i])
+			return 0;
+	}
+	return -ENAMETOOLONG;
 }
 
 int ui_user_theme_find(const char *id) {
