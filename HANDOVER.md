@@ -7,7 +7,7 @@ packages and are not part of this repository.
 
 ## Current state
 
-- Source branch: `el89-main-069`.
+- Working branch: `el89-main-069`; this tree is published on the public `main` branch.
 - EL71 base: **API 0.84**, firmware **0.84.0**, **361** public SDK functions.
 - Image: 7 180 572 bytes in the FreeType/font-pack step, then 7 184 668 bytes after the theme
   pack runtime (91.4 % of the firmware region). Rebuild to confirm the final image size.
