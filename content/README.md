@@ -1,0 +1,44 @@
+# EL89 content packs
+
+These are the first-party 0.84 packs. The firmware image links only S40v3 for its built-in
+menu/status icons; the other sets are installed from the memory card as `.el89icons` packs.
+
+## Icon packs
+
+`icons/` contains the seven sets exported from the retained legacy UI artwork:
+
+- `el89.classic.menu.el89icons` — 7cmOS Classic main-menu icons (72 images: 12 slots, both
+  sizes plus the folder aliases used by the launcher);
+- `el89.siemens.menu.el89icons` — Siemens SGOLD2 main-menu icons (64 images, 32 keys);
+- `el89.status.sx1.el89icons`, `el89.status.nokia.el89icons`, `el89.status.sony.el89icons`,
+  `el89.status.7cmos.el89icons`, `el89.status.sgold2.el89icons` — five status-bar sets
+  (76 images each: 10 signal levels and 66 battery levels).
+
+Copy a pack to the memory card and install it from **Settings → Display → Icons** or
+**Main menu → Options → Settings → Menu icon pack** for menu packs, and from
+**Settings → Display → Status bar → Icon set → Install icon pack** for status packs. Missing
+images use the S40v3 fallback. The same files can be regenerated from source with:
+
+```sh
+python3 tools/el89icons/build-legacy.py build/el89icons-legacy
+```
+
+`icons/manifest.json` records the generator's image counts and byte sizes. The packs are
+built from the legacy artwork that is still kept in `ui/theme/` for this exporter; that
+artwork is not linked into the firmware.
+
+## Font pack
+
+`fonts/el89.fonts.el89font` is the standard 0.84 pack (982 888 bytes, seven TTF files). Install it
+from **Settings → Display → Typography → Font → Install font pack**. Without it the bitmap
+fonts remain the fallback. `tools/el89fonts/el89fontpack.py` rebuilds it from
+`assets/fonts/ui`.
+
+## Theme packs
+
+The repository does not ship third-party Siemens `.sdt` files or converted `.el89theme`
+packs. Use `tools/el89theme/el89theme.py` with themes you are allowed to convert, then
+install the result from **Settings → Display → Theme → Install theme pack**. The converter
+is Python 3 + Pillow.
+
+The checksums for the included files are in [SHA256SUMS.txt](SHA256SUMS.txt).

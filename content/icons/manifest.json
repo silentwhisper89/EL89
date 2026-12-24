@@ -1,0 +1,37 @@
+{
+  "el89.siemens.menu": {
+    "kind": 1,
+    "images": 64,
+    "bytes": 233120
+  },
+  "el89.classic.menu": {
+    "kind": 1,
+    "images": 72,
+    "bytes": 262240
+  },
+  "el89.status.sx1": {
+    "kind": 2,
+    "images": 76,
+    "bytes": 96784
+  },
+  "el89.status.nokia": {
+    "kind": 2,
+    "images": 76,
+    "bytes": 96784
+  },
+  "el89.status.sony": {
+    "kind": 2,
+    "images": 76,
+    "bytes": 96784
+  },
+  "el89.status.7cmos": {
+    "kind": 2,
+    "images": 76,
+    "bytes": 84848
+  },
+  "el89.status.sgold2": {
+    "kind": 2,
+    "images": 76,
+    "bytes": 113416
+  }
+}

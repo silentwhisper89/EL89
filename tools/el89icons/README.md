@@ -31,7 +31,8 @@ python3 tools/el89icons/build-legacy.py build/el89icons-legacy
 
 This writes `el89.classic.menu`, `el89.siemens.menu`, `el89.status.sx1`,
 `el89.status.nokia`, `el89.status.sony`, `el89.status.7cmos` and
-`el89.status.sgold2` `.el89icons` files plus a manifest. It uses only the Python 3
+`el89.status.sgold2` `.el89icons` files plus a manifest. The generated set is also checked
+in under `content/icons/`. It uses only the Python 3
 standard library; the two Windows builders above remain the .NET Framework 4.x utilities.
 The generated packs install through the normal icon-pack rows and use S40v3 for missing
 keys.

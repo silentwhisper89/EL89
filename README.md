@@ -12,6 +12,17 @@ this repository; they are distributed by the project author.
 See [EL89.md](EL89.md) for the fork notes and API history, and
 [HANDOVER.md](HANDOVER.md) for the current development handover.
 
+## Screenshots
+
+All pictures are from the emulator. The menu pictures use the legacy menu packs; the status
+bar in them uses the Siemens SX1 pack. The Sky picture is an example user theme from an
+external `.sdt`; the theme pack itself is not part of this repository.
+
+| | | |
+|---|---|---|
+| ![S40v3 home](doc/screenshots/home.png)<br>S40v3 home | ![Classic menu pack](doc/screenshots/menu-classic.png)<br>Classic menu + SX1 status | ![Siemens SGOLD2 menu pack](doc/screenshots/menu-siemens.png)<br>Siemens SGOLD2 menu + SX1 status |
+| ![Example theme pack](doc/screenshots/theme-sky.png)<br>Example `.el89theme` user theme | ![Typography](doc/screenshots/typography.png)<br>Typography: hinting choices | ![Icon packs](doc/screenshots/icon-packs.png)<br>Menu icon packs: S40v3, Classic, Siemens |
+
 ## What is in the base
 
 - Early EL89 relief/panel style, the 7cmOS main menu/launcher, built-in schemes.
@@ -41,8 +52,9 @@ See [EL89.md](EL89.md) for the fork notes and API history, and
 
 The menu and status packs have separate ids and separate in-memory caches. Font packs install
 the seven TTF files under `/data/Fonts`. Theme packs extract to `/data/Themes/<user-id>/` and
-the regular user-theme list picks them up. Content packs are supplied separately; this
-repository contains their builders, not the third-party `.sdt` themes.
+the regular user-theme list picks them up. The first-party icon and font packs are in
+[`content/`](content/README.md); Siemens `.sdt` themes and converted theme packs remain
+user-supplied (the converter is in `tools/el89theme/`).
 
 ## Tools
 
@@ -82,8 +94,9 @@ The source is MIT-licensed; see [LICENSE](LICENSE) and the per-component notices
 [THIRD_PARTY.md](THIRD_PARTY.md). FreeType is used under the FreeType License. The uploaded
 `.sdt` themes, converted theme packs and the three application packages are not part of this
 repository. Only S40v3 is linked into the firmware; the other legacy icon sets are
-generated as `.el89icons` packs by `build-legacy.py`. The font pack and user-supplied theme
-packs are distributed separately from the source tree.
+generated as `.el89icons` packs by `build-legacy.py` and checked in under `content/icons/`.
+The font pack is in `content/fonts/`; Siemens `.sdt` themes and converted theme packs remain
+user-supplied.
 
 Contributors are listed in [CONTRIBUTORS.md](CONTRIBUTORS.md), including the upstream
 **FW89 contributors** and the **7cmOS** authors (perk11, dm468).
