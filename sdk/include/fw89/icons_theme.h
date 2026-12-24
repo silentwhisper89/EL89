@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: MIT */
+#pragma once
+
+#include <stdbool.h>
+
+/* Icon packs (SDK 0.76, a subset of the old 7cmOS API). At present the application-icon
+   group has two built-in packs: the stock font icons and the old Classic bitmap artwork. */
+enum fw89_icon_group {
+	FW89_APP_ICONS,
+	FW89_SYSTEM_ICONS,
+	FW89_STATUS_ICONS,
+	FW89_ICON_GROUPS
+};
+
+#define FW89_STRUCT_V_ICON_THEME 1
+struct fw89_icon_theme {
+	char id[64], name[96], version[32];
+	bool installed, active;
+};
+
+unsigned fw89_icon_theme_count(enum fw89_icon_group group);
+bool fw89_icon_theme_at(enum fw89_icon_group group, unsigned row, struct fw89_icon_theme *out);
+int fw89_icon_theme_select(enum fw89_icon_group group, const char *id);
+int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id);

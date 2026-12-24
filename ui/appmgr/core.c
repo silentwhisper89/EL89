@@ -30,6 +30,7 @@ void ui_changed(void) {
 void ui_core_init(void) {
 	ui_theme_restore();
 	ui_font_restore();
+	ui_icon_themes_restore();
 	lv_obj_t *root = ui_root();
 	lv_obj_remove_style_all(root);
 	lv_obj_set_scrollable(root, false);

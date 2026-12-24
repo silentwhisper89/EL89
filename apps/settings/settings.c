@@ -283,6 +283,7 @@ enum {
 	D_BRIGHTNESS,
 	D_THEME,
 	D_FONT,
+	D_ICONS,
 	D_BACKLIGHT,
 	D_WALLPAPER,
 	D_CPU,
@@ -329,6 +330,22 @@ static void display_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		r->icon = FW89_ICON_FILE_TEXT;
 		r->label = fw89_tr("settings.font");
 		r->sub = fw89_font_name(fw89_font_selected());
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == D_ICONS) {
+		static char icon_sub[96];
+		struct fw89_icon_theme info;
+		icon_sub[0] = 0;
+		for (unsigned n = 0; n < fw89_icon_theme_count(FW89_APP_ICONS); n++)
+			if (fw89_icon_theme_at(FW89_APP_ICONS, n, &info) && info.active) {
+				snprintf(icon_sub, sizeof(icon_sub), "%s", info.name);
+				break;
+			}
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_SQUARES_FOUR;
+		r->label = fw89_tr("settings.icons");
+		r->sub = icon_sub;
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -413,12 +430,50 @@ static void font_build(fw89_screen *s) {
 static const struct fw89_screen_def font_def = {
         .id = "font", .build = font_build, .activate = font_activate};
 
+static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	static char names[4][96];
+	struct fw89_icon_theme info;
+	if (i >= 4 || !fw89_icon_theme_at(FW89_APP_ICONS, i, &info)) {
+		r->icon = FW89_ICON_NONE;
+		return;
+	}
+	snprintf(names[i], sizeof(names[i]), "%s", info.name);
+	radio(r, names[i], info.active);
+}
+
+static void icons_activate(fw89_screen *s, unsigned row) {
+	(void)s;
+	struct fw89_icon_theme info;
+	if (fw89_icon_theme_at(FW89_APP_ICONS, row, &info) &&
+	        fw89_icon_theme_select(FW89_APP_ICONS, info.id))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void icons_build(fw89_screen *s) {
+	struct fw89_icon_theme info;
+	unsigned focus = 0;
+	for (unsigned i = 0; i < fw89_icon_theme_count(FW89_APP_ICONS); i++)
+		if (fw89_icon_theme_at(FW89_APP_ICONS, i, &info) && info.active) {
+			focus = i;
+			break;
+		}
+	fw89_title(s, fw89_tr("settings.icons"));
+	fw89_list(s, fw89_icon_theme_count(FW89_APP_ICONS), -1, icons_row, focus);
+	back_softkeys(s, false);
+}
+
+static const struct fw89_screen_def icons_def = {
+        .id = "icons", .build = icons_build, .activate = icons_activate};
+
 static void display_activate(fw89_screen *s, unsigned row) {
 	row += D_FIRST;
 	if (row == D_THEME)
 		fw89_screen_push(fw89_screen_app(s), &theme_def, NULL);
 	else if (row == D_FONT)
 		fw89_screen_push(fw89_screen_app(s), &font_def, NULL);
+	else if (row == D_ICONS)
+		fw89_screen_push(fw89_screen_app(s), &icons_def, NULL);
 	else if (row == D_BACKLIGHT)
 		fw89_screen_push(fw89_screen_app(s), &backlight_def, NULL);
 	else if (row == D_WALLPAPER && fw89_wallpaper_set(NULL) == 0)

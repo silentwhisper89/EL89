@@ -19,6 +19,7 @@
  *   fw89_cell 1 7bb05c72b5ce
  *   fw89_device 2 629ce86d3353
  *   fw89_emoji_font 1 b2856369c98d
+ *   fw89_icon_theme 1 b2b5ab7fed77
  *   fw89_key 1 abd335658623
  *   fw89_radio_station 1 bb40e80692eb
  *   fw89_java_status 1 27c1bfccf4dc
@@ -54,7 +55,7 @@
 #define FW89_STR_(x) #x
 #define FW89_STR(x)  FW89_STR_(x)
 
-#define FW89_ABI_COUNT 42
+#define FW89_ABI_COUNT 43
 #define FW89_ABI_STRUCTS \
 	"fw89_app_def:" FW89_STR(FW89_STRUCT_V_APP_DEF) "," \
 	"fw89_screen_def:" FW89_STR(FW89_STRUCT_V_SCREEN_DEF) "," \
@@ -71,6 +72,7 @@
 	"fw89_cell:" FW89_STR(FW89_STRUCT_V_CELL) "," \
 	"fw89_device:" FW89_STR(FW89_STRUCT_V_DEVICE) "," \
 	"fw89_emoji_font:" FW89_STR(FW89_STRUCT_V_EMOJI_FONT) "," \
+	"fw89_icon_theme:" FW89_STR(FW89_STRUCT_V_ICON_THEME) "," \
 	"fw89_key:" FW89_STR(FW89_STRUCT_V_KEY) "," \
 	"fw89_radio_station:" FW89_STR(FW89_STRUCT_V_RADIO_STATION) "," \
 	"fw89_java_status:" FW89_STR(FW89_STRUCT_V_JAVA_STATUS) "," \

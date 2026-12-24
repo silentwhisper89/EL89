@@ -16,6 +16,7 @@
 #include <fw89/fs.h>
 #include <fw89/font.h>
 #include <fw89/icons.h>
+#include <fw89/icons_theme.h>
 #include <fw89/input.h>
 #include <fw89/java.h>
 #include <fw89/internet_radio.h>

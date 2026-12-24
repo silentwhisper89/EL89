@@ -67,6 +67,9 @@ enum ui_theme_id ui_theme_get(void);
 /* Load the user variant from settings before the first screen is built. */
 void ui_theme_restore(void);
 void ui_font_restore(void);
+void ui_icon_themes_restore(void);
+bool ui_icon_pack_classic(void);
+const lv_image_dsc_t *ui_icon_pack_image(const char *id, bool compact);
 const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback);
 const uint32_t *ui_theme_builtin_palette(unsigned scheme, bool light);
 void ui_user_themes_load(void);

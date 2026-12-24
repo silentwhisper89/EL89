@@ -1153,10 +1153,17 @@ static void grid_body(fw89_screen *s, lv_obj_t *body) {
 		lv_obj_set_pos(tile, (i % 3) * w + 2, (i / 3) * h + 2);
 		lv_obj_set_style_radius(tile, 5, 0);
 		if (a || i == OTHER) {
-			lv_obj_t *icon = ui_icon(tile,
-			        (a ? a->def->icon : FW89_ICON_SQUARES_FOUR) | FW89_ICON_FILL,
-			        UI_IS_MENU, UI_C_ACCENT);
-			lv_obj_center(icon);
+			const lv_image_dsc_t *art = a ? ui_icon_pack_image(a->def->id, false) : NULL;
+			if (art) {
+				lv_obj_t *icon = lv_image_create(tile);
+				lv_image_set_src(icon, art);
+				lv_obj_center(icon);
+			} else {
+				lv_obj_t *icon = ui_icon(tile,
+				        (a ? a->def->icon : FW89_ICON_SQUARES_FOUR) | FW89_ICON_FILL,
+				        UI_IS_MENU, UI_C_ACCENT);
+				lv_obj_center(icon);
+			}
 		}
 		tile_focus(tile, selected == i);
 		tiles[i] = tile;

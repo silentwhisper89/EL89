@@ -69,6 +69,8 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/theme/theme.c
 	${FW89_UI_DIR}/theme/typeface.c
 	${FW89_UI_DIR}/theme/user_theme.c
+	${FW89_UI_DIR}/theme/icon_theme.c
+	${FW89_UI_DIR}/theme/launcher_icons.c
 	${FW89_UI_DIR}/theme/surface_text.c
 	${FW89_UI_DIR}/widgets/editor.c
 	${FW89_UI_DIR}/widgets/list.c
@@ -83,6 +85,9 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/widgets/row.c
 	${FW89_UI_DIR}/widgets/text.c
 )
+
+set_source_files_properties("${FW89_UI_DIR}/theme/launcher_icons.c" PROPERTIES
+	COMPILE_OPTIONS "-w")
 
 file(GLOB FW89_UI_TTF CONFIGURE_DEPENDS "${FW89_UI_ROOT}/assets/fonts/ui/*.ttf")
 set_source_files_properties("${FW89_UI_DIR}/theme/typeface.c" PROPERTIES
