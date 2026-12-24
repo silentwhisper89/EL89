@@ -12,6 +12,7 @@
 #include <fw89/settings.h>
 
 #include "ui/core.h"
+#include "ui/icon_packages.h"
 
 extern const lv_image_dsc_t *ui_classic_image(const char *id, bool compact);
 
@@ -35,6 +36,14 @@ static int pack_index(const char *id) {
 		if (!strcmp(id, packs[i].id))
 			return (int)i;
 	return -1;
+}
+
+bool ui_icon_pack_exists(enum fw89_icon_group group, const char *id) {
+	return group == FW89_APP_ICONS && pack_index(id) >= 0;
+}
+
+const char *ui_icon_selection(enum fw89_icon_group group) {
+	return group == FW89_APP_ICONS ? packs[active_pack].id : "inherit";
 }
 
 static const struct fw89_setting icon_keys[] = {
@@ -100,8 +109,12 @@ bool ui_icon_pack_classic(void) {
 	return active_pack == 1;
 }
 
-const lv_image_dsc_t *ui_icon_pack_image(const char *id, bool compact) {
-	if (!ui_icon_pack_classic() || !id)
+const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, bool compact) {
+	if (!id || !pack)
+		return NULL;
+	bool classic = !strcmp(pack, "builtin.classic") ||
+	               (!strcmp(pack, "inherit") && ui_icon_pack_classic());
+	if (!classic)
 		return NULL;
 	const char *asset = id;
 	if (!strcmp(id, "messages"))
@@ -113,4 +126,9 @@ const lv_image_dsc_t *ui_icon_pack_image(const char *id, bool compact) {
 	else if (!strcmp(id, "sim_services"))
 		asset = "sim-services";
 	return ui_classic_image(asset, compact);
+}
+
+const lv_image_dsc_t *ui_icon_pack_image(const char *id, bool compact) {
+	return ui_icon_pack_image_for(ui_icon_pack_classic() ? "builtin.classic" : "builtin.glyph",
+	        id, compact);
 }

@@ -26,6 +26,7 @@
 #include "ui/emoji_font.h"
 #endif
 #include "ui/core.h"
+#include "launcher.h"
 #include "ui/t9.h"
 #include "ui/port.h"
 #include "screenshot.h"
@@ -1033,6 +1034,7 @@ static bool home_key(fw89_screen *s, const struct fw89_key *k) {
 	switch (k->role) {
 		case FW89_ROLE_CENTER:
 			other_open = false;
+			ui_launcher_enter();
 			menu_open = true;
 			show_front();
 			return true;
@@ -1206,6 +1208,8 @@ static void collect_other(void) {
 }
 
 static bool menu_key(fw89_screen *s, const struct fw89_key *k) {
+	if (!other_open)
+		return ui_launcher_key(s, k);
 	bool press = k->type == FW89_KEY_PRESS;
 	if (!press && k->type != FW89_KEY_REPEAT)
 		return false;
@@ -1266,6 +1270,10 @@ static bool menu_key(fw89_screen *s, const struct fw89_key *k) {
 
 static void menu_build(fw89_screen *s) {
 	if (!other_open) {
+		ui_launcher_build(s);
+		return;
+	}
+	{
 		if (!slot(selected) && selected != OTHER) {
 			selected = 0;
 			while (selected < OTHER && !slot(selected))
@@ -2116,7 +2124,7 @@ void ui_appmgr_init(void) {
 	t9_start();
 #endif
 	home_s = sys_screen(&home_def, home_body);
-	menu_s = sys_screen(&menu_def, NULL);
+	menu_s = sys_screen(&menu_def, ui_launcher_body);
 	sw_s = sys_screen(&sw_def, sw_body);
 	ui_call_init();
 	show_front();
@@ -2182,4 +2190,49 @@ void ui_bench(void) {
 	printf("ui-bench: heap %lu bytes, used %lu, max used %lu, frag %u %%\n",
 	        (unsigned long)mon.total_size, (unsigned long)(mon.total_size - mon.free_size),
 	        (unsigned long)mon.max_used, mon.frag_pct);
+}
+
+
+/* --- 7cmOS launcher adapters (the old launcher hands app launches and lookups back here). --- */
+
+static const char *launcher_alias(const char *id) {
+	if (!strcmp(id, "sms"))
+		return "messages";
+	if (!strcmp(id, "world-time"))
+		return "world_time";
+	if (!strcmp(id, "date-calc"))
+		return "date_calc";
+	if (!strcmp(id, "sim-services"))
+		return "simmenu";
+	return id;
+}
+
+const struct fw89_app_def *ui_launcher_app(const char *id, bool *running) {
+	struct fw89_app *app = app_by_id(launcher_alias(id));
+	if (running)
+		*running = app && app->running;
+	return app ? app->def : NULL;
+}
+
+const struct fw89_app_def *ui_launcher_registered(unsigned index) {
+	return index < napps ? apps[index].def : NULL;
+}
+
+int ui_launcher_start(const char *id, const char *route) {
+	struct fw89_app *app = app_by_id(launcher_alias(id));
+	if (!app)
+		return -ENOENT;
+	int rc = user_open(app);
+	if (!rc && route && app->def->open)
+		app->def->open(app, route);
+	return rc;
+}
+
+void ui_launcher_switcher(void) {
+	sw_open_now();
+}
+
+int ui_launcher_session(const struct fw89_app_def *def) {
+	(void)def;
+	return -ENOSYS;
 }

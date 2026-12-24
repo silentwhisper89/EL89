@@ -1121,6 +1121,22 @@ static int settings_create(fw89_app *app) {
 	return fw89_screen_push(app, &list_def, NULL) ? 0 : -ENOMEM;
 }
 
+static void settings_open(fw89_app *app, const char *arg) {
+	if (!strcmp(arg, "main-menu")) {
+		fw89_launcher_settings_open(app);
+		return;
+	}
+	if (!strcmp(arg, "display")) {
+		fw89_screen_push(app, &display_def, NULL);
+		return;
+	}
+	if (!strcmp(arg, "bluetooth")) {
+		bt_push(app);
+		return;
+	}
+	bt_open(app, arg);
+}
+
 const struct fw89_app_def fw89_app_settings = {
         .id = "settings",
         .name = "settings.name",
@@ -1129,5 +1145,5 @@ const struct fw89_app_def fw89_app_settings = {
         .create = settings_create,
         .resume = settings_resume,
         .pause = bt_pause,
-        .open = bt_open,
+        .open = settings_open,
 };
