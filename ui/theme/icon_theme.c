@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Application icon packs: the stock font icons and the old 7cmOS Classic bitmap icons.
- * The pack API follows the old fw89/icons_theme.h names. Only the application-icon group
- * has packs for now; other groups remain empty until their artwork is ported.
+ * Application icon packs: the stock font icons, the old 7cmOS Classic bitmap icons and
+ * the old built-in Siemens and S40 menu packs. The pack API follows the old
+ * fw89/icons_theme.h names. Only the application-icon group has packs for now; other
+ * groups remain empty until their artwork is ported.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -24,6 +25,8 @@ struct icon_pack {
 static const struct icon_pack packs[] = {
         {"builtin.glyph", "settings.iconpack_glyph"},
         {"builtin.classic", "settings.iconpack_classic"},
+        {"builtin.menu-siemens", "settings.iconpack_siemens"},
+        {"builtin.s40v3.menu", "settings.iconpack_s40"},
 };
 #define PACK_COUNT (sizeof(packs) / sizeof(packs[0]))
 
@@ -109,26 +112,35 @@ bool ui_icon_pack_classic(void) {
 	return active_pack == 1;
 }
 
+static const char *icon_asset(const char *id) {
+	if (!strcmp(id, "messages"))
+		return "sms";
+	if (!strcmp(id, "world_time"))
+		return "world-time";
+	if (!strcmp(id, "date_calc"))
+		return "date-calc";
+	if (!strcmp(id, "sim_services"))
+		return "sim-services";
+	return id;
+}
+
 const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, bool compact) {
 	if (!id || !pack)
 		return NULL;
-	bool classic = !strcmp(pack, "builtin.classic") ||
-	               (!strcmp(pack, "inherit") && ui_icon_pack_classic());
-	if (!classic)
-		return NULL;
-	const char *asset = id;
-	if (!strcmp(id, "messages"))
-		asset = "sms";
-	else if (!strcmp(id, "world_time"))
-		asset = "world-time";
-	else if (!strcmp(id, "date_calc"))
-		asset = "date-calc";
-	else if (!strcmp(id, "sim_services"))
-		asset = "sim-services";
-	return ui_classic_image(asset, compact);
+	const char *effective = pack;
+	if (!strcmp(pack, "inherit"))
+		effective = ui_icon_selection(FW89_APP_ICONS);
+	const char *asset = icon_asset(id);
+	if (!strcmp(effective, "builtin.classic"))
+		return ui_classic_image(asset, compact);
+	if (!strcmp(effective, "builtin.menu-siemens") ||
+	        !strcmp(effective, "builtin.s40v3.menu")) {
+		bool mono = false;
+		return ui_builtin_launcher(effective, asset, compact ? 28 : 40, &mono);
+	}
+	return NULL;
 }
 
 const lv_image_dsc_t *ui_icon_pack_image(const char *id, bool compact) {
-	return ui_icon_pack_image_for(ui_icon_pack_classic() ? "builtin.classic" : "builtin.glyph",
-	        id, compact);
+	return ui_icon_pack_image_for("inherit", id, compact);
 }
