@@ -71,7 +71,9 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - Without the font pack the typeface falls back to the generated bitmap fonts; the UI stays
   usable. The font screen shows the installed family count and has an "Install font pack"
   row.
-- `tools/el89fonts/el89fontpack.py` builds a pack from the files in `assets/fonts/ui`.
+- `tools/el89fonts/el89fontpack.py` builds a pack from the files in `assets/fonts/ui`;
+  `tools/el89fonts/EL89FontTool.exe` is the .NET Framework 4.x Windows builder that can load
+  a pack, replace individual slots or fill a folder and save a new pack.
 - Typography live-options: text size (small/normal/large), main family, title family, clock
   family, animations, grayscale/monochrome smoothing and FreeType hinting
   (Off/Light/Normal/Full).

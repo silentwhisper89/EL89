@@ -1,5 +1,29 @@
 # EL89 font pack builder
 
+## Windows tool
+
+`EL89FontTool.exe` is a WinForms .NET Framework 4.x builder. It can open an existing
+`.el89font`, replace individual slots (`roboto-400.ttf` … `siemens.ttf`), fill matching
+files from a folder, or start from individual `.ttf`, `.otf` or `.ttc` files, then save a
+new pack. The files stay mapped to the seven fixed `/data/Fonts` names; the UI family is
+chosen in Settings → Display → Typography → Font. It is unsigned like the icon tools;
+SmartScreen may ask once.
+
+Batch mode (a font folder or an existing pack):
+
+```powershell
+tools\el89fonts\EL89FontTool.exe --batch OUT.el89font FONTFOLDER
+tools\el89fonts\EL89FontTool.exe --batch OUT.el89font IN.el89font
+```
+
+Rebuild from `EL89FontTool.cs` with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\el89fonts\build.ps1
+```
+
+## Python command line
+
 `el89fontpack.py` builds a `.el89font` package from the UI TTF files. It needs Python 3 only
 (no Pillow).
 

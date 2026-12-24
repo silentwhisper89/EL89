@@ -31,7 +31,8 @@ artwork is not linked into the firmware.
 
 `fonts/el89.fonts.el89font` is the standard 0.84 pack (982 888 bytes, seven TTF files). Install it
 from **Settings → Display → Typography → Font → Install font pack**. Without it the bitmap
-fonts remain the fallback. `tools/el89fonts/el89fontpack.py` rebuilds it from
+fonts remain the fallback. `tools/el89fonts/EL89FontTool.exe` is the Windows pack builder
+and `tools/el89fonts/el89fontpack.py` is the Python CLI; both rebuild the standard pack from
 `assets/fonts/ui`.
 
 ## Theme packs
