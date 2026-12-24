@@ -546,8 +546,29 @@ static void icons_build(fw89_screen *s) {
 static const struct fw89_screen_def icons_def = {
         .id = "icons", .build = icons_build, .activate = icons_activate};
 
-static const char *const status_icon_names[] = {"Siemens SX1", "Nokia Classic",
-        "Sony Ericsson Classic", "7cmOS Legacy", "Siemens SGOLD2", "S40v3"};
+#define STATUS_PACK_MAX 48
+static char status_pack_names[STATUS_PACK_MAX][96];
+static const char *status_pack_ptrs[STATUS_PACK_MAX + 1];
+static unsigned status_pack_count;
+
+static void status_pack_names_fill(void) {
+	unsigned count = fw89_icon_theme_count(FW89_STATUS_ICONS);
+	if (count > STATUS_PACK_MAX)
+		count = STATUS_PACK_MAX;
+	for (unsigned i = 0; i < count; i++) {
+		struct fw89_icon_theme info;
+		if (fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info)) {
+			snprintf(status_pack_names[i], sizeof(status_pack_names[i]), "%s", info.name);
+			status_pack_ptrs[i] = status_pack_names[i];
+		} else {
+			status_pack_names[i][0] = 0;
+			status_pack_ptrs[i] = status_pack_names[i];
+		}
+	}
+	status_pack_count = count;
+	status_pack_ptrs[count] = fw89_tr("settings.iconpack_install");
+}
+
 static const char *const status_bg_keys[] = {"settings.statusbar_bg_auto",
         "settings.statusbar_bg_transparent", "settings.statusbar_bg_translucent",
         "settings.statusbar_bg_gradient", "settings.statusbar_bg_solid"};
@@ -593,10 +614,30 @@ static void status_bg_build(fw89_screen *s) {
 static const struct fw89_screen_def status_bg_def = {
         .id = "statusbar-bg", .build = status_bg_build, .activate = status_bg_activate};
 
-static void status_icon_chosen(fw89_screen *s, int index) {
+static bool status_import_done(fw89_screen *s, const char *path, void *ctx) {
 	(void)s;
+	if (fw89_icon_theme_install(FW89_STATUS_ICONS, path)) {
+		fw89_toast(fw89_tr("settings.iconpack_bad"), FW89_ICON_WARNING);
+		return false;
+	}
+	fw89_toast(fw89_tr("settings.iconpack_installed"), FW89_ICON_CHECK_CIRCLE);
+	if (ctx)
+		fw89_screen_rebuild(ctx);
+	return true;
+}
+
+static void status_icon_chosen(fw89_screen *s, int index) {
 	if (index < 0)
 		return;
+	if ((unsigned)index >= status_pack_count) {
+		struct fw89_folder_pick pick = {
+		        .title = fw89_tr("settings.iconpack_install"),
+		        .start = "/card",
+		        .done = status_import_done,
+		};
+		fw89_file_pick(fw89_screen_app(s), &pick, s);
+		return;
+	}
 	if (fw89_statusbar_icon_select((unsigned)index))
 		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
 }
@@ -606,11 +647,15 @@ static void status_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	r->kind = FW89_ROW_DOUBLE;
 	r->tail = FW89_TAIL_NEXT;
 	if (!i) {
+		static char status_sub[96];
 		unsigned pack = fw89_statusbar_icon_selected();
+		struct fw89_icon_theme info;
+		status_sub[0] = 0;
+		if (fw89_icon_theme_at(FW89_STATUS_ICONS, pack, &info))
+			snprintf(status_sub, sizeof(status_sub), "%s", info.name);
 		r->icon = FW89_ICON_DEVICE_MOBILE;
 		r->label = fw89_tr("settings.statusbar_icons");
-		r->sub = status_icon_names[pack < sizeof(status_icon_names) / sizeof(*status_icon_names)
-		                                   ? pack : 0];
+		r->sub = status_sub;
 	} else {
 		unsigned mode = fw89_statusbar_bg_selected();
 		r->icon = FW89_ICON_CIRCLE;
@@ -627,9 +672,12 @@ static void status_build(fw89_screen *s) {
 
 static void status_activate(fw89_screen *s, unsigned row) {
 	if (!row) {
-		fw89_sheet(s, fw89_tr("settings.statusbar_icons"), status_icon_names,
-		        sizeof(status_icon_names) / sizeof(*status_icon_names),
-		        fw89_statusbar_icon_selected(), status_icon_chosen);
+		status_pack_names_fill();
+		unsigned selected = fw89_statusbar_icon_selected();
+		if (selected >= status_pack_count)
+			selected = 0;
+		fw89_sheet(s, fw89_tr("settings.statusbar_icons"), status_pack_ptrs,
+		        status_pack_count + 1, selected, status_icon_chosen);
 		return;
 	}
 	fw89_screen_push(fw89_screen_app(s), &status_bg_def, NULL);

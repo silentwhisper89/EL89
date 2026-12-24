@@ -3,8 +3,8 @@
  * Installed external icon packs (.el89icons). The package is a flat little-endian file:
  * a fixed 160-byte header, then one 64-byte record and one 4-byte-aligned RGB565A8 image
  * per icon. Ids are the public pack ids ("el89.<name>"); files live in /data/Icons.
- * The menu icons are the twelve main-menu slots, keyed by the same full keys the
- * built-in S40 pack uses. The file format is shared with the Windows icon-pack tool.
+ * Kind 1 holds the twelve main-menu slots (the S40 full keys); kind 2 holds the status-bar
+ * signal and battery variants. The file format is shared with the Windows icon-pack tools.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -22,22 +22,23 @@
 #define IP_EXT         ".el89icons"
 #define IP_MAGIC       "EL89ICON"
 #define IP_FORMAT      1u
-#define IP_KIND_MENU   1u
 #define IP_HEADER      160u
 #define IP_ENTRY       64u
-#define IP_MAX_ICONS   64u
+#define IP_MAX_ICONS   128u
 #define IP_MAX_FILE    (512u * 1024u)
-#define IP_MAX_PACKS   16u
+#define IP_MAX_PACKS   32u
 #define IP_ID_LEN      32u
 #define IP_NAME_LEN    96u
 #define IP_VERSION_LEN 16u
 #define IP_KEY_LEN     48u
+#define IP_KINDS       2u
 
 struct pack_meta {
 	char id[IP_ID_LEN];
 	char name[IP_NAME_LEN];
 	char version[IP_VERSION_LEN];
 	char path[128];
+	uint8_t kind;
 };
 
 struct cache_entry {
@@ -46,14 +47,17 @@ struct cache_entry {
 	lv_image_dsc_t dsc;
 };
 
+struct pack_cache {
+	struct cache_entry entries[IP_MAX_ICONS];
+	unsigned count;
+	uint8_t *data;
+	char id[IP_ID_LEN];
+};
+
 static struct pack_meta packs[IP_MAX_PACKS];
 static unsigned pack_count;
 static bool loaded;
-
-static struct cache_entry cache[IP_MAX_ICONS];
-static unsigned cache_count;
-static uint8_t *cache_data;
-static char cache_id[IP_ID_LEN];
+static struct pack_cache caches[IP_KINDS];
 
 static uint16_t le16(const uint8_t *p) {
 	return (uint16_t)(p[0] | (p[1] << 8));
@@ -66,6 +70,14 @@ static uint32_t le32(const uint8_t *p) {
 
 static bool has_nul(const uint8_t *p, size_t n) {
 	return memchr(p, 0, n) != NULL;
+}
+
+static bool valid_kind(unsigned kind) {
+	return kind >= 1 && kind <= IP_KINDS;
+}
+
+static int kind_index(unsigned kind) {
+	return valid_kind(kind) ? (int)(kind - 1) : -1;
 }
 
 static bool valid_id(const char *id) {
@@ -81,8 +93,10 @@ static bool valid_id(const char *id) {
 }
 
 static bool parse_header(const uint8_t *buf, struct pack_meta *out) {
-	if (memcmp(buf, IP_MAGIC, 8) || le16(buf + 8) != IP_FORMAT ||
-	        le16(buf + 10) != IP_KIND_MENU)
+	if (memcmp(buf, IP_MAGIC, 8) || le16(buf + 8) != IP_FORMAT)
+		return false;
+	unsigned kind = le16(buf + 10);
+	if (!valid_kind(kind))
 		return false;
 	const uint8_t *id = buf + 12;
 	const uint8_t *name = buf + 44;
@@ -98,6 +112,7 @@ static bool parse_header(const uint8_t *buf, struct pack_meta *out) {
 	snprintf(out->id, sizeof(out->id), "%s", (const char *)id);
 	snprintf(out->name, sizeof(out->name), "%s", (const char *)name);
 	snprintf(out->version, sizeof(out->version), "%s", (const char *)version);
+	out->kind = (uint8_t)kind;
 	return true;
 }
 
@@ -128,11 +143,12 @@ static bool walk_entries(const uint8_t *buf, size_t size, unsigned count) {
 	return at <= size;
 }
 
-static void cache_unload(void) {
-	free(cache_data);
-	cache_data = NULL;
-	cache_count = 0;
-	cache_id[0] = 0;
+static void cache_unload_kind(unsigned kind) {
+	int idx = kind_index(kind);
+	if (idx < 0)
+		return;
+	free(caches[idx].data);
+	memset(&caches[idx], 0, sizeof(caches[idx]));
 }
 
 static bool add_meta(const struct pack_meta *meta) {
@@ -192,24 +208,45 @@ static void scan_dir(void) {
 	closedir(d);
 }
 
+static void sort_packs(void) {
+	for (unsigned i = 1; i < pack_count; i++) {
+		struct pack_meta m = packs[i];
+		unsigned j = i;
+		while (j && strcmp(packs[j - 1].id, m.id) > 0) {
+			packs[j] = packs[j - 1];
+			j--;
+		}
+		packs[j] = m;
+	}
+}
+
 static void ensure_loaded(void) {
 	if (loaded)
 		return;
 	loaded = true;
 	pack_count = 0;
 	scan_dir();
+	sort_packs();
 }
 
-static int cache_load(const char *id) {
-	if (cache_id[0] && !strcmp(cache_id, id))
-		return 0;
-	cache_unload();
-	const struct pack_meta *meta = NULL;
+static const struct pack_meta *find_meta(unsigned kind, const char *id) {
+	if (!id)
+		return NULL;
 	for (unsigned i = 0; i < pack_count; i++)
-		if (!strcmp(packs[i].id, id)) {
-			meta = &packs[i];
-			break;
-		}
+		if (packs[i].kind == kind && !strcmp(packs[i].id, id))
+			return &packs[i];
+	return NULL;
+}
+
+static int cache_load_kind(unsigned kind, const char *id) {
+	int idx = kind_index(kind);
+	if (idx < 0)
+		return -EINVAL;
+	struct pack_cache *cache = &caches[idx];
+	if (cache->id[0] && !strcmp(cache->id, id))
+		return 0;
+	cache_unload_kind(kind);
+	const struct pack_meta *meta = find_meta(kind, id);
 	if (!meta)
 		return -ENOENT;
 	int fd = open(meta->path, O_RDONLY);
@@ -249,8 +286,8 @@ static int cache_load(const char *id) {
 	}
 	close(fd);
 	struct pack_meta parsed;
-	if (!rc && (!parse_header(buf, &parsed) || strcmp(parsed.id, id) ||
-	           !walk_entries(buf, size, le16(buf + 156))))
+	if (!rc && (!parse_header(buf, &parsed) || parsed.kind != kind ||
+	           strcmp(parsed.id, id) || !walk_entries(buf, size, le16(buf + 156))))
 		rc = -EINVAL;
 	if (rc) {
 		free(buf);
@@ -263,7 +300,7 @@ static int cache_load(const char *id) {
 		unsigned w = le16(e + 48), h = le16(e + 50);
 		uint32_t bytes = le32(e + 56);
 		at += IP_ENTRY;
-		struct cache_entry *c = &cache[cache_count++];
+		struct cache_entry *c = &cache->entries[cache->count++];
 		memset(c, 0, sizeof(*c));
 		snprintf(c->key, sizeof(c->key), "%s", (const char *)(e + 0));
 		c->w = (uint16_t)w;
@@ -278,70 +315,89 @@ static int cache_load(const char *id) {
 		at += bytes;
 		at = (at + 3u) & ~(size_t)3u;
 	}
-	cache_data = buf;
-	snprintf(cache_id, sizeof(cache_id), "%s", id);
+	cache->data = buf;
+	snprintf(cache->id, sizeof(cache->id), "%s", id);
 	return 0;
 }
 
 void ui_icon_packs_load(void) {
-	cache_unload();
+	cache_unload_kind(1);
+	cache_unload_kind(2);
 	loaded = false;
 	pack_count = 0;
 	ensure_loaded();
 }
 
-unsigned ui_icon_packs_count(void) {
+unsigned ui_icon_packs_count_kind(unsigned kind) {
+	if (!valid_kind(kind))
+		return 0;
 	ensure_loaded();
-	return pack_count;
-}
-
-bool ui_icon_packs_at(unsigned row, struct fw89_icon_theme *out) {
-	ensure_loaded();
-	if (row >= pack_count || !out)
-		return false;
-	memset(out, 0, sizeof(*out));
-	snprintf(out->id, sizeof(out->id), "%s", packs[row].id);
-	snprintf(out->name, sizeof(out->name), "%s", packs[row].name);
-	snprintf(out->version, sizeof(out->version), "%s", packs[row].version);
-	out->installed = true;
-	return true;
-}
-
-bool ui_icon_packs_exists(const char *id) {
-	ensure_loaded();
-	if (!id)
-		return false;
+	unsigned count = 0;
 	for (unsigned i = 0; i < pack_count; i++)
-		if (!strcmp(packs[i].id, id))
-			return true;
+		if (packs[i].kind == kind)
+			count++;
+	return count;
+}
+
+bool ui_icon_packs_at_kind(unsigned kind, unsigned row, struct fw89_icon_theme *out) {
+	if (!valid_kind(kind) || !out)
+		return false;
+	ensure_loaded();
+	unsigned at = 0;
+	for (unsigned i = 0; i < pack_count; i++) {
+		if (packs[i].kind != kind)
+			continue;
+		if (at++ != row)
+			continue;
+		memset(out, 0, sizeof(*out));
+		snprintf(out->id, sizeof(out->id), "%s", packs[i].id);
+		snprintf(out->name, sizeof(out->name), "%s", packs[i].name);
+		snprintf(out->version, sizeof(out->version), "%s", packs[i].version);
+		out->installed = true;
+		return true;
+	}
 	return false;
 }
 
-int ui_icon_packs_preload(const char *id) {
+bool ui_icon_packs_exists_kind(unsigned kind, const char *id) {
+	if (!valid_kind(kind))
+		return false;
 	ensure_loaded();
-	if (!ui_icon_packs_exists(id))
-		return -ENOENT;
-	return cache_load(id);
+	return find_meta(kind, id) != NULL;
 }
 
-const lv_image_dsc_t *ui_icon_packs_image(const char *id, const char *key, unsigned size) {
-	if (!id || !key)
+int ui_icon_packs_preload_kind(unsigned kind, const char *id) {
+	if (!valid_kind(kind))
+		return -EINVAL;
+	ensure_loaded();
+	if (!ui_icon_packs_exists_kind(kind, id))
+		return -ENOENT;
+	return cache_load_kind(kind, id);
+}
+
+const lv_image_dsc_t *ui_icon_packs_image_kind(unsigned kind, const char *id,
+        const char *key, unsigned size) {
+	if (!valid_kind(kind) || !id || !key)
 		return NULL;
 	ensure_loaded();
-	if (!ui_icon_packs_exists(id))
+	if (!ui_icon_packs_exists_kind(kind, id))
 		return NULL;
-	int rc = cache_load(id);
+	int rc = cache_load_kind(kind, id);
 	if (rc)
 		return NULL;
-	for (unsigned i = 0; i < cache_count; i++)
-		if (cache[i].w == size && !strcmp(cache[i].key, key))
-			return &cache[i].dsc;
+	struct pack_cache *cache = &caches[kind_index(kind)];
+	for (unsigned i = 0; i < cache->count; i++) {
+		if ((!size || cache->entries[i].w == size) &&
+		        !strcmp(cache->entries[i].key, key))
+			return &cache->entries[i].dsc;
+	}
 	return NULL;
 }
 
-int ui_icon_packs_install(const char *path) {
-	if (!path || !*path)
+int ui_icon_packs_install_kind(unsigned kind, const char *path) {
+	if (!valid_kind(kind) || !path || !*path)
 		return -EINVAL;
+	ensure_loaded();
 	int fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return -errno;
@@ -379,9 +435,11 @@ int ui_icon_packs_install(const char *path) {
 	}
 	close(fd);
 	struct pack_meta meta;
-	if (!rc && (!parse_header(buf, &meta) ||
+	if (!rc && (!parse_header(buf, &meta) || meta.kind != kind ||
 	           !walk_entries(buf, size, le16(buf + 156))))
 		rc = -EINVAL;
+	if (!rc && find_meta(kind == 1 ? 2 : 1, meta.id))
+		rc = -EEXIST;
 	if (rc) {
 		free(buf);
 		return rc;
@@ -425,16 +483,44 @@ int ui_icon_packs_install(const char *path) {
 	return 0;
 }
 
-int ui_icon_packs_remove(const char *id) {
-	ensure_loaded();
-	if (!id)
+int ui_icon_packs_remove_kind(unsigned kind, const char *id) {
+	if (!valid_kind(kind) || !id)
 		return -EINVAL;
-	for (unsigned i = 0; i < pack_count; i++)
-		if (!strcmp(packs[i].id, id)) {
-			int rc = unlink(packs[i].path) < 0 ? -errno : 0;
-			if (!rc)
-				ui_icon_packs_load();
-			return rc;
-		}
-	return -ENOENT;
+	ensure_loaded();
+	const struct pack_meta *meta = find_meta(kind, id);
+	if (!meta)
+		return -ENOENT;
+	int rc = unlink(meta->path) < 0 ? -errno : 0;
+	if (!rc)
+		ui_icon_packs_load();
+	return rc;
+}
+
+/* The menu callers keep the original kind-1 names. */
+unsigned ui_icon_packs_count(void) {
+	return ui_icon_packs_count_kind(1);
+}
+
+bool ui_icon_packs_at(unsigned row, struct fw89_icon_theme *out) {
+	return ui_icon_packs_at_kind(1, row, out);
+}
+
+bool ui_icon_packs_exists(const char *id) {
+	return ui_icon_packs_exists_kind(1, id);
+}
+
+int ui_icon_packs_preload(const char *id) {
+	return ui_icon_packs_preload_kind(1, id);
+}
+
+const lv_image_dsc_t *ui_icon_packs_image(const char *id, const char *key, unsigned size) {
+	return ui_icon_packs_image_kind(1, id, key, size);
+}
+
+int ui_icon_packs_install(const char *path) {
+	return ui_icon_packs_install_kind(1, path);
+}
+
+int ui_icon_packs_remove(const char *id) {
+	return ui_icon_packs_remove_kind(1, id);
 }

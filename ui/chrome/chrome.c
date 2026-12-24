@@ -14,12 +14,13 @@
 #include <platform/cpu.h>
 
 #include "ui/core.h"
+#include "ui/icon_packages.h"
 
 static unsigned status_pack = 5;
 static unsigned status_bg;
 
 static const struct fw89_setting statusbar_keys[] = {
-        {1, FW89_SETTING_INT, "icon_set", 0, 5, 5, NULL},
+        {1, FW89_SETTING_INT, "icon_set", 0, 127, 5, NULL},
         {2, FW89_SETTING_INT, "background", 0, 4, 0, NULL},
 };
 static const struct fw89_settings_def statusbar_def = {
@@ -33,7 +34,8 @@ void ui_statusbar_settings_restore(void) {
 		return;
 	int pack = fw89_settings_get_int(st, 1);
 	int bg = fw89_settings_get_int(st, 2);
-	if (pack >= 0 && pack < 6)
+	unsigned count = 6 + ui_icon_packs_count_kind(2);
+	if (pack >= 0 && (unsigned)pack < count)
 		status_pack = (unsigned)pack;
 	if (bg >= 0 && bg < 5)
 		status_bg = (unsigned)bg;
@@ -41,7 +43,7 @@ void ui_statusbar_settings_restore(void) {
 }
 
 unsigned fw89_statusbar_icon_count(void) {
-	return 6;
+	return 6 + ui_icon_packs_count_kind(2);
 }
 
 unsigned fw89_statusbar_icon_selected(void) {
@@ -49,7 +51,7 @@ unsigned fw89_statusbar_icon_selected(void) {
 }
 
 int fw89_statusbar_icon_select(unsigned index) {
-	if (index >= 6)
+	if (index >= 6 + ui_icon_packs_count_kind(2))
 		return -EINVAL;
 	int rc = 0;
 	fw89_settings *st = fw89_settings_open(&statusbar_def);

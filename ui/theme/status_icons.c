@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /* Old EL89 status-bar signal and battery artwork, selected regular single-SIM data. */
+#include <stdio.h>
+
 #include "ui/core.h"
+#include "ui/icon_packages.h"
 
 enum { STATUS_PACK_COUNT = 6 };
 
@@ -14790,13 +14793,37 @@ const lv_image_dsc_t *ui_pack_signal(unsigned pack, bool lower, unsigned level, 
 	(void)lower; (void)compact; (void)dual;
 	if (level > 4) return NULL;
 	unsigned light = ui_theme_get() & 1;
+	if (pack >= 6) {
+		char key[24];
+		struct fw89_icon_theme info;
+		snprintf(key, sizeof(key), "sig.%u.%u", light, level);
+		if (ui_icon_packs_at_kind(2, pack - 6, &info)) {
+			const lv_image_dsc_t *img = ui_icon_packs_image_kind(2, info.id, key, 0);
+			if (img)
+				return img;
+		}
+		return status_s40[light][level];
+	}
 	if (pack == 5) return status_s40[light][level];
 	if (pack < STATUS_PACK_COUNT) return status_signals[pack][light][level];
 	return NULL;
 }
 const lv_image_dsc_t *ui_pack_battery(unsigned pack, unsigned color, unsigned level) {
-	if (pack >= STATUS_PACK_COUNT || level > 10) return NULL;
+	if (level > 10) return NULL;
 	if (color == 3) color = 0;
 	if (color > 3) return NULL;
-	return status_batteries[pack][ui_theme_get() & 1][color][level];
+	unsigned light = ui_theme_get() & 1;
+	if (pack >= 6) {
+		char key[24];
+		struct fw89_icon_theme info;
+		snprintf(key, sizeof(key), "bat.%u.%u.%u", light, color, level);
+		if (ui_icon_packs_at_kind(2, pack - 6, &info)) {
+			const lv_image_dsc_t *img = ui_icon_packs_image_kind(2, info.id, key, 0);
+			if (img)
+				return img;
+		}
+		return status_batteries[5][light][color][level];
+	}
+	if (pack >= STATUS_PACK_COUNT) return NULL;
+	return status_batteries[pack][light][color][level];
 }

@@ -11,6 +11,7 @@
 
 #include <fw89/icons_theme.h>
 #include <fw89/settings.h>
+#include <fw89/statusbar.h>
 
 #include "ui/core.h"
 #include "ui/icon_packages.h"
@@ -30,6 +31,16 @@ static const struct icon_pack packs[] = {
 };
 #define PACK_COUNT (sizeof(packs) / sizeof(packs[0]))
 
+static const struct icon_pack status_packs[] = {
+        {"builtin.status.sx1", "Siemens SX1"},
+        {"builtin.status.nokia", "Nokia Classic"},
+        {"builtin.status.sony", "Sony Ericsson Classic"},
+        {"builtin.status.7cmos", "7cmOS Legacy"},
+        {"builtin.status.sgold2", "Siemens SGOLD2"},
+        {"builtin.status.s40v3", "S40v3"},
+};
+#define STATUS_PACK_COUNT (sizeof(status_packs) / sizeof(status_packs[0]))
+
 static unsigned active_pack;
 static char active_external[64];
 
@@ -42,8 +53,21 @@ static int pack_index(const char *id) {
 	return -1;
 }
 
+static int status_index(const char *id) {
+	if (!id)
+		return -1;
+	for (unsigned i = 0; i < STATUS_PACK_COUNT; i++)
+		if (!strcmp(id, status_packs[i].id))
+			return (int)i;
+	return -1;
+}
+
 bool ui_icon_pack_exists(enum fw89_icon_group group, const char *id) {
-	return group == FW89_APP_ICONS && pack_index(id) >= 0;
+	if (group == FW89_APP_ICONS)
+		return pack_index(id) >= 0 || ui_icon_packs_exists_kind(1, id);
+	if (group == FW89_STATUS_ICONS)
+		return status_index(id) >= 0 || ui_icon_packs_exists_kind(2, id);
+	return false;
 }
 
 const char *ui_icon_selection(enum fw89_icon_group group) {
@@ -89,13 +113,32 @@ static int store_selection(const char *id) {
 }
 
 unsigned fw89_icon_theme_count(enum fw89_icon_group group) {
-	if (group != FW89_APP_ICONS)
-		return 0;
-	return (unsigned)PACK_COUNT + ui_icon_packs_count();
+	if (group == FW89_APP_ICONS)
+		return (unsigned)PACK_COUNT + ui_icon_packs_count_kind(1);
+	if (group == FW89_STATUS_ICONS)
+		return (unsigned)STATUS_PACK_COUNT + ui_icon_packs_count_kind(2);
+	return 0;
 }
 
 bool fw89_icon_theme_at(enum fw89_icon_group group, unsigned row, struct fw89_icon_theme *out) {
-	if (group != FW89_APP_ICONS || !out)
+	if (!out)
+		return false;
+	if (group == FW89_STATUS_ICONS) {
+		if (row < STATUS_PACK_COUNT) {
+			memset(out, 0, sizeof(*out));
+			snprintf(out->id, sizeof(out->id), "%s", status_packs[row].id);
+			snprintf(out->name, sizeof(out->name), "%s", status_packs[row].label);
+			snprintf(out->version, sizeof(out->version), "1.0");
+			out->installed = true;
+			out->active = fw89_statusbar_icon_selected() == row;
+			return true;
+		}
+		if (!ui_icon_packs_at_kind(2, row - STATUS_PACK_COUNT, out))
+			return false;
+		out->active = fw89_statusbar_icon_selected() == row;
+		return true;
+	}
+	if (group != FW89_APP_ICONS)
 		return false;
 	if (row >= PACK_COUNT) {
 		if (!ui_icon_packs_at(row - PACK_COUNT, out))
@@ -113,6 +156,19 @@ bool fw89_icon_theme_at(enum fw89_icon_group group, unsigned row, struct fw89_ic
 }
 
 int fw89_icon_theme_select(enum fw89_icon_group group, const char *id) {
+	if (group == FW89_STATUS_ICONS) {
+		int index = status_index(id);
+		if (index >= 0)
+			return fw89_statusbar_icon_select((unsigned)index);
+		unsigned i = 0;
+		struct fw89_icon_theme info;
+		while (ui_icon_packs_at_kind(2, i, &info)) {
+			if (!strcmp(info.id, id))
+				return fw89_statusbar_icon_select((unsigned)(STATUS_PACK_COUNT + i));
+			i++;
+		}
+		return -ENOENT;
+	}
 	if (group != FW89_APP_ICONS)
 		return -ENOSYS;
 	int index = pack_index(id);
@@ -136,12 +192,33 @@ int fw89_icon_theme_select(enum fw89_icon_group group, const char *id) {
 }
 
 int fw89_icon_theme_install(enum fw89_icon_group group, const char *path) {
-	if (group != FW89_APP_ICONS)
-		return -ENOSYS;
-	return ui_icon_packs_install(path);
+	if (group == FW89_APP_ICONS)
+		return ui_icon_packs_install_kind(1, path);
+	if (group == FW89_STATUS_ICONS)
+		return ui_icon_packs_install_kind(2, path);
+	return -ENOSYS;
 }
 
 int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id) {
+	if (group == FW89_STATUS_ICONS) {
+		if (status_index(id) >= 0)
+			return -ENOSYS;
+		if (!ui_icon_packs_exists_kind(2, id))
+			return -ENOENT;
+		unsigned selected = fw89_statusbar_icon_selected();
+		unsigned row = 0;
+		struct fw89_icon_theme info;
+		while (ui_icon_packs_at_kind(2, row, &info) && strcmp(info.id, id))
+			row++;
+		bool was_active = selected == STATUS_PACK_COUNT + row;
+		int rc = ui_icon_packs_remove_kind(2, id);
+		if (rc)
+			return rc;
+		if (was_active)
+			rc = fw89_statusbar_icon_select((unsigned)(STATUS_PACK_COUNT - 1));
+		ui_rebuild_all();
+		return rc;
+	}
 	if (group != FW89_APP_ICONS)
 		return -ENOSYS;
 	if (pack_index(id) >= 0)
