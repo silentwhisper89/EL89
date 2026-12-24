@@ -72,6 +72,8 @@ struct asset {
 static struct asset assets[UI_TP_COUNT];
 static char pack_dir[160];
 static unsigned loaded_assets;
+static bool selection_text_valid[3];
+static lv_color_t selection_text_color[3];
 
 static uint16_t le16(const uint8_t *p) {
 	return (uint16_t)(p[0] | (p[1] << 8));
@@ -174,6 +176,7 @@ static void clear_assets(void) {
 	}
 	pack_dir[0] = 0;
 	loaded_assets = 0;
+	memset(selection_text_valid, 0, sizeof(selection_text_valid));
 }
 
 static int read_file(const char *path, uint8_t *data, size_t size) {
@@ -239,6 +242,68 @@ static int load_asset(enum ui_theme_pack_image which, const char *file, unsigned
 	return 0;
 }
 
+static void rgb565_parts(uint16_t v, unsigned *r, unsigned *g, unsigned *b) {
+	*r = ((v >> 11) & 31u) * 255u / 31u;
+	*g = ((v >> 5) & 63u) * 255u / 63u;
+	*b = (v & 31u) * 255u / 31u;
+}
+
+static void body_mean(const struct asset *a, unsigned rgb[3]) {
+	if (!a || !a->loaded) {
+		rgb[0] = rgb[1] = rgb[2] = 128;
+		return;
+	}
+	unsigned n = a->dsc.header.w * a->dsc.header.h;
+	uint32_t sr = 0, sg = 0, sb = 0;
+	for (unsigned i = 0; i < n; i++) {
+		unsigned r, g, b;
+		rgb565_parts(le16(a->data + i * 2), &r, &g, &b);
+		sr += r; sg += g; sb += b;
+	}
+	rgb[0] = sr / n; rgb[1] = sg / n; rgb[2] = sb / n;
+}
+
+static void selection_mean(const struct asset *a, const unsigned base[3],
+        unsigned rgb[3]) {
+	unsigned n = a->dsc.header.w * a->dsc.header.h;
+	uint32_t sr = 0, sg = 0, sb = 0;
+	const uint8_t *alpha = a->data + n * 2u;
+	for (unsigned i = 0; i < n; i++) {
+		unsigned r, g, b;
+		rgb565_parts(le16(a->data + i * 2), &r, &g, &b);
+		unsigned a8 = alpha[i];
+		r = (r * a8 + base[0] * (255u - a8)) / 255u;
+		g = (g * a8 + base[1] * (255u - a8)) / 255u;
+		b = (b * a8 + base[2] * (255u - a8)) / 255u;
+		sr += r; sg += g; sb += b;
+	}
+	rgb[0] = sr / n; rgb[1] = sg / n; rgb[2] = sb / n;
+}
+
+static unsigned selection_index(int32_t height) {
+	if (height <= UI_ROW_SINGLE + 2)
+		return 0;
+	if (height <= UI_ROW_DOUBLE + 2)
+		return 1;
+	return 2;
+}
+
+static void compute_selection_text(void) {
+	unsigned base[3];
+	body_mean(&assets[UI_TP_BODY], base);
+	for (unsigned i = 0; i < 3; i++) {
+		const struct asset *a = &assets[UI_TP_SELECTION1 + i];
+		selection_text_valid[i] = false;
+		if (!a->loaded)
+			continue;
+		unsigned rgb[3];
+		selection_mean(a, base, rgb);
+		uint32_t luma = rgb[0] * 299u + rgb[1] * 587u + rgb[2] * 114u;
+		selection_text_color[i] = lv_color_hex(luma > 128000u ? 0x000000 : 0xFFFFFF);
+		selection_text_valid[i] = true;
+	}
+}
+
 void ui_theme_pack_activate(const char *scheme_path) {
 	clear_assets();
 	if (!scheme_path || !*scheme_path)
@@ -260,6 +325,7 @@ void ui_theme_pack_activate(const char *scheme_path) {
 	load_asset(UI_TP_SELECTION1, "selection1.rgb565a8", UI_SCREEN_W, UI_ROW_SINGLE, true);
 	load_asset(UI_TP_SELECTION2, "selection2.rgb565a8", UI_SCREEN_W, UI_ROW_DOUBLE, true);
 	load_asset(UI_TP_SELECTION3, "selection3.rgb565a8", UI_SCREEN_W, UI_ROW_MENU, true);
+	compute_selection_text();
 }
 
 bool ui_theme_pack_active(void) {
@@ -275,11 +341,16 @@ const lv_image_dsc_t *ui_theme_pack_wallpaper(void) {
 }
 
 const lv_image_dsc_t *ui_theme_pack_selection(int32_t height) {
-	if (height <= UI_ROW_SINGLE + 2)
-		return ui_theme_pack_image(UI_TP_SELECTION1);
-	if (height <= UI_ROW_DOUBLE + 2)
-		return ui_theme_pack_image(UI_TP_SELECTION2);
-	return ui_theme_pack_image(UI_TP_SELECTION3);
+	return ui_theme_pack_image(UI_TP_SELECTION1 + selection_index(height));
+}
+
+bool ui_theme_pack_selection_text(int32_t height, lv_color_t *out) {
+	unsigned i = selection_index(height);
+	if (!selection_text_valid[i])
+		return false;
+	if (out)
+		*out = selection_text_color[i];
+	return true;
 }
 
 static int write_file(const char *path, const uint8_t *data, size_t size) {

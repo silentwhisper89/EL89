@@ -4,7 +4,7 @@ EL89 is an early-style EL71 interface and content system on the **FW89 / 7cmOS**
 the stock desktop feel of the first EL89 builds, adds external content packs and restores a
 real typography screen.
 
-The current source tree is **API 0.85 / firmware 0.85.0** (364 SDK functions). The EL71 image
+The current source tree is **API 0.85 / firmware 0.85.1** (364 SDK functions). The EL71 image
 is 6 426 916 bytes (81.7 % of the firmware region). The three old applications
 (NatICQ, FasoleyRadio and Telegram) are separate `.pkg89` packages and are **not** part of
 this repository; they are distributed by the project author. The 0.85 Telegram package adds a
@@ -45,6 +45,9 @@ external `.sdt`; the theme pack itself is not part of this repository.
 - Theme packs install to either phone memory or the memory card. The Theme screen's
   **Delete theme** row removes an installed user theme and its files, or a standalone
   `.7cscheme` file.
+- Converted theme packs are fixed styles: the Theme list shows each pack once, and focus
+  text on its selection bar is chosen black or white from that image. Standalone `.7cscheme`
+  files with Dark/Light variants keep both rows.
 
 ## Installing content
 

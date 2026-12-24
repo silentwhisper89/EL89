@@ -21,3 +21,5 @@ bool ui_theme_pack_active(void);
 const lv_image_dsc_t *ui_theme_pack_image(enum ui_theme_pack_image which);
 const lv_image_dsc_t *ui_theme_pack_wallpaper(void);
 const lv_image_dsc_t *ui_theme_pack_selection(int32_t height);
+/* Foreground for text on the focused row's selection image; false if no image. */
+bool ui_theme_pack_selection_text(int32_t height, lv_color_t *out);

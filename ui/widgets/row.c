@@ -42,6 +42,7 @@ struct paints {
 };
 static struct paint recording[PAINTS];
 static unsigned nrecorded;
+static lv_color_t focus_text_color;
 static bool recording_on;
 
 static void record(struct paint p) {
@@ -58,7 +59,10 @@ static void tint(lv_obj_t *o, bool focused, enum ui_color c, lv_opa_t opa, bool 
 	lv_opa_t o2 = focused ? opa : LV_OPA_COVER;
 	if (dim)
 		o2 = (lv_opa_t)(o2 / 2);
-	ui_set_text_color(o, focused ? UI_C_ON_ACCENT : c, o2);
+	if (focused)
+		ui_set_text_color_lv(o, focus_text_color, o2);
+	else
+		ui_set_text_color(o, c, o2);
 }
 
 /* A background that differs on the focus bar. */
@@ -70,6 +74,8 @@ static void bg(lv_obj_t *o, bool focused, enum ui_color c, lv_opa_t opa, enum ui
 }
 
 static void focus_background(lv_obj_t *row, bool focused, int32_t height) {
+	if (focused)
+		focus_text_color = ui_selection_text_color(height);
 	const lv_image_dsc_t *img = focused ? ui_theme_pack_selection(height) : NULL;
 	if (img) {
 		ui_set_bg(row, UI_C_ACCENT, LV_OPA_TRANSP);
@@ -103,7 +109,10 @@ bool ui_row_refocus(lv_obj_t *row, bool focused) {
 			lv_opa_t o2 = focused ? p->opa : LV_OPA_COVER;
 			if (p->flag)
 				o2 = (lv_opa_t)(o2 / 2);
-			ui_set_text_color(p->o, focused ? UI_C_ON_ACCENT : (enum ui_color)p->c, o2);
+			if (focused)
+				ui_set_text_color_lv(p->o, focus_text_color, o2);
+			else
+				ui_set_text_color(p->o, (enum ui_color)p->c, o2);
 		} else if (p->op == PAINT_BG) {
 			ui_set_bg(p->o, focused ? (enum ui_color)p->c_f : (enum ui_color)p->c,
 			        focused ? p->opa_f : p->opa);
@@ -229,7 +238,7 @@ static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bo
 		lv_obj_t *ic = ui_icon(tile, r->icon | FW89_ICON_FILL, UI_IS_MENU, UI_C_ACCENT);
 		lv_obj_center(ic);
 		if (f)
-			ui_set_text_color(ic, UI_C_ON_ACCENT, LV_OPA_COVER);
+			ui_set_text_color_lv(ic, focus_text_color, LV_OPA_COVER);
 		record((struct paint){.o = ic, .op = PAINT_TINT, .c = UI_C_ACCENT, .opa = LV_OPA_COVER});
 	} else if (r->num) {
 		lv_obj_t *n = ui_label(row, UI_T_CAPTION, UI_C_TEXT3, r->num);

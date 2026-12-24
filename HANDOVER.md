@@ -8,8 +8,8 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.85**, firmware **0.85.0**, **364** public SDK functions.
-- Image: 6 426 916 bytes (81.7 % of the firmware region) in the final 0.85 build. Earlier
+- EL71 base: **API 0.85**, firmware **0.85.1**, **364** public SDK functions.
+- Image: 6 426 916 bytes (81.7 % of the firmware region) in the final 0.85.1 build. Earlier
   steps were 7 180 572 (fonts), 7 184 668 (theme runtime) and 6 422 812 (0.84 icon reduction).
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
   changes since then are additive. The Telegram package is rebuilt for 0.85 with its
@@ -109,17 +109,19 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   `fw89_theme_user_delete` are the public calls.
 - Runtime: `ui/theme/theme_pack.c` loads the images when that user theme is selected.
   Screen backgrounds use the pack body or wallpaper; chrome bars use their images; focused
-  rows use the A8 selection images; text gets a contrasting outline while a pack is active.
+  rows use the A8 selection images, and their text is black or white chosen from the image
+  average so dark bars do not get black text.
 - The converter derives the 19 root colours from the 60-entry colour table (the first three
   lines are file headers). Primary text is chosen for contrast against the body image; chrome
-  images and an outline keep text readable. Selection text is contrast-checked against the
-  selection image. The converter uses the file stem as a display name when multiple `.sdt`
+  images and an outline keep text readable. Accent foreground is contrast-checked against the
+  accent and selection; focused-row text on a pack is chosen from the selection image at
+  runtime as above. The converter uses the file stem as a display name when multiple `.sdt`
   files carry the same Title (three of the supplied Vista themes do).
 - The `.sdt` files and converted theme packs are not committed; they are third-party artwork.
   The first-party icon and font packs are in `content/`; README screenshots are in
   `doc/screenshots/`.
-  The theme list still shows Dark/Light entries for each user theme (existing 7cmOS
-  behaviour), so a pack appears twice.
+  A converted pack is a fixed style, so the Theme list shows it once. Standalone `.7cscheme`
+  themes may provide both variants and keep their Dark/Light rows.
 - Known approximation: the current UI uses one root text colour for menu and chrome, so the
   stock Siemens per-bar text colours are not reproduced exactly; the outline makes the chosen
   colour readable. Theme export/preview and per-bar text colours are open work.
@@ -134,8 +136,11 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - 0.84: external TTF font packs, FreeType hinting, typography screen, animations
   switch, 32 KiB UI stack, Siemens `.el89theme` converter/runtime, and the built-in icon
   reduction to S40v3. API table 361. The final base image is 6 422 812 bytes (81.7 %).
-- 0.85 (current): theme packs install to phone memory or the memory card and user themes can
-  be deleted from Settings; API table 364. The final base image is 6 426 916 bytes (81.7 %).
+- 0.85: theme packs install to phone memory or the memory card and user themes can be
+  deleted from Settings; API table 364. The final base image is 6 426 916 bytes (81.7 %).
+- 0.85.1 (current): theme packs show as one fixed entry in the Theme list; focus text on a
+  pack selection image is chosen black or white from the image. No API change (still 364
+  functions); the image remains 6 426 916 bytes (81.7 %).
 
 ## Tests done in the emulator
 
@@ -156,14 +161,19 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   setup screen. The setup **Storage** row opens the cache/download selection; both folders
   can be switched independently between phone memory and the memory card, and the choice
   survived a warm restart.
+- 0.85.1 themes: with all 11 converted packs on the card, the Theme list showed 42 rows
+  (28 built-in rows, one row per pack, and the three actions); 1374_Windows_Vi had white
+  focus text on its dark blue bar and Coming Spring had black text on its light bar. The
+  Display row showed a pack name without a Dark/Light suffix. Adding the standalone Terra
+  `.7cscheme` made 44 rows, keeping its Dark and Light rows.
 - 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
   SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
   their artwork and the S40 fallback worked. A warm reset kept both selections. The final
   image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
-- Not yet rechecked on the final 0.85 image: the NatICQ and FasoleyRadio 0.81 packages; no
-  handset test for 0.85. The packages are API-additive, but a smoke test on a real phone is
+- Not yet rechecked on the final 0.85.1 image: the NatICQ and FasoleyRadio 0.81 packages; no
+  handset test for 0.85.1. The packages are API-additive, but a smoke test on a real phone is
   still recommended.
 
 ## Known gaps / next steps

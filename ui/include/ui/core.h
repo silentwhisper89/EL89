@@ -115,6 +115,8 @@ lv_obj_t *ui_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum 
 void ui_label_update(lv_obj_t *label, const char *text);
 void ui_icon_set(lv_obj_t *label, uint16_t icon);
 void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
+void ui_set_text_color_lv(lv_obj_t *obj, lv_color_t c, lv_opa_t opa);
+lv_color_t ui_selection_text_color(int32_t height);
 void ui_set_bg(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
 bool ui_panel_gradient(lv_obj_t *obj);
 /* A horizontal row or vertical column (flex), items centred across. */

@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <fw89/bluetooth.h>
 #include <fw89/system/store.h>
@@ -47,6 +48,72 @@ static int32_t vals[SYS_COUNT] = {
         [FW89_SYS_RAM_WIDGET] = 0,
 };
 static bool setting; /* inside st_set: its own FW89_EV_SETTING needs no reading back */
+
+/* A theme pack has one fixed image set, so it has one style to list. Standalone .7cscheme
+   files may still carry both Dark and Light variants. */
+#define THEME_SCHEME_CACHE 64
+static bool theme_pack_cache[THEME_SCHEME_CACHE];
+static unsigned theme_pack_cache_count;
+
+static bool theme_scheme_is_pack(unsigned scheme) {
+	const char *id = fw89_theme_scheme_id(scheme);
+	if (!id || strncmp(id, "user.", 5))
+		return false;
+	char path[128];
+	if (snprintf(path, sizeof(path), "/data/Themes/%s/theme.7cscheme", id) < (int)sizeof(path) &&
+	        access(path, F_OK) == 0)
+		return true;
+	if (snprintf(path, sizeof(path), "/card/Themes/%s/theme.7cscheme", id) < (int)sizeof(path) &&
+	        access(path, F_OK) == 0)
+		return true;
+	return false;
+}
+
+static void theme_pack_cache_refresh(void) {
+	unsigned n = fw89_theme_scheme_count();
+	theme_pack_cache_count = n < THEME_SCHEME_CACHE ? n : THEME_SCHEME_CACHE;
+	for (unsigned i = 0; i < theme_pack_cache_count; i++)
+		theme_pack_cache[i] = theme_scheme_is_pack(i);
+}
+
+static bool theme_scheme_is_pack_cached(unsigned scheme) {
+	return scheme < theme_pack_cache_count ? theme_pack_cache[scheme]
+	                                       : theme_scheme_is_pack(scheme);
+}
+
+static unsigned theme_scheme_rows(unsigned scheme) {
+	return theme_scheme_is_pack_cached(scheme) ? 1u : 2u;
+}
+
+static unsigned theme_row_count(void) {
+	unsigned n = fw89_theme_scheme_count(), rows = 0;
+	for (unsigned i = 0; i < n; i++)
+		rows += theme_scheme_rows(i);
+	return rows;
+}
+
+static bool theme_row_scheme(unsigned row, unsigned *scheme, bool *light) {
+	unsigned n = fw89_theme_scheme_count();
+	for (unsigned i = 0; i < n; i++) {
+		unsigned rows = theme_scheme_rows(i);
+		if (row < rows) {
+			*scheme = i;
+			*light = rows == 2 && row == 1;
+			return true;
+		}
+		row -= rows;
+	}
+	return false;
+}
+
+static unsigned theme_focus_row(unsigned scheme, bool light) {
+	unsigned n = fw89_theme_scheme_count(), row = 0;
+	if (scheme >= n)
+		return 0;
+	for (unsigned i = 0; i < scheme; i++)
+		row += theme_scheme_rows(i);
+	return row + (theme_scheme_is_pack_cached(scheme) ? 0u : (light ? 1u : 0u));
+}
 
 static void load(int id) {
 	int32_t v;
@@ -318,8 +385,11 @@ static void display_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		bool light = false;
 		unsigned scheme = fw89_theme_selected(&light);
 		const char *name = fw89_theme_scheme_name(scheme);
-		snprintf(theme_sub, sizeof(theme_sub), "%s · %s", name ? name : "",
-		        fw89_tr(light ? "settings.theme_light" : "settings.theme_dark"));
+		if (theme_scheme_is_pack(scheme))
+			snprintf(theme_sub, sizeof(theme_sub), "%s", name ? name : "");
+		else
+			snprintf(theme_sub, sizeof(theme_sub), "%s · %s", name ? name : "",
+			        fw89_tr(light ? "settings.theme_light" : "settings.theme_dark"));
 		r->kind = FW89_ROW_DOUBLE;
 		r->icon = FW89_ICON_CIRCLE;
 		r->label = fw89_tr("settings.theme");
@@ -528,7 +598,7 @@ static void theme_delete_start(fw89_screen *s) {
 
 static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
-	unsigned n = fw89_theme_scheme_count() * 2;
+	unsigned n = theme_row_count();
 	if (i == n) {
 		r->kind = FW89_ROW_SINGLE;
 		r->icon = FW89_ICON_FILE;
@@ -550,14 +620,22 @@ static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
-	unsigned scheme = i / 2;
-	r->kind = FW89_ROW_DOUBLE;
+	unsigned scheme;
+	bool light;
+	if (!theme_row_scheme(i, &scheme, &light))
+		return;
 	r->label = fw89_theme_scheme_name(scheme);
-	r->sub = fw89_tr((i & 1) ? "settings.theme_light" : "settings.theme_dark");
+	if (theme_scheme_is_pack_cached(scheme)) {
+		r->kind = FW89_ROW_SINGLE;
+		r->sub = NULL;
+		return;
+	}
+	r->kind = FW89_ROW_DOUBLE;
+	r->sub = fw89_tr(light ? "settings.theme_light" : "settings.theme_dark");
 }
 
 static void theme_activate(fw89_screen *s, unsigned row) {
-	unsigned n = fw89_theme_scheme_count() * 2;
+	unsigned n = theme_row_count();
 	if (row == n) {
 		struct fw89_folder_pick pick = {
 		        .title = fw89_tr("settings.theme_import"),
@@ -575,7 +653,11 @@ static void theme_activate(fw89_screen *s, unsigned row) {
 		theme_delete_start(s);
 		return;
 	}
-	int rc = fw89_theme_apply(row / 2, (row & 1) != 0);
+	unsigned scheme;
+	bool light;
+	if (!theme_row_scheme(row, &scheme, &light))
+		return;
+	int rc = fw89_theme_apply(scheme, light);
 	if (rc)
 		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
 }
@@ -583,9 +665,10 @@ static void theme_activate(fw89_screen *s, unsigned row) {
 static void theme_build(fw89_screen *s) {
 	bool light = false;
 	unsigned scheme = fw89_theme_selected(&light);
-	unsigned n = fw89_theme_scheme_count() * 2;
+	theme_pack_cache_refresh();
+	unsigned n = theme_row_count();
 	fw89_title(s, fw89_tr("settings.theme"));
-	fw89_list(s, n + 3, -1, theme_row, scheme * 2 + (light ? 1 : 0));
+	fw89_list(s, n + 3, -1, theme_row, theme_focus_row(scheme, light));
 	back_softkeys(s, false);
 }
 

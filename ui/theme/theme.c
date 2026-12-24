@@ -350,10 +350,21 @@ static void text_outline(lv_obj_t *obj, lv_color_t c) {
 	lv_obj_set_style_text_outline_stroke_opa(obj, LV_OPA_COVER, 0);
 }
 
-void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa) {
-	lv_obj_set_style_text_color(obj, ui_color(c), 0);
+void ui_set_text_color_lv(lv_obj_t *obj, lv_color_t c, lv_opa_t opa) {
+	lv_obj_set_style_text_color(obj, c, 0);
 	lv_obj_set_style_text_opa(obj, opa, 0);
-	text_outline(obj, ui_color(c));
+	text_outline(obj, c);
+}
+
+void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa) {
+	ui_set_text_color_lv(obj, ui_color(c), opa);
+}
+
+lv_color_t ui_selection_text_color(int32_t height) {
+	lv_color_t c;
+	if (ui_theme_pack_selection_text(height, &c))
+		return c;
+	return ui_color(UI_C_ON_ACCENT);
 }
 
 static void gloss_highlight(lv_event_t *event) {
