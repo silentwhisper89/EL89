@@ -9,6 +9,7 @@
 
 #include <text/text.h>
 #include <fw89/settings.h>
+#include <fw89/statusbar.h>
 
 #include "ui/core.h"
 
@@ -17,6 +18,46 @@ static unsigned current_scheme;
 static bool current_light;
 static bool custom_active;
 static uint32_t custom_palette[UI_C_COUNT];
+static bool relief_on = true;
+
+static const struct fw89_setting style_keys[] = {
+        {1, FW89_SETTING_BOOL, "relief", 0, 1, 1, NULL},
+};
+static const struct fw89_settings_def style_def = {
+        .name = "ui-style", .version = 1, .keys = style_keys, .count = 1};
+
+void ui_style_restore(void) {
+	relief_on = true;
+	fw89_settings *st = fw89_settings_open(&style_def);
+	if (!st)
+		return;
+	relief_on = fw89_settings_get_bool(st, 1);
+	fw89_settings_close(st);
+}
+
+bool fw89_style_relief(void) {
+	return relief_on;
+}
+
+bool ui_relief_enabled(void) {
+	return relief_on;
+}
+
+int fw89_style_set_relief(bool on) {
+	int rc = 0;
+	fw89_settings *st = fw89_settings_open(&style_def);
+	if (!st)
+		rc = -errno ? -errno : -EIO;
+	else {
+		rc = fw89_settings_set_bool(st, 1, on);
+		fw89_settings_close(st);
+	}
+	if (!rc) {
+		relief_on = on;
+		ui_rebuild_all();
+	}
+	return rc;
+}
 
 static const lv_font_t *const type_fonts[UI_T_COUNT] = {
         UI_FONT_CAPTION,
@@ -322,7 +363,7 @@ static void gloss_highlight(lv_event_t *event) {
 }
 
 bool ui_panel_gradient(lv_obj_t *obj) {
-	if (!lv_obj_get_style_bg_opa(obj, 0))
+	if (!relief_on || !lv_obj_get_style_bg_opa(obj, 0))
 		return false;
 	lv_color_t base = lv_obj_get_style_bg_color(obj, 0);
 	lv_obj_set_style_bg_color(obj, lv_color_mix(lv_color_white(), base, 54), 0);
@@ -341,6 +382,8 @@ static void focus_gradient(lv_obj_t *obj) {
 }
 
 static void relief(lv_obj_t *obj, enum ui_color c) {
+	if (!relief_on)
+		return;
 	bool selection = c == UI_C_ACCENT || c == UI_C_ACCENT_SOFT;
 	bool panel = c == UI_C_BAR;
 	if (!selection && !panel)

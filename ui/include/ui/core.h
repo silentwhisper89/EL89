@@ -66,6 +66,8 @@ void ui_theme_set(enum ui_theme_id theme);
 enum ui_theme_id ui_theme_get(void);
 /* Load the user variant from settings before the first screen is built. */
 void ui_theme_restore(void);
+void ui_style_restore(void);
+bool ui_relief_enabled(void);
 void ui_font_restore(void);
 void ui_icon_themes_restore(void);
 bool ui_icon_pack_classic(void);
@@ -491,6 +493,10 @@ void ui_strset(char **dst, const char *s);
 /* --- Chrome and widgets (ui/chrome, ui/widgets) --------------------------------------------- */
 
 lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock, bool wallpaper);
+void ui_statusbar_settings_restore(void);
+const lv_image_dsc_t *ui_pack_signal(unsigned pack, bool lower, unsigned level, bool compact,
+        bool dual);
+const lv_image_dsc_t *ui_pack_battery(unsigned pack, unsigned color, unsigned level);
 void ui_statusbar_update(lv_obj_t *bar);
 size_t ui_heap_free(void);
 /* Sample the enabled status bar widgets at most once a second while the screen is lit. */

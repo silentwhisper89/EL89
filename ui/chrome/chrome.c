@@ -3,14 +3,94 @@
  * The chrome (doc/ui/README.md): status bar, header and softkey bar, as in the mockups' .sb,
  * .hd and .sk.
  */
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <fw89/bus.h>
 #include <fw89/bluetooth.h>
+#include <fw89/settings.h>
+#include <fw89/statusbar.h>
 #include <platform/cpu.h>
 
 #include "ui/core.h"
+
+static unsigned status_pack = 5;
+static unsigned status_bg;
+
+static const struct fw89_setting statusbar_keys[] = {
+        {1, FW89_SETTING_INT, "icon_set", 0, 5, 5, NULL},
+        {2, FW89_SETTING_INT, "background", 0, 4, 0, NULL},
+};
+static const struct fw89_settings_def statusbar_def = {
+        .name = "ui-statusbar", .version = 1, .keys = statusbar_keys, .count = 2};
+
+void ui_statusbar_settings_restore(void) {
+	status_pack = 5;
+	status_bg = 0;
+	fw89_settings *st = fw89_settings_open(&statusbar_def);
+	if (!st)
+		return;
+	int pack = fw89_settings_get_int(st, 1);
+	int bg = fw89_settings_get_int(st, 2);
+	if (pack >= 0 && pack < 6)
+		status_pack = (unsigned)pack;
+	if (bg >= 0 && bg < 5)
+		status_bg = (unsigned)bg;
+	fw89_settings_close(st);
+}
+
+unsigned fw89_statusbar_icon_count(void) {
+	return 6;
+}
+
+unsigned fw89_statusbar_icon_selected(void) {
+	return status_pack;
+}
+
+int fw89_statusbar_icon_select(unsigned index) {
+	if (index >= 6)
+		return -EINVAL;
+	int rc = 0;
+	fw89_settings *st = fw89_settings_open(&statusbar_def);
+	if (!st)
+		rc = -errno ? -errno : -EIO;
+	else {
+		rc = fw89_settings_set_int(st, 1, (int32_t)index);
+		fw89_settings_close(st);
+	}
+	if (!rc) {
+		status_pack = index;
+		ui_rebuild_all();
+	}
+	return rc;
+}
+
+unsigned fw89_statusbar_bg_count(void) {
+	return 5;
+}
+
+unsigned fw89_statusbar_bg_selected(void) {
+	return status_bg;
+}
+
+int fw89_statusbar_bg_select(unsigned index) {
+	if (index >= 5)
+		return -EINVAL;
+	int rc = 0;
+	fw89_settings *st = fw89_settings_open(&statusbar_def);
+	if (!st)
+		rc = -errno ? -errno : -EIO;
+	else {
+		rc = fw89_settings_set_int(st, 2, (int32_t)index);
+		fw89_settings_close(st);
+	}
+	if (!rc) {
+		status_bg = index;
+		ui_rebuild_all();
+	}
+	return rc;
+}
 
 static uint16_t battery_icon(enum ui_color *c) {
 	uint8_t b = ui_status.battery;
@@ -46,6 +126,15 @@ void ui_clock_text(char *buf, size_t len) {
  * the text colour, the rest dim; all dim without service (a cell camped on without a
  * registration: limited service, or a phone that may not transmit). Only while the stack runs:
  * no SIM, no bars. GSM turned off: the airplane instead. */
+static bool status_image(lv_obj_t *parent, const lv_image_dsc_t *src) {
+	if (!src)
+		return false;
+	lv_obj_t *img = lv_image_create(parent);
+	lv_image_set_src(img, src);
+	lv_obj_set_size(img, src->header.w, src->header.h);
+	return true;
+}
+
 static void signal_bars(lv_obj_t *bar) {
 	int32_t px = ui_icon_px(UI_IS_STATUS);
 	int32_t w = (px - 3) / 4;
@@ -58,6 +147,10 @@ static void signal_bars(lv_obj_t *bar) {
 		ui_icon(bar, FW89_ICON_AIRPLANE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_TEXT);
 		return;
 	}
+	unsigned level = service ? (ui_status.signal > 4 ? 4 : ui_status.signal) : 0;
+	const lv_image_dsc_t *src = ui_pack_signal(status_pack, false, level, false, false);
+	if (src && status_image(bar, src))
+		return;
 	lv_obj_t *g = ui_row(bar, 1);
 	lv_obj_set_size(g, 4 * w + 3, px);
 	lv_obj_set_flex_align(g, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END);
@@ -180,6 +273,16 @@ static unsigned bt_icon;
 
 /* Polled while Bluetooth is on and the screen lit: the service publishes no events. Off, it
    changes only from the UI (Settings), which is awake then. */
+static bool status_battery_image(lv_obj_t *bar) {
+	unsigned percent = ui_status.battery > 100 ? 100 : ui_status.battery;
+	unsigned color = percent <= 10 ? 2 : percent <= 20 ? 1 : 0;
+	unsigned level = (percent + 9) / 10;
+	if (level > 10)
+		level = 10;
+	const lv_image_dsc_t *src = ui_pack_battery(status_pack, color, level);
+	return status_image(bar, src);
+}
+
 static uint32_t bluetooth_tick(void) {
 	static uint32_t last;
 	static struct fw89_bluetooth_status bt;
@@ -303,9 +406,11 @@ void ui_statusbar_update(lv_obj_t *bar) {
 		ui_label(bar, UI_T_CAPTION_STRONG, UI_C_TEXT, buf);
 		used += text_w(UI_T_CAPTION_STRONG, buf);
 	}
-	enum ui_color bc;
-	uint16_t bi = battery_icon(&bc);
-	ui_icon(bar, bi, UI_IS_STATUS, bc);
+	if (!status_battery_image(bar)) {
+		enum ui_color bc;
+		uint16_t bi = battery_icon(&bc);
+		ui_icon(bar, bi, UI_IS_STATUS, bc);
+	}
 	if (!label)
 		return;
 	int32_t width = stats_width(bar, used);
@@ -328,8 +433,18 @@ lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock, bool wallpaper) {
 	lv_obj_set_size(bar, UI_SCREEN_W, UI_BAR_STATUS);
 	lv_obj_set_pos(bar, 0, 0);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
-	ui_set_bg(bar, UI_C_BG, wallpaper ? LV_OPA_80 : LV_OPA_COVER);
-	ui_panel_gradient(bar);
+	lv_opa_t alpha = LV_OPA_COVER;
+	bool grad = true;
+	switch (status_bg) {
+	case 0: alpha = wallpaper ? LV_OPA_80 : LV_OPA_COVER; break;
+	case 1: alpha = LV_OPA_TRANSP; grad = false; break;
+	case 2: alpha = LV_OPA_60; break;
+	case 3: alpha = LV_OPA_COVER; break;
+	case 4: alpha = LV_OPA_COVER; grad = false; break;
+	}
+	ui_set_bg(bar, UI_C_BG, alpha);
+	if (grad)
+		ui_panel_gradient(bar);
 	lv_obj_set_user_data(bar, clock ? bar : NULL);
 	ui_statusbar_update(bar);
 	return bar;
@@ -363,6 +478,8 @@ lv_obj_t *ui_header_create(lv_obj_t *parent, const char *title, bool data, const
 }
 
 static void softkey_seams(lv_event_t *event) {
+	if (!ui_relief_enabled())
+		return;
 	lv_area_t bar;
 	lv_obj_get_coords(lv_event_get_target(event), &bar);
 	lv_layer_t *layer = lv_event_get_layer(event);

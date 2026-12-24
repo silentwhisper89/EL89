@@ -284,6 +284,8 @@ enum {
 	D_THEME,
 	D_FONT,
 	D_ICONS,
+	D_STYLE,
+	D_STATUSBAR,
 	D_BACKLIGHT,
 	D_WALLPAPER,
 	D_CPU,
@@ -346,6 +348,25 @@ static void display_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		r->icon = FW89_ICON_SQUARES_FOUR;
 		r->label = fw89_tr("settings.icons");
 		r->sub = icon_sub;
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == D_STYLE) {
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_GEAR_SIX;
+		r->label = fw89_tr("settings.style");
+		r->sub = fw89_tr(fw89_style_relief() ? "settings.style_gloss" : "settings.style_flat");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == D_STATUSBAR) {
+		static const char *const names[] = {"Siemens SX1", "Nokia Classic",
+		        "Sony Ericsson Classic", "7cmOS Legacy", "Siemens SGOLD2", "S40v3"};
+		unsigned pack = fw89_statusbar_icon_selected();
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_DEVICE_MOBILE;
+		r->label = fw89_tr("settings.statusbar");
+		r->sub = names[pack < sizeof(names) / sizeof(*names) ? pack : 0];
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -496,6 +517,98 @@ static void icons_build(fw89_screen *s) {
 static const struct fw89_screen_def icons_def = {
         .id = "icons", .build = icons_build, .activate = icons_activate};
 
+static const char *const status_icon_names[] = {"Siemens SX1", "Nokia Classic",
+        "Sony Ericsson Classic", "7cmOS Legacy", "Siemens SGOLD2", "S40v3"};
+static const char *const status_bg_keys[] = {"settings.statusbar_bg_auto",
+        "settings.statusbar_bg_transparent", "settings.statusbar_bg_translucent",
+        "settings.statusbar_bg_gradient", "settings.statusbar_bg_solid"};
+
+static void style_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	radio(r, fw89_tr(i ? "settings.style_gloss" : "settings.style_flat"),
+	        fw89_style_relief() == (i == 1));
+}
+
+static void style_activate(fw89_screen *s, unsigned row) {
+	(void)s;
+	if (fw89_style_set_relief(row != 0))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void style_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.style"));
+	fw89_list(s, 2, FW89_ROW_SINGLE, style_row, fw89_style_relief() ? 1 : 0);
+	back_softkeys(s, false);
+}
+
+static const struct fw89_screen_def style_def = {
+        .id = "style", .build = style_build, .activate = style_activate};
+
+static void status_bg_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	radio(r, fw89_tr(status_bg_keys[i]), fw89_statusbar_bg_selected() == i);
+}
+
+static void status_bg_activate(fw89_screen *s, unsigned row) {
+	(void)s;
+	if (fw89_statusbar_bg_select(row))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void status_bg_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.statusbar_bg"));
+	fw89_list(s, 5, FW89_ROW_SINGLE, status_bg_row, fw89_statusbar_bg_selected());
+	back_softkeys(s, false);
+}
+
+static const struct fw89_screen_def status_bg_def = {
+        .id = "statusbar-bg", .build = status_bg_build, .activate = status_bg_activate};
+
+static void status_icon_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index < 0)
+		return;
+	if (fw89_statusbar_icon_select((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void status_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	r->kind = FW89_ROW_DOUBLE;
+	r->tail = FW89_TAIL_NEXT;
+	if (!i) {
+		unsigned pack = fw89_statusbar_icon_selected();
+		r->icon = FW89_ICON_DEVICE_MOBILE;
+		r->label = fw89_tr("settings.statusbar_icons");
+		r->sub = status_icon_names[pack < sizeof(status_icon_names) / sizeof(*status_icon_names)
+		                                   ? pack : 0];
+	} else {
+		unsigned mode = fw89_statusbar_bg_selected();
+		r->icon = FW89_ICON_CIRCLE;
+		r->label = fw89_tr("settings.statusbar_bg");
+		r->sub = fw89_tr(status_bg_keys[mode < 5 ? mode : 0]);
+	}
+}
+
+static void status_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.statusbar"));
+	fw89_list(s, 2, FW89_ROW_DOUBLE, status_row, 0);
+	back_softkeys(s, false);
+}
+
+static void status_activate(fw89_screen *s, unsigned row) {
+	if (!row) {
+		fw89_sheet(s, fw89_tr("settings.statusbar_icons"), status_icon_names,
+		        sizeof(status_icon_names) / sizeof(*status_icon_names),
+		        fw89_statusbar_icon_selected(), status_icon_chosen);
+		return;
+	}
+	fw89_screen_push(fw89_screen_app(s), &status_bg_def, NULL);
+}
+
+static const struct fw89_screen_def statusbar_def = {
+        .id = "statusbar", .build = status_build, .activate = status_activate};
+
 static void display_activate(fw89_screen *s, unsigned row) {
 	row += D_FIRST;
 	if (row == D_THEME)
@@ -504,6 +617,10 @@ static void display_activate(fw89_screen *s, unsigned row) {
 		fw89_screen_push(fw89_screen_app(s), &font_def, NULL);
 	else if (row == D_ICONS)
 		fw89_screen_push(fw89_screen_app(s), &icons_def, NULL);
+	else if (row == D_STYLE)
+		fw89_screen_push(fw89_screen_app(s), &style_def, NULL);
+	else if (row == D_STATUSBAR)
+		fw89_screen_push(fw89_screen_app(s), &statusbar_def, NULL);
 	else if (row == D_BACKLIGHT)
 		fw89_screen_push(fw89_screen_app(s), &backlight_def, NULL);
 	else if (row == D_WALLPAPER && fw89_wallpaper_set(NULL) == 0)

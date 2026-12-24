@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 337
+#define FW89_API_COUNT 345
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -352,6 +352,14 @@ struct fw89_api {
 	int (*fw89_icon_theme_remove)(enum fw89_icon_group group, const char *id);
 	void (*fw89_launcher_settings_open)(fw89_app *app);
 	int (*fw89_theme_import)(const char *path);
+	bool (*fw89_style_relief)(void);
+	int (*fw89_style_set_relief)(bool on);
+	unsigned (*fw89_statusbar_icon_count)(void);
+	unsigned (*fw89_statusbar_icon_selected)(void);
+	int (*fw89_statusbar_icon_select)(unsigned index);
+	unsigned (*fw89_statusbar_bg_count)(void);
+	unsigned (*fw89_statusbar_bg_selected)(void);
+	int (*fw89_statusbar_bg_select)(unsigned index);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -696,4 +704,12 @@ struct fw89_api {
 		fw89_icon_theme_remove, \
 		fw89_launcher_settings_open, \
 		fw89_theme_import, \
+		fw89_style_relief, \
+		fw89_style_set_relief, \
+		fw89_statusbar_icon_count, \
+		fw89_statusbar_icon_selected, \
+		fw89_statusbar_icon_select, \
+		fw89_statusbar_bg_count, \
+		fw89_statusbar_bg_selected, \
+		fw89_statusbar_bg_select, \
 	}
