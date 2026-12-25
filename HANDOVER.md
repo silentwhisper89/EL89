@@ -8,9 +8,9 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.85**, firmware **0.86.0**, **364** public SDK functions.
-- Image: 6 689 108 bytes (85.1 % of the firmware region) in the final 0.86.0 build. The
-  previous 0.85.4 image was 6 426 916 bytes.
+- EL71 base: **API 0.85**, firmware **0.86.1**, **364** public SDK functions.
+- Image: 6 697 300 bytes (85.2 % of the firmware region) in the 0.86.1 build. The
+  previous 0.86.0 image was 6 689 108 bytes; 0.85.4 was 6 426 916 bytes.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
   changes since then are additive. The Telegram package is rebuilt for 0.85 with its
   Storage setting.
@@ -134,10 +134,17 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   The first-party icon and font packs are in `content/`; README screenshots are in
   `doc/screenshots/`.
   A converted pack is a fixed style, so the Theme list shows it once. Standalone `.7cscheme`
-  themes may provide both variants and keep their Dark/Light rows.
+  themes show only the variants they provide.
 - Known approximation: the current UI uses one root text colour for menu and chrome, so the
   stock Siemens per-bar text colours are not reproduced exactly; the outline makes the chosen
-  colour readable. Theme export/preview and per-bar text colours are open work.
+  colour readable. Per-bar text colours remain open work.
+- The `.7cscheme` manager (0.86.1) is in `sdk/include/fw89/system/theme.h`,
+  `ui/theme/theme.c`, `ui/theme/user_theme.c` and `apps/settings/settings.c`: 15 s trial with
+  Keep/Cancel/END, timeout and restart rollback, a new version of the scheme in use held in
+  RAM until Keep, byte-identical export, metadata/unknown/low-contrast information, variant-
+  aware theme rows, delete-in-use resetting to FW89, and Settings → Reset settings applying
+  FW89 while keeping installed themes. Installed `/data` copies take precedence over same-id
+  card files, and installed files can be replaced on the data and card filesystems.
 
 ### Equalizer headroom
 
@@ -190,9 +197,11 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - 0.85.4: the launcher focus motion from the old branch is restored, with the old profiles
   and speed, gated by the global Animations switch and the launcher Animate icons setting.
   Multi-frame icon sequences were still unported in that release. No API change.
-- 0.86.0 (current): FW89's `.upd89` updater and App Store, plus `.7cicons` application icon
+- 0.86.0: FW89's `.upd89` updater and App Store, plus `.7cicons` application icon
   packs with focus frame animations and four built-in application packs. The `.upd89`
-  update test passes. No public API change (364 functions, API 0.85).
+  update test passes. No public API change (364 functions, API 0.85). Image: 6 689 108 bytes.
+- 0.86.1 (current): completed the `.7cscheme` manager described above; image 6 697 300 bytes
+  (85.2 %). No public API change.
 
 ## Tests done in the emulator
 
@@ -235,15 +244,23 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   blocks, the phone restarted into the new firmware and the untouched flash regions stayed
   intact). The live App Store host was not reachable, so online browsing/download was not
   tested.
+- 0.86.1 theme manager (emulator): imported Terra V1 from the card, saw the 15 s trial and
+  canceled it; imported again and kept it; the trial countdown and timeout rollback worked;
+  selecting a user row and Keep made it current. Importing Terra V2 canceled back to Version
+  1.0 and kept to Version 2.0 (the new file replaced only on Keep); Export wrote a
+  byte-identical `user.terra.7cscheme`; Information showed author, version, licence,
+  variants, parent and unknown tokens. A deliberately unreadable scheme showed the
+  low-contrast warning. Reset settings returned to FW89 with the installed theme still
+  listed; Delete removed it. The Theme list showed one row for a dark-only scheme.
 - 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
   SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
   their artwork and the S40 fallback worked. A warm reset kept both selections. The final
   image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
-- Not yet rechecked on the final 0.86.0 image: the NatICQ and FasoleyRadio 0.81 packages; no
-  handset test for 0.86.0. The packages are API-additive, but a smoke test on a real phone is
-  still recommended.
+- Not yet rechecked on the final 0.86.1 image: the NatICQ and FasoleyRadio 0.81 packages and
+  the Telegram 0.85 package; no handset test for 0.86.1. The packages are API-additive, but a
+  smoke test on a real phone is still recommended.
 
 ## Known gaps / next steps
 
@@ -252,14 +269,15 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   regenerate packs. The generated `.el89icons` packs are checked in at `content/icons/`; the
   standard font pack is `content/fonts/`.
 - Application `.7cicons` frame animations are ported. The `.7cicons` system-icon and
-  status-bar groups and FW89's newer theme-manager screens (trial/keep, export, installed
-  update, Reset settings) are not ported.
+  status-bar groups are not ported. The `.7cscheme` manager screens are ported, but EL89 still
+  resolves the 7cmOS tokens to its 19 root colours; the full 60-token resolver, opening a
+  `.7cscheme` from Files and the pre-install details screen remain open work.
 - The App Store host could not be resolved in the development environment, so online
   catalog, package downloads and in-store system updates were not tested. The App Store UI
   and the `.upd89` updater were verified separately.
 - Theme conversion is available as the Python/Pillow CLI and as the .NET Framework 4.x
-  Windows Forms `tools/el89theme/EL89ThemeTool.exe` (batch mode included). No theme
-  export/preview yet.
+  Windows Forms `tools/el89theme/EL89ThemeTool.exe` (batch mode included). Theme preview is
+  the 15 s trial; there are no separate preview pages.
 - Font packs remain data packs with no uninstall UI; theme packs can now be deleted from
   Settings. The app packages are distributed separately.
 - Full handover includes private development notes; only this sanitized version is public.

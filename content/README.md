@@ -50,4 +50,14 @@ packs. Use `tools/el89theme/el89theme.py` with themes you are allowed to convert
 install the result from **Settings → Display → Theme → Install theme pack**. The converter
 is Python 3 + Pillow.
 
+## Colour scheme files
+
+7cmOS `.7cscheme` files are installed with **Settings → Display → Theme → Import theme**.
+A user scheme (or theme pack) is trialled for 15 s; Keep saves the choice, while Cancel, END
+or timeout restores the previous scheme. A new version of the scheme in use is held in RAM
+and replaces its file only on Keep. **Export theme** writes the original file to a chosen
+folder; **Theme information** lists the metadata, unknown tokens and a low-contrast warning.
+The built-in schemes, including the 13 7cmOS schemes, are part of the firmware; **Reset
+settings** returns to FW89 and leaves installed schemes in place.
+
 The checksums for the included files are in [SHA256SUMS.txt](SHA256SUMS.txt).

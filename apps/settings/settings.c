@@ -5,12 +5,15 @@
  */
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include <fw89/bluetooth.h>
 #include <fw89/system/store.h>
+#include <fw89/system/theme.h>
 #include <fw89/t9.h>
+#include <fw89/timer.h>
 
 #include "settings.h"
 
@@ -81,8 +84,22 @@ static bool theme_scheme_is_pack_cached(unsigned scheme) {
 	                                       : theme_scheme_is_pack(scheme);
 }
 
+static unsigned theme_scheme_modes(unsigned scheme) {
+	if (theme_scheme_is_pack_cached(scheme))
+		return 0;
+	unsigned modes = fw89_theme_modes(scheme);
+	return modes ? modes : (FW89_THEME_DARK | FW89_THEME_LIGHT);
+}
+
 static unsigned theme_scheme_rows(unsigned scheme) {
-	return theme_scheme_is_pack_cached(scheme) ? 1u : 2u;
+	if (theme_scheme_is_pack_cached(scheme))
+		return 1;
+	unsigned modes = theme_scheme_modes(scheme), rows = 0;
+	if (modes & FW89_THEME_DARK)
+		rows++;
+	if (modes & FW89_THEME_LIGHT)
+		rows++;
+	return rows ? rows : 1;
 }
 
 static unsigned theme_row_count(void) {
@@ -95,13 +112,32 @@ static unsigned theme_row_count(void) {
 static bool theme_row_scheme(unsigned row, unsigned *scheme, bool *light) {
 	unsigned n = fw89_theme_scheme_count();
 	for (unsigned i = 0; i < n; i++) {
-		unsigned rows = theme_scheme_rows(i);
-		if (row < rows) {
-			*scheme = i;
-			*light = rows == 2 && row == 1;
-			return true;
+		if (theme_scheme_is_pack_cached(i)) {
+			if (!row) {
+				*scheme = i;
+				*light = false;
+				return true;
+			}
+			row--;
+			continue;
 		}
-		row -= rows;
+		unsigned modes = theme_scheme_modes(i);
+		if (modes & FW89_THEME_DARK) {
+			if (!row) {
+				*scheme = i;
+				*light = false;
+				return true;
+			}
+			row--;
+		}
+		if (modes & FW89_THEME_LIGHT) {
+			if (!row) {
+				*scheme = i;
+				*light = true;
+				return true;
+			}
+			row--;
+		}
 	}
 	return false;
 }
@@ -112,7 +148,12 @@ static unsigned theme_focus_row(unsigned scheme, bool light) {
 		return 0;
 	for (unsigned i = 0; i < scheme; i++)
 		row += theme_scheme_rows(i);
-	return row + (theme_scheme_is_pack_cached(scheme) ? 0u : (light ? 1u : 0u));
+	if (theme_scheme_is_pack_cached(scheme))
+		return row;
+	unsigned modes = theme_scheme_modes(scheme);
+	if ((modes & FW89_THEME_DARK) && (modes & FW89_THEME_LIGHT) && light)
+		return row + 1;
+	return row;
 }
 
 static void load(int id) {
@@ -477,17 +518,129 @@ static bool display_key(fw89_screen *s, const struct fw89_key *k) {
 	return true;
 }
 
+static void theme_error(int rc) {
+	const char *key = "settings.theme_failed";
+	if (rc == -EPROTONOSUPPORT)
+		key = "settings.theme_format_version";
+	else if (rc == -EFBIG)
+		key = "settings.theme_too_large";
+	else if (rc == -ENOSPC)
+		key = "settings.theme_no_space";
+	else if (rc == -EINVAL || rc == -EBADMSG)
+		key = "settings.theme_bad";
+	fw89_error(fw89_tr(key));
+}
+
+/* --- The trial ------------------------------------------------------------------------------ */
+
+struct theme_trial_ctx {
+	fw89_timer *timer;
+	fw89_el left;
+};
+
+static bool theme_trial_pressed(const struct fw89_key *k, enum fw89_role role) {
+	return k->type == FW89_KEY_PRESS && k->role == role;
+}
+
+static void theme_trial_text(char *buf, size_t len) {
+	char n[12];
+	snprintf(n, sizeof(n), "%u", fw89_theme_trial_seconds());
+	st_subst(buf, len, "settings.theme_countdown", n);
+}
+
+static void theme_trial_build(fw89_screen *s) {
+	struct theme_trial_ctx *t = fw89_screen_ctx(s);
+	char text[96];
+	theme_trial_text(text, sizeof(text));
+	fw89_title(s, fw89_tr("settings.theme_keep"));
+	fw89_el root = fw89_panel(s, FW89_GAP_M);
+	fw89_el card = fw89_el_box(s, root, FW89_EL_CARD | FW89_EL_FILL, FW89_GAP_S);
+	fw89_el_text(s, card, FW89_EL_WRAP, FW89_TEXT_BODY, FW89_C_TEXT,
+	        fw89_tr("settings.theme_keep_text"));
+	t->left = fw89_el_text(s, card, FW89_EL_WRAP, FW89_TEXT_CAPTION, FW89_C_TEXT2, text);
+	fw89_softkeys(s, fw89_tr("settings.theme_keep_ok"), FW89_ICON_CHECK, fw89_tr("ui.cancel"));
+}
+
+static void theme_trial_close(fw89_screen *s) {
+	fw89_screen_pop(s);
+}
+
+static void theme_trial_tick(void *ctx) {
+	fw89_screen *s = ctx;
+	struct theme_trial_ctx *t = fw89_screen_ctx(s);
+	char text[96];
+	if (!fw89_theme_trial_seconds()) {
+		theme_trial_close(s);
+		return;
+	}
+	theme_trial_text(text, sizeof(text));
+	fw89_el_set_text(s, t->left, text);
+}
+
+static void theme_trial_destroy(fw89_screen *s) {
+	struct theme_trial_ctx *t = fw89_screen_ctx(s);
+	fw89_timer_stop(t->timer);
+	free(t);
+}
+
+static bool theme_trial_key(fw89_screen *s, const struct fw89_key *k) {
+	if (theme_trial_pressed(k, FW89_ROLE_SOFT_LEFT) || theme_trial_pressed(k, FW89_ROLE_CENTER)) {
+		int rc = fw89_theme_keep();
+		theme_trial_close(s);
+		if (rc)
+			theme_error(rc);
+		return true;
+	}
+	if (theme_trial_pressed(k, FW89_ROLE_SOFT_RIGHT) || theme_trial_pressed(k, FW89_ROLE_END)) {
+		fw89_theme_cancel();
+		theme_trial_close(s);
+		return true;
+	}
+	return false;
+}
+
+static const struct fw89_screen_def theme_trial_def = {
+        .id = "theme-keep", .build = theme_trial_build, .key = theme_trial_key,
+        .destroy = theme_trial_destroy};
+
+static void theme_trial_push(fw89_app *app) {
+	struct theme_trial_ctx *t = calloc(1, sizeof(*t));
+	if (!t) {
+		fw89_theme_cancel();
+		theme_error(-ENOMEM);
+		return;
+	}
+	fw89_screen *s = fw89_screen_push(app, &theme_trial_def, t);
+	if (!s) {
+		free(t);
+		fw89_theme_cancel();
+		theme_error(-ENOMEM);
+		return;
+	}
+	t->timer = fw89_timer_start(app, 500, true, theme_trial_tick, s);
+	if (!t->timer) {
+		fw89_theme_cancel();
+		fw89_screen_pop(s);
+		theme_error(-ENOMEM);
+	}
+}
+
 static bool theme_import_done(fw89_screen *s, const char *path, void *ctx) {
-	(void)s;
-	int rc = fw89_theme_import(path);
-	if (rc) {
-		fw89_toast(fw89_tr("settings.theme_bad"), FW89_ICON_WARNING);
+	(void)ctx;
+	char file[512];
+	if (snprintf(file, sizeof(file), "%s", path) >= (int)sizeof(file)) {
+		theme_error(-ENAMETOOLONG);
 		return false;
 	}
-	fw89_toast(fw89_tr("settings.theme_imported"), FW89_ICON_CHECK_CIRCLE);
-	if (ctx)
-		fw89_screen_rebuild(ctx);
-	return true;
+	fw89_app *app = fw89_screen_app(s);
+	fw89_screen_pop(s);
+	int rc = fw89_theme_install(file);
+	if (rc) {
+		theme_error(rc);
+		return false;
+	}
+	theme_trial_push(app);
+	return false;
 }
 
 static bool theme_pack_card;
@@ -495,12 +648,19 @@ static int theme_delete_pending = -1;
 static unsigned theme_delete_count;
 static const char *theme_delete_choices[32];
 
-static const char *theme_user_label(unsigned index) {
+static unsigned theme_user_scheme(unsigned index) {
 	unsigned total = fw89_theme_scheme_count();
 	unsigned users = fw89_theme_user_count();
-	if (index >= users || total < users)
+	if (users > total)
+		return total;
+	return total - users + index;
+}
+
+static const char *theme_user_label(unsigned index) {
+	unsigned users = fw89_theme_user_count();
+	if (index >= users)
 		return "";
-	unsigned scheme = total - users + index;
+	unsigned scheme = theme_user_scheme(index);
 	const char *name = fw89_theme_scheme_name(scheme);
 	if (name && name[0])
 		return name;
@@ -555,7 +715,7 @@ static void theme_delete_confirmed(fw89_screen *s, bool left) {
 		theme_delete_pending = -1;
 		return;
 	}
-	int rc = fw89_theme_user_delete((unsigned)theme_delete_pending);
+	int rc = fw89_theme_delete(theme_user_scheme((unsigned)theme_delete_pending));
 	theme_delete_pending = -1;
 	if (rc)
 		fw89_toast(fw89_tr("settings.theme_delete_bad"), FW89_ICON_WARNING);
@@ -596,6 +756,147 @@ static void theme_delete_start(fw89_screen *s) {
 	        theme_delete_chosen);
 }
 
+/* --- Export and information ----------------------------------------------------------------- */
+
+static unsigned theme_export_scheme;
+static const char *theme_export_choices[32];
+
+static bool theme_export_folder_done(fw89_screen *s, const char *folder, void *ctx) {
+	(void)s;
+	(void)ctx;
+	char path[512];
+	int rc = fw89_theme_export(theme_export_scheme, folder, path, sizeof(path));
+	if (rc) {
+		theme_error(rc);
+		return false;
+	}
+	fw89_toast(fw89_tr("settings.theme_exported"), FW89_ICON_CHECK_CIRCLE);
+	return true;
+}
+
+static void theme_export_chosen(fw89_screen *s, int index) {
+	if (index < 0 || (unsigned)index >= fw89_theme_user_count())
+		return;
+	theme_export_scheme = theme_user_scheme((unsigned)index);
+	struct fw89_folder_pick pick = {
+	        .title = fw89_tr("settings.theme_export"),
+	        .new_folder = true,
+	        .done = theme_export_folder_done,
+	};
+	fw89_folder_pick(fw89_screen_app(s), &pick, NULL);
+}
+
+static void theme_export_start(fw89_screen *s) {
+	unsigned n = fw89_theme_user_count();
+	if (!n) {
+		fw89_toast(fw89_tr("settings.theme_none"), FW89_ICON_INFO);
+		return;
+	}
+	if (n > 32)
+		n = 32;
+	for (unsigned i = 0; i < n; i++)
+		theme_export_choices[i] = theme_user_label(i);
+	fw89_sheet(s, fw89_tr("settings.theme_export"), theme_export_choices, n, 0,
+	        theme_export_chosen);
+}
+
+struct theme_info_ctx {
+	struct fw89_theme_info info;
+};
+
+static const char *theme_info_choices[32];
+
+static void theme_info_append(char *buf, size_t cap, size_t *used, const char *label,
+        const char *value) {
+	if (!value || !*value || *used + 1 >= cap)
+		return;
+	int n;
+	if (label)
+		n = snprintf(buf + *used, cap - *used, "%s: %s\n", label, value);
+	else
+		n = snprintf(buf + *used, cap - *used, "%s\n", value);
+	if (n > 0) {
+		size_t left = cap - *used;
+		*used += (size_t)n < left ? (size_t)n : left - 1;
+	}
+}
+
+static void theme_info_build(fw89_screen *s) {
+	const struct theme_info_ctx *c = fw89_screen_ctx(s);
+	const struct fw89_theme_info *i = &c->info;
+	char text[1200] = "", modes[64] = "";
+	size_t used = 0;
+	bool dark = i->modes & FW89_THEME_DARK;
+	bool light = i->modes & FW89_THEME_LIGHT;
+	if (dark && light)
+		snprintf(modes, sizeof(modes), "%s, %s", fw89_tr("settings.theme_dark"),
+		        fw89_tr("settings.theme_light"));
+	else if (dark)
+		snprintf(modes, sizeof(modes), "%s", fw89_tr("settings.theme_dark"));
+	else if (light)
+		snprintf(modes, sizeof(modes), "%s", fw89_tr("settings.theme_light"));
+	int parent = fw89_theme_find(i->parent);
+	const char *base = parent >= 0 ? fw89_theme_scheme_name((unsigned)parent) : i->parent;
+	theme_info_append(text, sizeof(text), &used, NULL, i->name);
+	theme_info_append(text, sizeof(text), &used, NULL, i->description);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_author"), i->author);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_version"), i->version);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_licence"), i->licence);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_variants"), modes);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_base"), base);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_id"), i->id);
+	if (i->unknown)
+		theme_info_append(text, sizeof(text), &used, NULL,
+		        fw89_tr("settings.theme_unknown_tokens"));
+	if (i->low_contrast)
+		theme_info_append(text, sizeof(text), &used, NULL,
+		        fw89_tr("settings.theme_low_contrast"));
+	fw89_title(s, fw89_tr("settings.theme_info"));
+	fw89_textview(s, text);
+	back_softkeys(s, false);
+}
+
+static void theme_info_destroy(fw89_screen *s) {
+	free(fw89_screen_ctx(s));
+}
+
+static const struct fw89_screen_def theme_info_def = {
+        .id = "theme-info", .build = theme_info_build, .destroy = theme_info_destroy};
+
+static void theme_info_chosen(fw89_screen *s, int index) {
+	if (index < 0 || (unsigned)index >= fw89_theme_user_count())
+		return;
+	unsigned scheme = theme_user_scheme((unsigned)index);
+	struct theme_info_ctx *c = calloc(1, sizeof(*c));
+	if (!c) {
+		fw89_error(fw89_tr("settings.theme_failed"));
+		return;
+	}
+	if (fw89_theme_info(scheme, &c->info)) {
+		free(c);
+		fw89_error(fw89_tr("settings.theme_failed"));
+		return;
+	}
+	if (!fw89_screen_push(fw89_screen_app(s), &theme_info_def, c)) {
+		free(c);
+		fw89_error(fw89_tr("settings.theme_failed"));
+	}
+}
+
+static void theme_info_start(fw89_screen *s) {
+	unsigned n = fw89_theme_user_count();
+	if (!n) {
+		fw89_toast(fw89_tr("settings.theme_none"), FW89_ICON_INFO);
+		return;
+	}
+	if (n > 32)
+		n = 32;
+	for (unsigned i = 0; i < n; i++)
+		theme_info_choices[i] = theme_user_label(i);
+	fw89_sheet(s, fw89_tr("settings.theme_info"), theme_info_choices, n, 0,
+	        theme_info_chosen);
+}
+
 static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
 	unsigned n = theme_row_count();
@@ -617,6 +918,20 @@ static void theme_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		r->kind = FW89_ROW_SINGLE;
 		r->icon = FW89_ICON_TRASH;
 		r->label = fw89_tr("settings.theme_delete");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == n + 3) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_FILE;
+		r->label = fw89_tr("settings.theme_export");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == n + 4) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_INFO;
+		r->label = fw89_tr("settings.theme_info");
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -653,13 +968,29 @@ static void theme_activate(fw89_screen *s, unsigned row) {
 		theme_delete_start(s);
 		return;
 	}
+	if (row == n + 3) {
+		theme_export_start(s);
+		return;
+	}
+	if (row == n + 4) {
+		theme_info_start(s);
+		return;
+	}
 	unsigned scheme;
 	bool light;
 	if (!theme_row_scheme(row, &scheme, &light))
 		return;
-	int rc = fw89_theme_apply(scheme, light);
-	if (rc)
-		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+	if (fw89_theme_builtin(scheme)) {
+		int rc = fw89_theme_apply(scheme, light);
+		if (rc)
+			fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+	} else {
+		int rc = fw89_theme_trial(scheme, light);
+		if (rc)
+			theme_error(rc);
+		else
+			theme_trial_push(fw89_screen_app(s));
+	}
 }
 
 static void theme_build(fw89_screen *s) {
@@ -668,7 +999,7 @@ static void theme_build(fw89_screen *s) {
 	theme_pack_cache_refresh();
 	unsigned n = theme_row_count();
 	fw89_title(s, fw89_tr("settings.theme"));
-	fw89_list(s, n + 3, -1, theme_row, theme_focus_row(scheme, light));
+	fw89_list(s, n + 5, -1, theme_row, theme_focus_row(scheme, light));
 	back_softkeys(s, false);
 }
 
@@ -1677,6 +2008,9 @@ static void reset_done(fw89_screen *s, bool left) {
 	int ret = fw89_sys_reset();
 	if (fw89_wallpaper_set(NULL) < 0 && !ret)
 		ret = -1;
+	int theme_rc = fw89_theme_reset();
+	if (theme_rc < 0 && !ret)
+		ret = theme_rc;
 	load_all();
 	if (ret)
 		fw89_error(fw89_tr("settings.reset_failed"));

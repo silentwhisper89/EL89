@@ -4,15 +4,20 @@ EL89 is an early-style EL71 interface and content system on the **FW89 / 7cmOS**
 the stock desktop feel of the first EL89 builds, adds external content packs and restores a
 real typography screen.
 
-The current source tree is **API 0.85 / firmware 0.86.0** (364 SDK functions). The EL71 image
-is 6 689 108 bytes (85.1 % of the firmware region). The three old applications
+The current source tree is **API 0.85 / firmware 0.86.1** (364 SDK functions). The EL71 image
+is 6 697 300 bytes (85.2 % of the firmware region). The three old applications
 (NatICQ, FasoleyRadio and Telegram) are separate `.pkg89` packages and are **not** part of
 this repository; they are distributed by the project author. The 0.85 Telegram package adds a
 **Storage** screen; its cache and downloads can each be put on phone memory or the memory
 card.
 
-0.86.0 adds FW89's `.upd89` firmware updater and App Store, plus 7cmOS-compatible `.7cicons`
-application icon packs with focus animations and four free built-in packs.
+0.86.1 completes the 7cmOS `.7cscheme` manager: user schemes are trialled for 15 s and kept
+only on confirmation, a new version of the scheme in use replaces its file only on Keep,
+**Export theme** writes the original file, **Theme information** shows the metadata and
+unknown/low-contrast warnings, and **Reset settings** returns to FW89 while keeping installed
+themes. The 0.86.0 features remain: FW89's `.upd89` firmware updater and App Store, plus
+7cmOS-compatible `.7cicons` application icon packs with focus animations and four free
+built-in packs.
 
 See [EL89.md](EL89.md) for the fork notes and API history, and
 [HANDOVER.md](HANDOVER.md) for the current development handover.
@@ -53,12 +58,19 @@ external `.sdt`; the theme pack itself is not part of this repository.
 - Siemens `.sdt` themes can be converted to `.el89theme` packs: palette, wallpaper, app body,
   header, status bar, softkey bar and selection backgrounds. The converter is in
   `tools/el89theme/`; the runtime loads packs from `/data/Themes` and `/card/Themes`.
-- Theme packs install to either phone memory or the memory card. The Theme screen's
-  **Delete theme** row removes an installed user theme and its files, or a standalone
-  `.7cscheme` file.
+- `.7cscheme` colour schemes can be imported, trialled for 15 s and kept only with **Keep**;
+  timeout, Cancel or END returns to the previous scheme. A new version of the scheme in use
+  is held in RAM and replaces its file only on Keep. The Theme screen also has **Export
+  theme** (the original file, unknown tokens included), **Theme information** (author,
+  version, licence, variants, parent, unknown tokens and a low-contrast warning) and **Delete
+  theme**; **Reset settings** returns to FW89 and keeps installed themes. The Theme list
+  shows only the variants a `.7cscheme` defines. See [doc/ui/themes.md](doc/ui/themes.md).
+- Theme packs install to either phone memory or the memory card. The **Delete theme** row
+  removes an installed user theme and its files, or a standalone `.7cscheme` file. Installed
+  copies in `/data` take precedence over a same-id file on the card.
 - Converted theme packs are fixed styles: the Theme list shows each pack once, and focus
   text on its selection bar is chosen black or white from that image. Standalone `.7cscheme`
-  files with Dark/Light variants keep both rows.
+  files with only one variant show one row.
 
 ## App Store and firmware updates
 
@@ -82,12 +94,14 @@ format and the updater are documented in [doc/updates.md](doc/updates.md).
 | `.el89icons` (status bar) | Settings → Display → Status bar → Icon set → Install icon pack | Icon set |
 | `.7cicons` (application icons) | Settings → Display → Icons, or Main menu → Options → Settings → Menu icon pack → Install icon pack | Icons / Menu icon pack |
 | `.el89font` | Settings → Display → Typography → Font → Install font pack | Font family list |
-| `.el89theme` | Settings → Display → Theme → Install theme pack (Phone memory / Memory card), or Delete theme | Theme list |
+| `.7cscheme` | Settings → Display → Theme → Import theme | Theme list (15 s trial; Keep) |
+| `.el89theme` | Settings → Display → Theme → Install theme pack (Phone memory / Memory card) | Theme list |
 
 The menu and status packs have separate ids and separate in-memory caches. Font packs install
 the seven TTF files under `/data/Fonts`. Theme packs extract to `/data/Themes/<user-id>/` or
 `/card/Themes/<user-id>/`; the regular user-theme list picks them up. The Theme screen's
-Delete theme row removes an installed pack directory or a standalone `.7cscheme` file. The first-party `.el89icons` and font packs are in
+Delete theme row removes an installed pack directory or a standalone `.7cscheme` file;
+Export theme and Theme information are in the same screen. The first-party `.el89icons` and font packs are in
 [`content/`](content/README.md); the free `.7cicons` application packs and their licences are in
 [`assets/icons/packs/`](assets/icons/packs/README.md). `.7cicons` application packs install to
 `/data/Icons7`; the four free sets ship in the image. Siemens `.sdt` themes and converted theme

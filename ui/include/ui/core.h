@@ -93,6 +93,14 @@ const char *ui_user_theme_name(unsigned index);
 int ui_user_theme_find(const char *id);
 int ui_user_theme_parent(unsigned index);
 int ui_user_theme_palette(unsigned index, bool light, uint32_t out[UI_C_COUNT]);
+struct fw89_theme_info;
+int ui_user_theme_info(unsigned index, struct fw89_theme_info *info);
+int ui_user_theme_file_info(const char *path, struct fw89_theme_info *info);
+int ui_user_theme_data_info(const char *data, size_t size, struct fw89_theme_info *info);
+int ui_user_theme_data_palette(const char *data, size_t size, bool light,
+        uint32_t out[UI_C_COUNT], unsigned *parent, unsigned *modes);
+int ui_user_theme_store(const char *id, const char *data, size_t size);
+int ui_user_theme_export(unsigned index, const char *folder, char *path, size_t len);
 lv_color_t ui_color(enum ui_color c);
 lv_opa_t ui_color_opa(enum ui_color c);
 const lv_font_t *ui_font(enum ui_type t);
