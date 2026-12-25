@@ -586,6 +586,11 @@ void fw89_app_keep_screen_on(fw89_app *app, bool on) {
 	power_inhibit_update();
 }
 
+int ui_power_update(void) {
+	struct powerd_req req = {0};
+	return powerd_call(POWERD_REQ_UPDATE, &req);
+}
+
 void fw89_restart(void) {
 	ui_restart();
 }
