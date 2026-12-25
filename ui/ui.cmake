@@ -77,6 +77,7 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/theme/font_lvgl.c
 	${FW89_UI_DIR}/theme/font_render.c
 	${FW89_UI_DIR}/theme/user_theme.c
+	${FW89_UI_DIR}/theme/json.c
 	${FW89_UI_DIR}/theme/theme_pack.c
 	${FW89_UI_DIR}/theme/icon_theme.c
 	${FW89_UI_DIR}/theme/icon_pack.c
@@ -93,6 +94,7 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/sdk/sdk_ui.c
 	${FW89_UI_DIR}/sdk/history.c
 	${FW89_UI_DIR}/sdk/update.c
+	${FW89_UI_DIR}/sdk/catalog.c
 	${FW89_UI_DIR}/widgets/overlay.c
 	${FW89_UI_DIR}/widgets/panel.c
 	${FW89_UI_DIR}/widgets/row.c

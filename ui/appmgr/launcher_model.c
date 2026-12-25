@@ -36,6 +36,7 @@ static const struct launcher_node games[] = {
         LINK("manage-games", "launcher.manage_games", "apps", "manage", FW89_ICON_GEAR_SIX),
 };
 static const struct launcher_node extras[] = {
+        APP("market"),
         APP("simmenu"),
         FOLDER("installed", "launcher.installed", LAUNCH_INSTALLED),
         APP("calculator"), APP("converter"), APP("stopwatch"), APP("countdown"), APP("date_calc"),
