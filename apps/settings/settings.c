@@ -886,7 +886,7 @@ static bool icons_import_done(fw89_screen *s, const char *path, void *ctx) {
 
 static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
-	static char names[40][96];
+	static char names[96][96];
 	struct fw89_icon_theme info;
 	if (i >= fw89_icon_theme_count(FW89_APP_ICONS)) {
 		r->kind = FW89_ROW_SINGLE;

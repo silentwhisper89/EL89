@@ -1,8 +1,8 @@
 # App store
 
-On E71, EL71, S75 and S68 open **Apps → App store** (left softkey) or
-**Other → App store**. The store uses the phone's Internet connection. Set
-the clock before connecting so TLS can check certificate dates.
+In EL89 open **Apps → App store** (left softkey) or **Extras → App store**. The store uses
+the phone's Internet connection. Set the clock before connecting so TLS can check certificate
+dates.
 
 **Browse apps** lists ten packages at a time. **Search** uses the same catalog
 with a text query. The Search softkey lets you refine it from any page,

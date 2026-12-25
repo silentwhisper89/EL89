@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "ui/core.h"
+#include "ui/icon7.h"
 #include "ui/icon_packages.h"
 
 #define IP_DIR         "/data/Icons"
@@ -227,6 +228,7 @@ static void ensure_loaded(void) {
 	pack_count = 0;
 	scan_dir();
 	sort_packs();
+	icon7_reload();
 }
 
 static const struct pack_meta *find_meta(unsigned kind, const char *id) {
@@ -336,6 +338,8 @@ unsigned ui_icon_packs_count_kind(unsigned kind) {
 	for (unsigned i = 0; i < pack_count; i++)
 		if (packs[i].kind == kind)
 			count++;
+	if (kind == 1)
+		count += icon7_count();
 	return count;
 }
 
@@ -343,36 +347,44 @@ bool ui_icon_packs_at_kind(unsigned kind, unsigned row, struct fw89_icon_theme *
 	if (!valid_kind(kind) || !out)
 		return false;
 	ensure_loaded();
-	unsigned at = 0;
-	for (unsigned i = 0; i < pack_count; i++) {
-		if (packs[i].kind != kind)
-			continue;
-		if (at++ != row)
-			continue;
-		memset(out, 0, sizeof(*out));
-		snprintf(out->id, sizeof(out->id), "%s", packs[i].id);
-		snprintf(out->name, sizeof(out->name), "%s", packs[i].name);
-		snprintf(out->version, sizeof(out->version), "%s", packs[i].version);
-		out->installed = true;
-		return true;
+	unsigned n = 0;
+	for (unsigned i = 0; i < pack_count; i++)
+		if (packs[i].kind == kind)
+			n++;
+	if (row < n) {
+		unsigned at = 0;
+		for (unsigned i = 0; i < pack_count; i++) {
+			if (packs[i].kind != kind)
+				continue;
+			if (at++ != row)
+				continue;
+			memset(out, 0, sizeof(*out));
+			snprintf(out->id, sizeof(out->id), "%s", packs[i].id);
+			snprintf(out->name, sizeof(out->name), "%s", packs[i].name);
+			snprintf(out->version, sizeof(out->version), "%s", packs[i].version);
+			out->installed = true;
+			return true;
+		}
 	}
-	return false;
+	return kind == 1 && icon7_at(row - n, out);
 }
 
 bool ui_icon_packs_exists_kind(unsigned kind, const char *id) {
 	if (!valid_kind(kind))
 		return false;
 	ensure_loaded();
-	return find_meta(kind, id) != NULL;
+	return find_meta(kind, id) != NULL || (kind == 1 && icon7_exists(id));
 }
 
 int ui_icon_packs_preload_kind(unsigned kind, const char *id) {
 	if (!valid_kind(kind))
 		return -EINVAL;
 	ensure_loaded();
-	if (!ui_icon_packs_exists_kind(kind, id))
-		return -ENOENT;
-	return cache_load_kind(kind, id);
+	if (find_meta(kind, id))
+		return cache_load_kind(kind, id);
+	if (kind == 1 && icon7_exists(id))
+		return icon7_preload(id);
+	return -ENOENT;
 }
 
 const lv_image_dsc_t *ui_icon_packs_image_kind(unsigned kind, const char *id,
@@ -380,8 +392,11 @@ const lv_image_dsc_t *ui_icon_packs_image_kind(unsigned kind, const char *id,
 	if (!valid_kind(kind) || !id || !key)
 		return NULL;
 	ensure_loaded();
-	if (!ui_icon_packs_exists_kind(kind, id))
+	if (!find_meta(kind, id)) {
+		if (kind == 1 && icon7_exists(id))
+			return icon7_image(id, &key, 1, size, NULL);
 		return NULL;
+	}
 	int rc = cache_load_kind(kind, id);
 	if (rc)
 		return NULL;
@@ -398,6 +413,17 @@ int ui_icon_packs_install_kind(unsigned kind, const char *path) {
 	if (!valid_kind(kind) || !path || !*path)
 		return -EINVAL;
 	ensure_loaded();
+	int probe = open(path, O_RDONLY);
+	if (probe < 0)
+		return -errno;
+	uint8_t magic[4];
+	ssize_t probe_got = read(probe, magic, sizeof(magic));
+	close(probe);
+	if (probe_got == (ssize_t)sizeof(magic) && !memcmp(magic, "PK\3\4", 4)) {
+		if (kind != 1)
+			return -ENOSYS;
+		return icon7_install(path);
+	}
 	int fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return -errno;
@@ -489,7 +515,7 @@ int ui_icon_packs_remove_kind(unsigned kind, const char *id) {
 	ensure_loaded();
 	const struct pack_meta *meta = find_meta(kind, id);
 	if (!meta)
-		return -ENOENT;
+		return kind == 1 && icon7_exists(id) ? icon7_remove(id) : -ENOENT;
 	int rc = unlink(meta->path) < 0 ? -errno : 0;
 	if (!rc)
 		ui_icon_packs_load();

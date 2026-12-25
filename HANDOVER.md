@@ -8,9 +8,9 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.85**, firmware **0.85.4**, **364** public SDK functions.
-- Image: 6 426 916 bytes (81.7 % of the firmware region) in the final 0.85.4 build. Earlier
-  steps were 7 180 572 (fonts), 7 184 668 (theme runtime) and 6 422 812 (0.84 icon reduction).
+- EL71 base: **API 0.85**, firmware **0.86.0**, **364** public SDK functions.
+- Image: 6 689 108 bytes (85.1 % of the firmware region) in the final 0.86.0 build. The
+  previous 0.85.4 image was 6 426 916 bytes.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
   changes since then are additive. The Telegram package is rebuilt for 0.85 with its
   Storage setting.
@@ -26,6 +26,9 @@ packages and are not part of this repository.
 - `FW89_FULLFLASH_EL71` must point at a stock EL71 fullflash; no stock flash is bundled.
 - `third_party/siegsm` may be dirty during development and must not be committed.
 - Add submodules with `git submodule update --init --recursive` on a fresh clone.
+- The `.upd89` updater pins `third_party/sieffs` at `f749e27`; NuttX patch
+  `0017-sieffs-extents.patch` and the updater build are part of the image. `tools/fw89.py`
+  builds `os/updater` before the UI.
 
 ```sh
 export PATH="$HOME/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin:$PATH"
@@ -51,11 +54,12 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - The two Windows builders are C# WinForms apps built against **.NET Framework 4.x**
   (`tools/el89icons/`). They start from the S40v3 base; C65 and the Siemens menu sets are not
   used as tool bases.
-- Only S40v3 is linked into the firmware. The legacy tables are retained in the UI source
-  and `tools/el89icons/build-legacy.py` exports them as packs: `el89.classic.menu`,
+- The image links S40v3 plus the four built-in `.7cicons` application packs (Tango, Fluent
+  Emoji, Lucide, Pixelarticons). The legacy `.el89icons` tables are retained in the UI
+  source and `tools/el89icons/build-legacy.py` exports them as packs: `el89.classic.menu`,
   `el89.siemens.menu`, `el89.status.sx1`, `el89.status.nokia`, `el89.status.sony`,
-  `el89.status.7cmos` and `el89.status.sgold2`. The generated set is what the release
-  content carries; the firmware itself contains no non-S40 icon set.
+  `el89.status.7cmos` and `el89.status.sgold2`. The generated `.el89icons` set remains the
+  release content; the firmware itself contains no other `.el89icons` set.
 - Old menu selections (`builtin.classic`, `builtin.menu-siemens`) map to the replacement
   pack ids; the old `builtin.glyph` maps to S40v3. The status-bar setting has a schema stamp
   so an old six-pack index is not read as an external-pack index; old built-in status
@@ -63,6 +67,15 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - The external menu/status pack support is in `ui/theme/icon_pack.c`; the public entry point
   is `fw89_icon_theme_install(group, path)`. The Windows tools and resources are under
   `tools/el89icons/`.
+- 7cmOS-compatible `.7cicons` application packs are read by `ui/theme/icon7_pack.c` (schema
+  1/2, ZIP/PNG, monochrome, 2-12 frame animations) and managed in `ui/theme/icon7.c`;
+  installed files live in `/data/Icons7/<id>.7cicons`. The app lists use the existing
+  `fw89_icon_theme_*` API; `ui/theme/icon_theme.c` adds the raw/semantic key candidates.
+  The launcher plays application-icon frame animations on focus; S40v3 is the fallback.
+- The four free application packs are embedded in `ui/theme/icon7_builtin.c` (generated
+  from `assets/icons/packs/builtin/` by `tools/icon7/build-builtin.py`) and written into
+  `/data/Icons7` on first use. Only the `application_icons` group is consumed; the
+  system-icons and status-bar groups of `.7cicons` are not supported yet.
 
 ### Fonts and typography
 
@@ -137,6 +150,21 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - `audiod.unit` and `audiod.render` pass; their EQ measurements subtract the preset headroom
   before comparing the band shapes.
 
+### Firmware updates and App Store (0.86.0)
+
+- `.upd89`: `lib/upd89` parses, `os/updater` writes; `platform/power/update.c` and
+  `services/powerd` handle the shutdown/update request; `ui/sdk/update.c` provides the
+  prompt. Files opens `.upd89` files and the App Store's System updates uses it. The
+  `third_party/sieffs` pin is `f749e27`; NuttX patch `0017-sieffs-extents.patch` is applied.
+  Emulator test: `test/emu/update_test.py --board el71 --case data` passes.
+- App Store: `apps/market/market.c` with `sdk/src/download.c`, the `fw89/system/` catalog,
+  download, fetch and url helpers, temporary installs in `sdk/src/store.c` and the strict
+  `ui/theme/json.c`. It opens from the Apps left softkey and from **Extras → App store**.
+  The host is `https://fw89-store.siepatch.dev`. The development environment could not
+  resolve the host, so browsing, downloading and installing from the live catalog were not
+  tested; the app opens to Browse apps/Search/System updates, and the updater path was
+  tested separately.
+
 ## Version history
 
 - 0.81: separate Selector style and Status bar screens; six built-in status sets; firmware
@@ -159,9 +187,12 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - 0.85.3: the main menu opens Gallery instead of Pictures; the Pictures viewer
   stays available from Gallery and Files. No API change (still 364 functions); the image
   remains 6 426 916 bytes (81.7 %).
-- 0.85.4 (current): the launcher focus motion from the old branch is restored, with the
-  old profiles and speed, gated by the global Animations switch and the launcher Animate
-  icons setting. Multi-frame icon sequences are still unported. No API change.
+- 0.85.4: the launcher focus motion from the old branch is restored, with the old profiles
+  and speed, gated by the global Animations switch and the launcher Animate icons setting.
+  Multi-frame icon sequences were still unported in that release. No API change.
+- 0.86.0 (current): FW89's `.upd89` updater and App Store, plus `.7cicons` application icon
+  packs with focus frame animations and four built-in application packs. The `.upd89`
+  update test passes. No public API change (364 functions, API 0.85).
 
 ## Tests done in the emulator
 
@@ -194,24 +225,38 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - 0.85.4 animation: with the global Animations switch on, moving focus ran the icon
   animation: captured frames differed from the rest pose in the selected icon region until
   the profile finished.
+- 0.86.0 icons: on a fresh debug image with no card, the four free application packs appeared
+  in Menu icon pack (they are the built-in `.7cicons` files written to `/data/Icons7`).
+  Tango and the test Shapes pack were installed from the card through the launcher picker
+  and selected; absent keys fell back to S40v3. Lucide (monochrome) used the accent and
+  selection colours. The Shapes settings animation was captured as growing frames at 40 px.
+- 0.86.0 App Store and updater: the App Store opens and shows Browse apps, Search and System
+  updates. `test/emu/update_test.py --board el71 --case data` passes (the update wrote two
+  blocks, the phone restarted into the new firmware and the untouched flash regions stayed
+  intact). The live App Store host was not reachable, so online browsing/download was not
+  tested.
 - 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
   SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
   their artwork and the S40 fallback worked. A warm reset kept both selections. The final
   image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
-- Not yet rechecked on the final 0.85.4 image: the NatICQ and FasoleyRadio 0.81 packages; no
-  handset test for 0.85.4. The packages are API-additive, but a smoke test on a real phone is
+- Not yet rechecked on the final 0.86.0 image: the NatICQ and FasoleyRadio 0.81 packages; no
+  handset test for 0.86.0. The packages are API-additive, but a smoke test on a real phone is
   still recommended.
 
 ## Known gaps / next steps
 
-- The legacy icon artwork tables remain in the source because `build-legacy.py` uses them to
-  regenerate packs; the linked firmware only includes S40v3. The generated icon packs are
-  checked in at `content/icons/`; the standard font pack is `content/fonts/`.
-- The launcher focus motion is restored (the old profiles and speed); the global Animations
-  switch gates it. Multi-frame icon sequences from the old `.7cicons` packs are still
-  unported; current `.el89icons` packs hold one image per key.
+- The image includes S40v3 and the four built-in `.7cicons` application packs; the other
+  legacy `.el89icons` tables remain in the source because `build-legacy.py` uses them to
+  regenerate packs. The generated `.el89icons` packs are checked in at `content/icons/`; the
+  standard font pack is `content/fonts/`.
+- Application `.7cicons` frame animations are ported. The `.7cicons` system-icon and
+  status-bar groups and FW89's newer theme-manager screens (trial/keep, export, installed
+  update, Reset settings) are not ported.
+- The App Store host could not be resolved in the development environment, so online
+  catalog, package downloads and in-store system updates were not tested. The App Store UI
+  and the `.upd89` updater were verified separately.
 - Theme conversion is available as the Python/Pillow CLI and as the .NET Framework 4.x
   Windows Forms `tools/el89theme/EL89ThemeTool.exe` (batch mode included). No theme
   export/preview yet.

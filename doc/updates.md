@@ -1,9 +1,10 @@
 # Firmware updates on the phone
 
-FW89 on the EL71, E71, S75 and S68 installs firmware updates by itself from an `.upd89` file, from an
-installed image and from a RAM boot. Opening one in Files shows its name, version, size and
-description; **Install** ends FW89 and starts the updater, which writes the flash and restarts the
-phone. Installing by cable is in [install.md](install.md).
+EL89 on the EL71 installs firmware updates by itself from an `.upd89` file, from an installed
+image and from a RAM boot. Opening one in Files shows its name, version, size and description;
+**Install** ends EL89 and starts the updater, which writes the flash and restarts the phone. The
+App Store's **System updates** channel uses the same updater. Installing by cable is in
+[flasher.md](flasher.md).
 
 ## The file
 
@@ -42,7 +43,7 @@ tools/upd89.py pack --name FW89 --version 0.6.0 --description "What is new." -o 
   What is written at 0x80000 must be a FW89 image with this phone's image id in its header.
 
 An update of the core alone is enough: the store relinks the installed packages for the new core on
-its next start ([apps-store.md](apps-store.md)). A block that a file covers in part keeps the rest of
+its next start. A block that a file covers in part keeps the rest of
 its contents.
 
 ## From the prompt to the updater
@@ -86,7 +87,7 @@ is the one thing that stops it.
    locked again, with three tries each.
 3. If the card is taken out it asks for it, for up to 30 minutes, and goes on with the same card.
 4. The phone restarts. After an error in step 2 the screen says that the phone may not start; the
-   cable then writes the firmware ([install.md](install.md), "When FW89 doesn't start").
+   cable then writes the firmware ([flasher.md](flasher.md), "When EL89 doesn't start").
 
 The NOR driver's guard holds in the updater too: `hal_cfi_writable()` allows only the block that is
 open, and `hal_cfi_apps_open()` only blocks of the `fw` and apps regions. On the S75's Spansion the

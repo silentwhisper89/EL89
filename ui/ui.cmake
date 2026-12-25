@@ -81,6 +81,9 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/theme/theme_pack.c
 	${FW89_UI_DIR}/theme/icon_theme.c
 	${FW89_UI_DIR}/theme/icon_pack.c
+	${FW89_UI_DIR}/theme/icon7.c
+	${FW89_UI_DIR}/theme/icon7_pack.c
+	${FW89_UI_DIR}/theme/icon7_builtin.c
 	${FW89_UI_DIR}/theme/launcher_icons.c
 	${FW89_UI_DIR}/theme/launcher_packs.c
 	${FW89_UI_DIR}/theme/status_icons.c

@@ -18,6 +18,15 @@ bool ui_icon_packs_at(unsigned row, struct fw89_icon_theme *out);
 bool ui_icon_packs_exists(const char *id);
 int ui_icon_packs_preload(const char *id);
 const lv_image_dsc_t *ui_icon_packs_image(const char *id, const char *key, unsigned size);
+#define UI_ICON_FRAMES_MAX 12
+struct ui_icon_animation {
+	const lv_image_dsc_t *frames[UI_ICON_FRAMES_MAX];
+	unsigned count, fps;
+};
+const lv_image_dsc_t *ui_icon_pack_image_for_ex(const char *pack, const char *id, bool compact,
+        bool *mono);
+bool ui_icon_pack_animation_for(const char *pack, const char *id, bool compact,
+        struct ui_icon_animation *out, bool *mono);
 int ui_icon_packs_install(const char *path);
 int ui_icon_packs_remove(const char *id);
 

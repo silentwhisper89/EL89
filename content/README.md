@@ -1,7 +1,8 @@
 # EL89 content packs
 
-These are the first-party 0.84 packs. The firmware image links only S40v3 for its built-in
-menu/status icons; the other sets are installed from the memory card as `.el89icons` packs.
+These are the first-party `.el89icons` and font packs. The firmware image links S40v3 plus
+the four free `.7cicons` application packs; the other legacy sets are installed from the
+memory card as `.el89icons` packs.
 
 ## Icon packs
 
@@ -26,6 +27,13 @@ python3 tools/el89icons/build-legacy.py build/el89icons-legacy
 `icons/manifest.json` records the generator's image counts and byte sizes. The packs are
 built from the legacy artwork that is still kept in `ui/theme/` for this exporter; that
 artwork is not linked into the firmware.
+
+## 7cmOS icon packs
+
+The four free application packs (Tango, Fluent Emoji, Lucide, Pixelarticons) are embedded in
+the image from [`assets/icons/packs/`](../assets/icons/packs/README.md). The raw app `.7cicons`
+files and their licences are there too. They are application-icon packs only; the
+system-icons and status-bar groups of the format are not consumed yet.
 
 ## Font pack
 

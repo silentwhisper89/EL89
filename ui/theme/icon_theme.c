@@ -14,6 +14,7 @@
 #include <fw89/statusbar.h>
 
 #include "ui/core.h"
+#include "ui/icon7.h"
 #include "ui/icon_packages.h"
 
 struct icon_pack {
@@ -274,29 +275,111 @@ static const char *modern_key(const char *key, char *buf, size_t cap) {
 	return buf;
 }
 
-const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, bool compact) {
+/* The keys a 7cmOS pack may use for an EL89 app or folder. The raw id comes first:
+   7cmOS packs have distinct art for e.g. messages and terminal, while EL89's older
+   packs used one shared semantic key. */
+static unsigned seven_keys(const char *id, const char *keys[4], char raw[128], char sem[128],
+        char alias[128]) {
+	unsigned n = 0;
+	if (!strncmp(id, "menu.", 5)) {
+		snprintf(raw, 128, "%s", id);
+	} else {
+		size_t at = (size_t)snprintf(raw, 128, "app.org.7cmos.");
+		for (const char *c = id; *c && at + 1 < 128; c++)
+			raw[at++] = *c == '_' ? '-' : *c;
+		raw[at] = '\0';
+	}
+	keys[n++] = raw;
+	modern_key(icon_semantic(id), sem, 128);
+	if (strcmp(sem, raw))
+		keys[n++] = sem;
+	const char *extra = NULL;
+	if (!strcmp(id, "apps"))
+		extra = "store";
+	else if (!strcmp(id, "gallery"))
+		extra = "pictures";
+	else if (!strcmp(id, "messages"))
+		extra = "sms";
+	else if (!strcmp(id, "midlet"))
+		extra = "j2me";
+	else if (!strcmp(id, "simmenu") || !strcmp(id, "sim_services"))
+		extra = "sim-services";
+	else if (!strcmp(id, "speeddial"))
+		extra = "contacts";
+	if (extra) {
+		snprintf(alias, 128, "app.org.7cmos.%s", extra);
+		if (strcmp(alias, raw) && strcmp(alias, sem))
+			keys[n++] = alias;
+	}
+	return n;
+}
+
+const lv_image_dsc_t *ui_icon_pack_image_for_ex(const char *pack, const char *id, bool compact,
+        bool *mono) {
+	if (mono)
+		*mono = false;
 	if (!id || !pack)
 		return NULL;
 	const char *effective = pack;
 	if (!strcmp(pack, "inherit"))
 		effective = ui_icon_selection(FW89_APP_ICONS);
 	const char *key = icon_semantic(id);
-	if (!strcmp(effective, "builtin.s40v3.menu")) {
-		char full[128];
-		bool mono = false;
-		modern_key(key, full, sizeof(full));
-		return ui_builtin_launcher(effective, full, compact ? 28 : 40, &mono);
+	char full[128];
+	bool s40_mono = false;
+	modern_key(key, full, sizeof(full));
+	unsigned size = compact ? 28 : 40;
+	if (!strcmp(effective, "builtin.s40v3.menu"))
+		return ui_builtin_launcher(effective, full, size, &s40_mono);
+	if (icon7_exists(effective)) {
+		char raw[128], sem[128], alias[128];
+		const char *keys[4];
+		unsigned n = seven_keys(id, keys, raw, sem, alias);
+		bool pack_mono = false;
+		const lv_image_dsc_t *art = icon7_image(effective, keys, n, size, &pack_mono);
+		if (art) {
+			if (mono)
+				*mono = pack_mono;
+			return art;
+		}
+		return ui_builtin_launcher("builtin.s40v3.menu", full, size, &s40_mono);
 	}
 	if (ui_icon_packs_exists(effective)) {
-		char full[128];
-		bool mono = false;
-		modern_key(key, full, sizeof(full));
-		const lv_image_dsc_t *art = ui_icon_packs_image(effective, full, compact ? 28 : 40);
+		const lv_image_dsc_t *art = ui_icon_packs_image(effective, full, size);
 		if (art)
 			return art;
-		return ui_builtin_launcher("builtin.s40v3.menu", full, compact ? 28 : 40, &mono);
+		return ui_builtin_launcher("builtin.s40v3.menu", full, size, &s40_mono);
 	}
 	return NULL;
+}
+
+const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, bool compact) {
+	return ui_icon_pack_image_for_ex(pack, id, compact, NULL);
+}
+
+bool ui_icon_pack_animation_for(const char *pack, const char *id, bool compact,
+        struct ui_icon_animation *out, bool *mono) {
+	if (mono)
+		*mono = false;
+	if (!out || !id || !pack)
+		return false;
+	const char *effective = pack;
+	if (!strcmp(pack, "inherit"))
+		effective = ui_icon_selection(FW89_APP_ICONS);
+	if (!icon7_exists(effective))
+		return false;
+	char raw[128], sem[128], alias[128];
+	const char *keys[4];
+	unsigned n = seven_keys(id, keys, raw, sem, alias);
+	struct icon7_animation a;
+	if (!icon7_animation(effective, keys, n, compact ? 28 : 40, &a))
+		return false;
+	for (unsigned i = 0; i < a.count && i < UI_ICON_FRAMES_MAX; i++)
+		out->frames[i] = a.frames[i];
+	out->count = a.count;
+	out->fps = a.fps;
+	if (mono)
+		*mono = icon7_mono(effective);
+	return true;
 }
 
 const lv_image_dsc_t *ui_icon_pack_image(const char *id, bool compact) {
