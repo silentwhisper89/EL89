@@ -538,7 +538,7 @@ bool ui_icon_pack_animation_for(const char *pack, const char *id, bool compact,
 	out->count = a.count;
 	out->fps = a.fps;
 	if (mono)
-		*mono = icon7_mono(effective);
+		*mono = a.mono;
 	return true;
 }
 

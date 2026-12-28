@@ -58,8 +58,9 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - The two Windows builders are C# WinForms apps built against **.NET Framework 4.x**
   (`tools/el89icons/`). They start from the S40v3 base; C65 and the Siemens menu sets are not
   used as tool bases.
-- The image links S40v3 plus the four built-in `.7cicons` application packs (Tango, Fluent
-  Emoji, Lucide, Pixelarticons). The legacy `.el89icons` tables are retained in the UI
+- The image links S40v3 plus the nine built-in `.7cicons` packs of four free sets (Tango,
+  Fluent Emoji, Lucide and Pixelarticons; their application, system and status-bar groups).
+  The legacy `.el89icons` tables are retained in the UI
   source and `tools/el89icons/build-legacy.py` exports them as packs: `el89.classic.menu`,
   `el89.siemens.menu`, `el89.status.sx1`, `el89.status.nokia`, `el89.status.sony`,
   `el89.status.7cmos` and `el89.status.sgold2`. The generated `.el89icons` set remains the
@@ -71,20 +72,36 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - The external menu/status pack support is in `ui/theme/icon_pack.c`; the public entry point
   is `fw89_icon_theme_install(group, path)`. The Windows tools and resources are under
   `tools/el89icons/`.
-- 7cmOS-compatible `.7cicons` application packs are read by `ui/theme/icon7_pack.c` (schema
-  1/2, ZIP/PNG, monochrome, 2-12 frame animations) and managed in `ui/theme/icon7.c`;
-  installed files live in `/data/Icons7/<id>.7cicons`. The app lists use the existing
+- 7cmOS-compatible `.7cicons` packs are read by `ui/theme/icon7_pack.c` (schema 1/2,
+  ZIP/PNG, monochrome, 2-12 frame animations) and managed in `ui/theme/icon7.c`; installed
+  files live in `/data/Icons7/<id>.7cicons`. The app lists use the existing
   `fw89_icon_theme_*` API; `ui/theme/icon_theme.c` adds the raw/semantic key candidates.
-  The launcher plays application-icon frame animations on focus; S40v3 is the fallback.
-- The four free application packs are embedded in `ui/theme/icon7_builtin.c` (generated
-  from `assets/icons/packs/builtin/` by `tools/icon7/build-builtin.py`) and written into
-  `/data/Icons7` on first use. All three `.7cicons` groups are consumed. System packs list
-  under `FW89_SYSTEM_ICONS` (the S40v3 glyph default is the first row) and replace `ui_icon`
-  glyphs with `system.<name>` pictures; status packs join the legacy status list under
-  `FW89_STATUS_ICONS` and `ui_status_icon` draws `status.<name>` pictures in the status bar.
-  Selecting a 7c status pack resets the legacy signal/battery art to S40v3. `icon7.c` scans
-  every group, `ui/theme/icon7_names.inc` maps the 88 `FW89_ICON_*` names to 7cmOS keys, and
-  Settings → Display → Icons has the System icons sheet.
+  The launcher plays application-icon frame animations on focus.
+- The image embeds nine free packs in `ui/theme/icon7_builtin.c` (generated from
+  `assets/icons/packs/builtin/` by `tools/icon7/build-builtin.py`): Tango apps+system, Fluent
+  Emoji apps, Lucide apps+system+status and Pixelarticons apps+system+status. They are written
+  into `/data/Icons7` on first use and rewritten when the embedded set's hash changes; the
+  marker `.defaults` avoids rewriting them each start. The built-in ids cannot be replaced or
+  removed by a file (`icon7_install_group`/`icon7_remove_group` return `-EPERM`).
+- All three `.7cicons` groups are consumed. System packs list under `FW89_SYSTEM_ICONS` (the
+  S40v3 glyph default is the first row) and replace `ui_icon` glyphs with `system.<name>`
+  pictures; status packs join the legacy status list under `FW89_STATUS_ICONS` and
+  `ui_status_icon` draws `status.<name>` pictures in the status bar. Selecting a 7c status pack
+  resets the legacy signal/battery art to S40v3. `icon7.c` scans every group,
+  `ui/theme/icon7_names.inc` maps the 88 `FW89_ICON_*` names to 7cmOS keys, and Settings →
+  Display → Icons has the System icons sheet; the status sheet is under Display → Status bar →
+  Icon set.
+- Pack fallback: `icon7.c` keeps the manifest's `fallback` id in its metadata.
+  `icon7_image_group` and `icon7_animation_group` follow installed same-group packs and stop at
+  a 7cmOS `builtin.*` id; a still picture in the pack stops the animation fallback. The final
+  fallback remains S40v3 for applications and the system glyph/legacy status art for the other
+  groups. Installation checks that a non-builtin fallback is installed, of the same group, and
+  not cyclic; a missing fallback returns `-ENOENT` and a cycle `-ELOOP`. `struct icon7_animation`
+  carries the mono flag of the pack that supplied the animation, and system pack images may now
+  be chosen up to 64 px (`icon_label_size`).
+- The `/data` filesystem's `rename` does not replace an existing file (`errno` EEXIST), so
+  `icon7.c`'s `replace_file()` unlinks the destination before renaming. Both user-pack
+  replacement and the embedded-default refresh use it.
 
 ### Fonts and typography
 
@@ -296,14 +313,16 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 
 ## Known gaps / next steps
 
-- The image includes S40v3 and the four built-in `.7cicons` application packs; the other
-  legacy `.el89icons` tables remain in the source because `build-legacy.py` uses them to
-  regenerate packs. The generated `.el89icons` packs are checked in at `content/icons/`; the
-  standard font pack is `content/fonts/`.
-- Application `.7cicons` frame animations are ported, and the system/status groups are
-  supported without animations. The `.7cscheme` manager screens are ported and the full
-  7cmOS token resolver is in use. Opening a `.7cscheme` from Files and the pre-install
-  details screen remain open work.
+- The image includes S40v3 and nine built-in `.7cicons` packs (four free sets, all the
+  application, system and status-bar groups they provide); the other legacy `.el89icons` tables
+  remain in the source because `build-legacy.py` uses them to regenerate packs. The generated
+  `.el89icons` packs are checked in at `content/icons/`; the standard font pack is
+  `content/fonts/`.
+- Application `.7cicons` frame animations, pack fallback chains and the built-in application,
+  system and status-bar packs are ported. Icon-pack preview and the pack information/options
+  screens, installing a pack from Files, and opening a `.7cscheme` from Files with the
+  pre-install details screen remain open work. The `.7cscheme` manager screens are ported and
+  the full 7cmOS token resolver is in use.
 - The App Store host could not be resolved in the development environment, so online
   catalog, package downloads and in-store system updates were not tested. The App Store UI
   and the `.upd89` updater were verified separately.
@@ -312,8 +331,9 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   the 15 s trial; there are no separate preview pages.
 - Font packs remain data packs with no uninstall UI; theme packs can now be deleted from
   Settings. The app packages are distributed separately.
-- The next release also contains the LVGL long-word fix, the `.7cicons` system/status groups
-  and the full theme-token resolver. Still not merged: newer FW89's image-layout/slot/package
-  restructure, the icon package split and icon-pack preview, and the large
-  SGOLD/Bluetooth/FFmpeg work. The remaining gaps above are unchanged.
+- The next release also contains the LVGL long-word fix, the full theme-token resolver and the
+  expanded `.7cicons` support (all groups, fallback chains and built-in packs). Still not
+  merged: newer FW89's image-layout/slot/package restructure, the icon package split and
+  icon-pack preview, and the large SGOLD/Bluetooth/FFmpeg work. The remaining gaps above are
+  unchanged.
 - Full handover includes private development notes; only this sanitized version is public.

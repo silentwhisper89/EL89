@@ -6,9 +6,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PACKS = [
     ('fw89.tango.apps', 'fw89.tango.apps.7cicons'),
+    ('fw89.tango.system', 'fw89.tango.system.7cicons'),
     ('fw89.fluent-emoji.apps', 'fw89.fluent-emoji.apps.7cicons'),
     ('fw89.lucide.apps', 'fw89.lucide.apps.7cicons'),
+    ('fw89.lucide.system', 'fw89.lucide.system.7cicons'),
+    ('fw89.lucide.status', 'fw89.lucide.status.7cicons'),
     ('fw89.pixelarticons.apps', 'fw89.pixelarticons.apps.7cicons'),
+    ('fw89.pixelarticons.system', 'fw89.pixelarticons.system.7cicons'),
+    ('fw89.pixelarticons.status', 'fw89.pixelarticons.status.7cicons'),
 ]
 lines = [
     '/* SPDX-License-Identifier: MIT */',

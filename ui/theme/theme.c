@@ -870,7 +870,7 @@ static void icon_child_clear(lv_obj_t *label) {
 
 static unsigned icon_label_size(const lv_obj_t *label) {
 	int32_t width = lv_obj_get_style_width(label, 0);
-	return width >= 12 && width <= 32 ? (unsigned)width : 16;
+	return width >= 12 && width <= 64 ? (unsigned)width : 16;
 }
 
 static bool icon_picture_set(lv_obj_t *label, const lv_image_dsc_t *asset, bool mono) {

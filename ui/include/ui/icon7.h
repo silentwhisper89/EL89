@@ -14,6 +14,7 @@
 struct icon7_animation {
 	const lv_image_dsc_t *frames[UI_ICON7_FRAMES_MAX];
 	unsigned count, fps;
+	bool mono;
 };
 
 /* Rescans /data/Icons7. */

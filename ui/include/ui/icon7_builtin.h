@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* The four free 7cmOS application icon packs, generated for the image. */
+/* The free 7cmOS icon packs, generated for the image. */
 #pragma once
 
 #include <stddef.h>
