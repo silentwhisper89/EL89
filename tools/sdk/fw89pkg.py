@@ -9,7 +9,8 @@
                  --firmware --title TEXT] INPUTS...
                                              a relocatable module (ld -r) from objects and
                                              archives, with its manifest and imports
-  fw89pkg.py pkg -o OUT.pkg89 --name N --version V [--res NAME=FILE] [--title TEXT] ELF...
+  fw89pkg.py pkg -o OUT.pkg89 --name N --version V [--res NAME=FILE] [--title TEXT]
+                 [--sdk-min V --sdk-max V] ELF...
                                              a package: a zip of modules and resources
   fw89pkg.py info FILE                       a module's or package's manifest, imports, exports
   fw89pkg.py hot --samples FILE --elf ELF [--budget BYTES] [--module M.elf] [-o LIST]
@@ -130,6 +131,16 @@ def title_records(title, where):
         return []
     check_title(title, where)
     return [('title', title)]
+
+
+def sdk_limits(low, high):
+    """The package manifest's lines for the App store's SDK limits."""
+    for version in (low, high):
+        if version and not re.fullmatch(r'\d{1,5}\.\d{1,5}', version):
+            raise Error(f'SDK version "{version}" is not N.N')
+    if low and high and parse_version(low) > parse_version(high):
+        raise Error(f'--sdk-min {low} is newer than --sdk-max {high}')
+    return [f'{k}={v}' for k, v in (('sdk-min', low), ('sdk-max', high)) if v]
 
 
 def titles_of(man):
@@ -455,6 +466,7 @@ def build_pkg(args):
     elif main:
         titles = titles_of(main[0])
     lines += [f'{k}={v}' for k, v in titles]
+    lines += sdk_limits(getattr(args, 'sdk_min', None), getattr(args, 'sdk_max', None))
     members = []
     for man, data in modules:
         member = f'{man["name"]}.elf'
@@ -487,6 +499,9 @@ def info(args):
             print(f'package {man["name"]} {man["version"]}')
             for key, value in titles_of(man):
                 print(f'  {key}: {value}')
+            for key in ('sdk-min', 'sdk-max'):
+                if key in man:
+                    print(f'  {key}: {man[key]}')
             for member in man['elf']:
                 print(f'  {member}:')
                 show(elf32.Elf(z.read(member)), '    ')
@@ -626,6 +641,8 @@ def main(argv=None):
     sp.add_argument('--version', required=True)
     sp.add_argument('--res', action='append', default=[])
     sp.add_argument('--title', help="the friendly name, into the main module's manifest")
+    sp.add_argument('--sdk-min', help='oldest phone SDK version this package supports (N.N)')
+    sp.add_argument('--sdk-max', help='newest phone SDK version this package supports (N.N)')
     sp.add_argument('elfs', nargs='+')
     sp = sub.add_parser('info')
     sp.add_argument('file')

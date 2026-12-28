@@ -132,7 +132,8 @@ the resources are in `/app/share/<package>/`, programs in `/app/bin` as `<name>.
 terminal's PATH by bare name), libraries in `/app/lib` as `<name>.elf`, and the package itself in
 `/app/packages/<package>.pkg89`. A resource's name has at most 89 bytes. Installing a package with
 a library its program needs installs both; uninstalling the program removes the library too, unless
-another package uses it.
+another package uses it. `--sdk-min V` and `--sdk-max V` write the App store's SDK limits into the
+package manifest (below, "SDK versions in the App store").
 
 **Friendly names.** A name is an id (`a-z 0-9 . _ -`); the phone's lists can show a title
 instead: `FW89_TITLE("Counter")` in the sources (`fw89/package.h`), or `--title TEXT` on
@@ -202,3 +203,16 @@ public structure has no version.
 
 A function never changes its prototype once released; a new behaviour gets a new name, and the
 old name stays exported.
+
+## SDK versions in the App store
+
+The [App store](../doc/market.md) keeps several versions of an app and offers a phone the newest one
+that runs on its SDK:
+
+- The oldest SDK is the one the modules name with `FW89_REQUIRES("core", "0.71")`, or the one they
+  were built with if they name none. Name it when the app also runs on older firmware.
+- `fw89pkg.py pkg --sdk-max 0.89` limits a version that a newer SDK breaks (`sdk-max=0.89` in the
+  package's `manifest`). `--sdk-min` replaces the modules' oldest SDK.
+
+These limits are for the store. The phone installs a package from a file if it links, whatever
+they say; only `FW89_REQUIRES` also counts there.

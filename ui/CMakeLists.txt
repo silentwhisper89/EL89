@@ -55,7 +55,7 @@ target_link_libraries(fw89_ui PUBLIC fw89_sdk fw89_sdk_impl PRIVATE fw89_ui_asse
 target_compile_definitions(fw89_ui PRIVATE _POSIX_C_SOURCE=200809L _GNU_SOURCE)
 if(NOT FW89_SGOLD_FULL AND NOT FW89_SGOLD_SHELL)
 	# The updater (os/updater, doc/updates.md), which tools/fw89.py builds before the image.
-	set(updater "${FW89_OUT}/updater/updater.bin")
+	set(updater "${FW89_OUT}/updater/updater.z")
 	set(updater_asm "${CMAKE_CURRENT_BINARY_DIR}/updater_data.S")
 	file(CONFIGURE OUTPUT "${updater_asm}" @ONLY CONTENT [[
 	.section .rodata.updater_program, "a"

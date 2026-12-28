@@ -136,6 +136,10 @@ the same major: minors only add calls (at the end of the function table) and fie
 of structs that the SDK allocates). Every header change bumps the minor or, if it breaks
 something, the major; `sdk/README.md` lists what each version added.
 
+The App store receives the phone's SDK version and offers the newest version of an app that runs
+on it; package manifests can carry the store's `sdk-min`/`sdk-max` limits
+(`guide.md#sdk-versions-in-the-app-store`).
+
 - **0.1** (T4.4): the headers above.
 - **0.2** (T5.4): `media.h` and `FW89_EV_MEDIA`; `fw89_audio_*` work (audiod); the pop, jazz and
   classical equaliser presets.

@@ -66,8 +66,9 @@ else is refused.
 ## The updater
 
 `os/updater` is a program of its own on the bare-metal layer (`os/bare`) and FW89's drivers. The
-image carries it as data (`ui/CMakeLists.txt`), and `tools/check_updater.py` fails the build if any
-part of it were linked outside RAM.
+image carries it as data (`ui/CMakeLists.txt`), compressed with raw deflate and inflated into RAM
+at the handover, and `tools/check_updater.py` fails the build if any part of it were linked outside
+RAM.
 
 | Memory | Use |
 |---|---|

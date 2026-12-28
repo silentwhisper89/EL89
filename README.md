@@ -4,12 +4,18 @@ EL89 is an early-style EL71 interface and content system on the **FW89 / 7cmOS**
 the stock desktop feel of the first EL89 builds, adds external content packs and restores a
 real typography screen.
 
-The current source tree is **API 0.85 / firmware 0.86.1** (364 SDK functions). The EL71 image
-is 6 697 300 bytes (85.2 % of the firmware region). The three old applications
+The current source tree is **API 0.85 / firmware 0.86.2** (364 SDK functions). The EL71 image
+is 6 672 724 bytes (84.8 % of the firmware region). The three old applications
 (NatICQ, FasoleyRadio and Telegram) are separate `.pkg89` packages and are **not** part of
 this repository; they are distributed by the project author. The 0.85 Telegram package adds a
 **Storage** screen; its cache and downloads can each be put on phone memory or the memory
 card.
+
+0.86.2 takes a focused batch of newer FW89 updates: the App Store sends the phone's SDK
+version and receives the newest compatible version of each app, the package builder writes
+optional `sdk-min`/`sdk-max` limits, the Save dialog shows the folder, a DNS failure says
+"No such host", and a screenshot preview opens only once the store is in front. The updater
+program is now stored compressed in the image and inflated into RAM when an update starts.
 
 0.86.1 completes the 7cmOS `.7cscheme` manager: user schemes are trialled for 15 s and kept
 only on confirmation, a new version of the scheme in use replaces its file only on Keep,
@@ -38,8 +44,8 @@ external `.sdt`; the theme pack itself is not part of this repository.
 - Early EL89 relief/panel style, the 7cmOS main menu/launcher, built-in schemes.
 - Firmware updates and App Store: FW89's `.upd89` updater installs updates from Files or from
   the App Store's System updates. Open **App store** from the Apps left softkey or from
-  **Extras → App store**; it offers catalog browsing, search, package downloads/installs and
-  system updates.
+  **Extras → App store**; its catalog offers the newest version of each app that runs on the
+  phone's SDK, with search, package downloads/installs and system updates.
 - The image includes S40v3 and the four free 7cmOS-compatible `.7cicons` application packs
   (Tango, Fluent Emoji, Lucide, Pixelarticons). Application `.7cicons` packs can also be
   installed from the card with the existing icon-pack actions and play their animation frames

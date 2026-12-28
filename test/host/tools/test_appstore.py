@@ -544,6 +544,25 @@ class AppStore(unittest.TestCase):
                              '--res', f'{name}={motd}', textlib, check=good)
             self.assertEqual(r.returncode == 0, good, r.stderr)
 
+    def test_sdk_limits(self):
+        """--sdk-min and --sdk-max write the App store's limits."""
+        textlib = self.build('textlib', 'textlib.c')
+        out = self.tmp / 'limits.pkg89'
+        self.fw89pkg('pkg', '-o', out, '--name', 'textlib', '--version', '1.0',
+                     '--sdk-min', '0.85', '--sdk-max', '0.90', textlib)
+        with zipfile.ZipFile(out) as z:
+            man = z.read('manifest').decode()
+            self.assertIn('\nsdk-min=0.85\nsdk-max=0.90\n', man)
+        info = self.fw89pkg('info', out).stdout
+        self.assertIn('sdk-min: 0.85\n', info)
+        self.assertIn('sdk-max: 0.90\n', info)
+        for limits, why in ((('--sdk-min', '1'), 'is not N.N'),
+                            (('--sdk-min', '0.90', '--sdk-max', '0.85'), 'newer than')):
+            p = self.fw89pkg('pkg', '-o', out, '--name', 'textlib', '--version', '1.0', *limits,
+                             textlib, check=False)
+            self.assertNotEqual(p.returncode, 0, limits)
+            self.assertIn(why, p.stderr)
+
     def test_titles(self):
         """Friendly names (FW89_TITLE, --title), English only: checked by fw89pkg.py, the main
         module's in a package's manifest, kept by the store, and in the .pkg89 the store gives

@@ -8,9 +8,9 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.85**, firmware **0.86.1**, **364** public SDK functions.
-- Image: 6 697 300 bytes (85.2 % of the firmware region) in the 0.86.1 build. The
-  previous 0.86.0 image was 6 689 108 bytes; 0.85.4 was 6 426 916 bytes.
+- EL71 base: **API 0.85**, firmware **0.86.2**, **364** public SDK functions.
+- Image: 6 672 724 bytes (84.8 % of the firmware region) in the 0.86.2 build. The
+  0.86.1 image was 6 697 300 bytes, 0.86.0 was 6 689 108 bytes and 0.85.4 was 6 426 916 bytes.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
   changes since then are additive. The Telegram package is rebuilt for 0.85 with its
   Storage setting.
@@ -20,6 +20,10 @@ packages and are not part of this repository.
 ## Build
 
 - ARM GNU Toolchain 14.2.1 (`arm-none-eabi`), Python venv and the upstream FW89 build setup.
+- Put the ARM GNU Toolchain 14.2.1 first on `PATH` for NuttX as well as the userland. Without it,
+  NuttX falls back to the system `arm-none-eabi-gcc` 10.3.1 while the userland still uses 14.2.1;
+  the image compiles but does not boot. The `PATH` export below must be in the same shell as the
+  build.
 - The first build downloads the pinned FreeType 2.14 Ubuntu source package from
   `security.ubuntu.com`; subsequent builds use the cached tarballs under
   `build/<board>/cmake/freetype/dist`.
@@ -171,6 +175,10 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   resolve the host, so browsing, downloading and installing from the live catalog were not
   tested; the app opens to Browse apps/Search/System updates, and the updater path was
   tested separately.
+- 0.86.2: the catalog request includes the phone's SDK (`sdk=0.85`); the package builder writes
+  `sdk-min`/`sdk-max`. Save shows the folder, DNS failure reports "No such host", and a
+  screenshot preview waits until the store is in front. The updater program is compressed in the
+  image (size plus raw deflate) and inflated into RAM at the handover.
 
 ## Version history
 
@@ -200,8 +208,11 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - 0.86.0: FW89's `.upd89` updater and App Store, plus `.7cicons` application icon
   packs with focus frame animations and four built-in application packs. The `.upd89`
   update test passes. No public API change (364 functions, API 0.85). Image: 6 689 108 bytes.
-- 0.86.1 (current): completed the `.7cscheme` manager described above; image 6 697 300 bytes
-  (85.2 %). No public API change.
+- 0.86.1: completed the `.7cscheme` manager described above; image 6 697 300 bytes (85.2 %).
+  No public API change.
+- 0.86.2 (current): App Store SDK-compatible version selection and package SDK limits, the
+  directly applicable App Store fixes, and the compressed updater program. No public API change.
+  Image: 6 672 724 bytes (84.8 %).
 
 ## Tests done in the emulator
 
@@ -252,14 +263,19 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   variants, parent and unknown tokens. A deliberately unreadable scheme showed the
   low-contrast warning. Reset settings returned to FW89 with the installed theme still
   listed; Delete removed it. The Theme list showed one row for a dark-only scheme.
+- 0.86.2: `test/emu/update_test.py --board el71 --case data` passes with the compressed updater
+  (2 of 28 blocks). `test/emu/market_test.py` passes. Opening Browse with the host unresolved
+  reports `ui: error No such host`. A package built with `--sdk-min 0.85 --sdk-max 0.90` shows
+  both limits in `fw89pkg.py info`; reversed limits are refused. The live catalog remains
+  unreachable, so the server's version choice was not observed.
 - 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
   SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
   their artwork and the S40 fallback worked. A warm reset kept both selections. The final
   image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
-- Not yet rechecked on the final 0.86.1 image: the NatICQ and FasoleyRadio 0.81 packages and
-  the Telegram 0.85 package; no handset test for 0.86.1. The packages are API-additive, but a
+- Not yet rechecked on the final 0.86.2 image: the NatICQ and FasoleyRadio 0.81 packages and
+  the Telegram 0.85 package; no handset test for 0.86.2. The packages are API-additive, but a
   smoke test on a real phone is still recommended.
 
 ## Known gaps / next steps
@@ -280,4 +296,7 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   the 15 s trial; there are no separate preview pages.
 - Font packs remain data packs with no uninstall UI; theme packs can now be deleted from
   Settings. The app packages are distributed separately.
+- The 0.86.2 port is selective. Newer FW89's image-layout/slot/package restructure, the icon
+  package split and icon-pack preview, the LVGL long-word patch, and the large SGOLD/Bluetooth/
+  FFmpeg work are not merged. The remaining theme/icon gaps above are unchanged.
 - Full handover includes private development notes; only this sanitized version is public.
