@@ -153,14 +153,21 @@ endfunction()
 function(fw89_package_finish name elf version out)
 	set(dir "${FW89_OUT}/packages")
 	get_property(extra GLOBAL PROPERTY FW89_PACKAGE_EXTRA_${name})
-	if(NOT name IN_LIST FW89_PACKAGE_NOTICES AND NOT extra)
+	get_property(files GLOBAL PROPERTY FW89_PACKAGE_RES_${name})
+	if(NOT name IN_LIST FW89_PACKAGE_NOTICES AND NOT extra AND NOT files)
 		set(${out} "${elf}" PARENT_SCOPE)
 		return()
 	endif()
 	set(res)
+	set(file_deps)
+	foreach(f IN LISTS files)
+		get_filename_component(base "${f}" NAME)
+		list(APPEND res --res "${base}=${f}")
+		list(APPEND file_deps "${f}")
+	endforeach()
 	set(lic "${dir}/obj/${name}/LICENSES.txt")
 	if(name IN_LIST FW89_PACKAGE_NOTICES)
-		set(res --res "LICENSES.txt=${lic}")
+		list(APPEND res --res "LICENSES.txt=${lic}")
 	endif()
 	add_custom_command(OUTPUT "${dir}/${name}.pkg89"
 		COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}/obj/${name}"
@@ -169,7 +176,7 @@ function(fw89_package_finish name elf version out)
 		COMMAND "${CMAKE_COMMAND}" -E rm -f "${dir}/${name}.elf"
 		COMMAND ${FW89_PYTHON} "${FW89_ROOT}/tools/sdk/fw89pkg.py" pkg -o "${dir}/${name}.pkg89"
 			--name ${name} --version ${version} ${res} "${elf}" ${extra}
-		DEPENDS "${elf}" ${extra} "${FW89_ROOT}/tools/licenses/licenses.toml"
+		DEPENDS "${elf}" ${extra} ${file_deps} "${FW89_ROOT}/tools/licenses/licenses.toml"
 			"${FW89_ROOT}/tools/licenses/gen_licenses.py" "${FW89_ROOT}/tools/sdk/fw89pkg.py"
 		COMMENT "Package ${name}.pkg89" VERBATIM)
 	set(${out} "${dir}/${name}.pkg89" PARENT_SCOPE)

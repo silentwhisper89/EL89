@@ -2120,6 +2120,9 @@ void ui_appmgr_init(void) {
 	ui_cjk_start();
 	ui_emoji_start();
 #endif
+#ifdef FW89_ICONS_PACKAGE
+	ui_icons_start();
+#endif
 #ifdef FW89_T9_PACKAGES
 	t9_start();
 #endif

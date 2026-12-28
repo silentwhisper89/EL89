@@ -1,14 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* The free 7cmOS icon packs, generated for the image. */
+/* The free 7cmOS icon packs, the files of the image's icons package. */
 #pragma once
 
 #include <stddef.h>
-#include <stdint.h>
 
-struct icon7_default {
-	const char *id;
-	const uint8_t *data;
-	size_t len;
-};
-
-extern const struct icon7_default icon7_defaults[];
+extern const char *const icon7_builtin_ids[];

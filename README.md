@@ -5,7 +5,7 @@ the stock desktop feel of the first EL89 builds, adds external content packs and
 real typography screen.
 
 The current source tree is **API 0.86 / firmware 0.86.2** (369 SDK functions). The EL71 image
-is 6 910 300 bytes (87.9 % of the firmware region). The three old applications
+is 6 553 948 bytes (83.3 % of the firmware region). The three old applications
 (NatICQ, FasoleyRadio and Telegram) are separate `.pkg89` packages and are **not** part of
 this repository; they are distributed by the project author. The 0.85 Telegram package adds a
 **Storage** screen; its cache and downloads can each be put on phone memory or the memory
@@ -18,9 +18,11 @@ optional `sdk-min`/`sdk-max` limits, the Save dialog shows the folder, a DNS fai
 program is now stored compressed in the image and inflated into RAM when an update starts.
 
 The working tree adds the focused-pack preview under the icon lists, dedicated **System icons**
-and **Icon set** list screens, pack information/options, and opening a `.7cicons` file from
-Files. Public API 0.86 adds `fw89_icon_theme_preview`, the pack details/export calls and
-built-in detection (369 functions).
+and **Icon set** list screens, pack information/options, opening a `.7cicons` file from Files,
+and the **icons** package: the nine free packs are files of a preinstalled `.pkg89` instead of
+firmware tables, and the image pins its library to reload after a store write. Public API 0.86
+adds `fw89_icon_theme_preview`, the pack details/export calls and built-in detection (369
+functions).
 
 0.86.1 completes the 7cmOS `.7cscheme` manager: user schemes are trialled for 15 s and kept
 only on confirmation, a new version of the scheme in use replaces its file only on Keep,
@@ -51,14 +53,15 @@ external `.sdt`; the theme pack itself is not part of this repository.
   the App Store's System updates. Open **App store** from the Apps left softkey or from
   **Extras → App store**; its catalog offers the newest version of each app that runs on the
   phone's SDK, with search, package downloads/installs and system updates.
-- The image includes S40v3 and the free 7cmOS-compatible `.7cicons` packs from Tango, Fluent
-  Emoji, Lucide and Pixelarticons. The four sets provide the application, system-icon and
-  status-bar groups each one has (see `assets/icons/packs/README.md`). More `.7cicons` packs
-  can be installed from the card with the existing icon-pack actions; an application pack's
-  animation frames play when a launcher icon gets focus. A pack's `fallback` names another
-  installed pack of its group or a 7cmOS `builtin.*` id for FW89's own icons; icons the pack
-  lacks come from that chain, then from S40v3 or the system glyph. The image's built-in packs
-  can't be replaced or deleted by a file. Each pack list shows a preview of the focused pack's
+- The base's preinstalled **icons** package carries the free 7cmOS-compatible `.7cicons` packs
+  from Tango, Fluent Emoji, Lucide and Pixelarticons, in the application, system and status-bar
+  groups each set has (see `assets/icons/packs/README.md`). The package is one of the image's
+  default packages; its `icons` library is pinned so installing or updating it reloads the packs.
+  More `.7cicons` packs can be installed from the card with the existing icon-pack actions; an
+  application pack's animation frames play when a launcher icon gets focus. A pack's `fallback`
+  names another installed pack of its group or a 7cmOS `builtin.*` id for FW89's own icons; icons
+  the pack lacks come from that chain, then from S40v3 or the system glyph. The image's own pack
+  ids can't be replaced or deleted by a file. Each pack list shows a preview of the focused pack's
   icons, including those supplied by its fallback chain; the System icons and Icon set groups are
   list screens. **Options** shows pack information and exports or deletes a user pack, and a
   `.7cicons` file opened in Files starts the same installer. The other legacy sets are installable
@@ -131,8 +134,9 @@ Delete theme row removes an installed pack directory or a standalone `.7cscheme`
 Export theme and Theme information are in the same screen. The first-party `.el89icons` and font packs are in
 [`content/`](content/README.md); the free `.7cicons` packs and their licences are in
 [`assets/icons/packs/`](assets/icons/packs/README.md). `.7cicons` packs install to
-`/data/Icons7`; the free packs of four sets ship in the image. Siemens `.sdt` themes and converted theme
-packs remain user-supplied (the converter is in `tools/el89theme/`).
+`/data/Icons7`; the base's default `icons` package carries the free packs at `/app/share/icons`,
+and a firmware-only update still uses old `/data/Icons7` copies of their ids. Siemens `.sdt`
+themes and converted theme packs remain user-supplied (the converter is in `tools/el89theme/`).
 
 ## Tools
 
@@ -145,8 +149,8 @@ packs remain user-supplied (the converter is in `tools/el89theme/`).
   existing pack, replace individual font slots, fill from a folder and save.
 - `tools/el89icons/build-legacy.py` — exports the retained Classic/Siemens menu and
   SX1/Nokia/Sony/7cmOS/SGOLD2 status artwork to `.el89icons` packs.
-- `tools/icon7/build-builtin.py` — regenerates the embedded nine-pack C table from
-  `assets/icons/packs/builtin/`.
+- `tools/icon7/build-builtin.py` — regenerates the list of the image's own pack ids from
+  `assets/icons/packs/builtin/`; the packs themselves become the `icons` package.
 - `tools/el89fonts/el89fontpack.py` — builds a `.el89font` from the UI TTF files.
 - `tools/el89theme/el89theme.py` — converts a Siemens `.sdt` to an `.el89theme` pack.
 

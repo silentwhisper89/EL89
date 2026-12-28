@@ -214,6 +214,10 @@ if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
 	set(FW89_CJK_PACKAGE ON)
 	set(FW89_T9_PACKAGES ON)
 endif()
+# The icon packs as the "icons" package's files; its library tells the UI when they are there.
+if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
+	set(FW89_ICONS_PACKAGE ON)
+endif()
 # Ogg Vorbis and AMR-WB in the "codecs" library package (D131; services/audiod/decoder).
 if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
 	set(FW89_DEC_LIBRARY ON)

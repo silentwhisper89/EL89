@@ -20,7 +20,12 @@
 #define ICON7_DIR      "/data/Icons7"
 #define ICON7_EXT      ".7cicons"
 #define ICON7_TMP      ICON7_DIR "/.icon7.tmp"
-#define ICON7_MARKER   ICON7_DIR "/.defaults"
+
+#ifdef FW89_ICONS_PACKAGE
+#ifndef ICONS_ROM_DIR
+#define ICONS_ROM_DIR "/app/share/icons"
+#endif
+#endif
 #define ICON7_PATH_LEN 160
 #define ICON7_KEY_LEN  96
 #define ICON7_STEP     8192
@@ -77,6 +82,14 @@ static void forget_images(enum icon7_group group, const char *id) {
 	}
 }
 
+void icon7_forget_all_images(void) {
+	while (images) {
+		struct icon7_image *im = images;
+		images = im->next;
+		free(im);
+	}
+}
+
 static bool ends_with(const char *s, const char *suffix) {
 	size_t n = strlen(s), m = strlen(suffix);
 	return n >= m && !strcmp(s + n - m, suffix);
@@ -89,21 +102,17 @@ static int compare_meta(const void *a, const void *b) {
 	return strcmp(x->id, y->id);
 }
 
-static void scan(void) {
-	DIR *dir = opendir(ICON7_DIR);
-	meta_count = 0;
-	if (!dir)
+static void scan_dir(const char *dir) {
+	DIR *d = opendir(dir);
+	if (!d)
 		return;
 	struct dirent *e;
-	while ((e = readdir(dir)) && meta_count < FW89_ICON_PACK_MAX) {
+	while ((e = readdir(d)) && meta_count < FW89_ICON_PACK_MAX) {
 		if (e->d_name[0] == '.' || !ends_with(e->d_name, ICON7_EXT))
 			continue;
 		char path[ICON7_PATH_LEN];
-		int n = snprintf(path, sizeof(path), "%s/%s", ICON7_DIR, e->d_name);
+		int n = snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
 		if (n < 0 || (size_t)n >= sizeof(path))
-			continue;
-		struct stat st;
-		if (stat(path, &st) || !S_ISREG(st.st_mode))
 			continue;
 		struct ui_pack *p = NULL;
 		if (ui_pack_open(path, &p))
@@ -127,38 +136,21 @@ static void scan(void) {
 		}
 		ui_pack_close(p);
 	}
-	closedir(dir);
+	closedir(d);
+}
+
+static void scan(void) {
+	meta_count = 0;
+#ifdef FW89_ICONS_PACKAGE
+	scan_dir(ICONS_ROM_DIR);
+#endif
+	scan_dir(ICON7_DIR);
 	qsort(metas, meta_count, sizeof(metas[0]), compare_meta);
 }
 
-/* The free packs ship in the image; put them into /data/Icons7 on first use or
-   when the image's set changes. A marker avoids rewriting them on every start. */
-static uint64_t defaults_hash(void) {
-	uint64_t h = 0xCBF29CE484222325ull;
-	for (const struct icon7_default *d = icon7_defaults; d->id; d++) {
-		for (const char *p = d->id; *p; p++)
-			h = (h ^ (uint8_t)*p) * 1099511628211ull;
-		h = (h ^ 0xffu) * 1099511628211ull;
-		for (size_t i = 0; i < d->len; i++)
-			h = (h ^ d->data[i]) * 1099511628211ull;
-	}
-	return h;
-}
-
-static bool defaults_current(uint64_t hash) {
-	char want[20], have[20];
-	snprintf(want, sizeof(want), "%016llx", (unsigned long long)hash);
-	int fd = open(ICON7_MARKER, O_RDONLY);
-	if (fd < 0)
-		return false;
-	ssize_t n = read(fd, have, sizeof(have));
-	close(fd);
-	return n > 0 && (size_t)n == strlen(want) && !memcmp(have, want, (size_t)n);
-}
-
 static bool default_id(const char *id) {
-	for (const struct icon7_default *d = icon7_defaults; d->id; d++)
-		if (!strcmp(d->id, id))
+	for (const char *const *d = icon7_builtin_ids; *d; d++)
+		if (!strcmp(*d, id))
 			return true;
 	return false;
 }
@@ -174,77 +166,10 @@ static int replace_file(const char *src, const char *dst) {
 	return rename(src, dst) ? -errno : 0;
 }
 
-static bool write_default(const struct icon7_default *d) {
-	char path[ICON7_PATH_LEN];
-	int n = snprintf(path, sizeof(path), "%s/%s%s", ICON7_DIR, d->id, ICON7_EXT);
-	if (n < 0 || (size_t)n >= sizeof(path))
-		return false;
-	int fd = open(ICON7_DIR "/.builtin.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0600);
-	if (fd < 0)
-		return false;
-	size_t done = 0;
-	int ret = 0;
-	while (done < d->len) {
-		ssize_t w = write(fd, d->data + done, d->len - done);
-		if (w < 0) {
-			if (errno == EINTR)
-				continue;
-			ret = -errno;
-			break;
-		}
-		if (!w) {
-			ret = -EIO;
-			break;
-		}
-		done += (size_t)w;
-	}
-	if (close(fd) && !ret)
-		ret = -errno;
-	if (!ret)
-		ret = replace_file(ICON7_DIR "/.builtin.tmp", path);
-	if (ret) {
-		unlink(ICON7_DIR "/.builtin.tmp");
-		return false;
-	}
-	return true;
-}
-
-static void write_defaults(void) {
-	if (mkdir(ICON7_DIR, 0755) && errno != EEXIST)
-		return;
-	uint64_t hash = defaults_hash();
-	bool refresh = !defaults_current(hash);
-	bool ok = true;
-	for (const struct icon7_default *d = icon7_defaults; d->id; d++) {
-		char path[ICON7_PATH_LEN];
-		int n = snprintf(path, sizeof(path), "%s/%s%s", ICON7_DIR, d->id, ICON7_EXT);
-		if (n < 0 || (size_t)n >= sizeof(path)) {
-			ok = false;
-			continue;
-		}
-		if (!refresh && !access(path, F_OK))
-			continue;
-		if (!write_default(d))
-			ok = false;
-	}
-	if (!ok)
-		return;
-	char marker[20];
-	snprintf(marker, sizeof(marker), "%016llx", (unsigned long long)hash);
-	int fd = open(ICON7_MARKER, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-	if (fd < 0)
-		return;
-	size_t len = strlen(marker);
-	if (write(fd, marker, len) != (ssize_t)len)
-		unlink(ICON7_MARKER);
-	close(fd);
-}
-
 void icon7_reload(void) {
 	close_opened();
 	meta_count = 0;
 	loaded = true;
-	write_defaults();
 	scan();
 }
 

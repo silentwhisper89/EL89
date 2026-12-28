@@ -80,6 +80,31 @@ if(FW89_ERASE_DRIVES)
 	target_sources(fw89_ui PRIVATE port/sgold_format.c port/erase_eta.c)
 endif()
 
+# The icon packs as the icons package's files; its library only tells the UI when they are there.
+if(FW89_ICONS_PACKAGE)
+	target_compile_definitions(fw89_ui PRIVATE FW89_ICONS_PACKAGE ICONS_ROM_DIR="/app/share/icons")
+	set(dir "${FW89_OUT}/packages")
+	set(elf "${dir}/obj/icons/icons.elf")
+	set(pkg "${FW89_PYTHON}" "${FW89_ROOT}/tools/sdk/fw89pkg.py")
+	fw89_package_title(icons title "Icon packs")
+	file(GLOB icon_packs CONFIGURE_DEPENDS "${FW89_ROOT}/assets/icons/packs/builtin/*.7cicons")
+	set_property(GLOBAL PROPERTY FW89_PACKAGE_RES_icons ${icon_packs})
+	add_custom_command(OUTPUT "${elf}"
+		COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}/obj/icons"
+		COMMAND ${pkg} cc --sdk "${FW89_OUT}/sdk" -Wall -Werror
+			-c "${CMAKE_CURRENT_SOURCE_DIR}/theme/icons_package.c" -o "${dir}/obj/icons/package.o"
+		COMMAND ${pkg} elf --sdk "${FW89_OUT}/sdk" --firmware ${title} -o "${elf}"
+			"${dir}/obj/icons/package.o"
+		DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/theme/icons_package.c" "${FW89_OUT}/sdk/include.stamp"
+			"${FW89_OUT}/sdk/exports.txt" "${FW89_OUT}/sdk/exports-firmware.txt"
+			"${FW89_ROOT}/tools/sdk/fw89pkg.py" "${FW89_ROOT}/sdk/elf/module.ld"
+		COMMENT "Package icons: icons.elf" VERBATIM)
+	fw89_package_finish(icons "${elf}" 1.0 final)
+	add_custom_target(fw89_package_icons DEPENDS "${final}")
+	add_dependencies(fw89_package_icons fw89_sdk_dir)
+	add_dependencies(fw89_packages fw89_package_icons)
+endif()
+
 # The CJK fallbacks' glyphs as the cjkfont package (FW89_CJK_PACKAGE, D131): a library of the
 # generated fonts, which the UI keeps open through the store (theme/cjk_font.c).
 if(FW89_CJK_PACKAGE)

@@ -14,6 +14,9 @@ generated from the upstream FW89 `assets/icons/packs/packs.toml` and its committ
 complete SVG sources, the sprite sheets and `tools/ui/icon_packs.py` are in the FW89 repository.
 The `LICENSE` and `PROVENANCE` files beside each set record the exact upstream packages.
 
-EL89 embeds the nine packs as C arrays in `ui/theme/icon7_builtin.c`. On first use it writes any
-missing file into `/data/Icons7`; from there they behave like installed `.7cicons` packs.
-`tools/icon7/build-builtin.py` regenerates the C file from the files in `builtin/`.
+The nine packs are files of the default **icons** package, installed by the board image as
+`/app/share/icons/fw89.*.7cicons`; the firmware keeps only their ids in
+`ui/theme/icon7_builtin.c`, so a pack with one of those ids cannot be replaced or deleted by a
+file. `tools/icon7/build-builtin.py` regenerates the id list. Installed user packs live in
+`/data/Icons7`; a firmware-only update without the package still uses old `/data/Icons7` copies
+of the built-in ids.

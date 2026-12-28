@@ -130,6 +130,9 @@ int32_t ui_icon_preview_height(const fw89_screen *s);
 void ui_icon_preview_build(fw89_screen *s);
 void ui_icon_preview_follow(fw89_screen *s);
 void ui_icon_preview_free(fw89_screen *s);
+/* The icons package's library: start at boot, follow its files after a store write. */
+void ui_icons_start(void);
+void ui_icons_follow(void);
 void ui_label_update(lv_obj_t *label, const char *text);
 void ui_icon_set(lv_obj_t *label, uint16_t icon);
 void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);

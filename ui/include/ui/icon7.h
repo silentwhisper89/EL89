@@ -17,8 +17,10 @@ struct icon7_animation {
 	bool mono;
 };
 
-/* Rescans /data/Icons7. */
+/* Rescans the icons package's pictures and /data/Icons7. */
 void icon7_reload(void);
+/* Drops every decoded picture: a package write may replace the files. */
+void icon7_forget_all_images(void);
 
 unsigned icon7_count(void);
 bool icon7_at(unsigned row, struct fw89_icon_theme *out);

@@ -275,24 +275,28 @@ when = "regular"
 [[component]]
 row = "Tango Icon Theme 0.8.90"
 name = "Tango icons"
+package = "icons"
 license = "Public domain"
 files = ["assets/icons/packs/tango/LICENSE"]
 
 [[component]]
 row = "Fluent Emoji (flat)"
 name = "Fluent Emoji"
+package = "icons"
 license = "MIT"
 files = ["assets/icons/packs/fluent-emoji/LICENSE"]
 
 [[component]]
 row = "Lucide 1.96.0 (`lucide-static`)"
 name = "Lucide"
+package = "icons"
 license = "ISC, MIT"
 files = ["assets/icons/packs/lucide/LICENSE"]
 
 [[component]]
 row = "Pixelarticons 2.4.2"
 name = "Pixelarticons"
+package = "icons"
 license = "MIT"
 files = ["assets/icons/packs/pixelarticons/LICENSE"]
 
