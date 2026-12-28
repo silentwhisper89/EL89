@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 364
+#define FW89_API_COUNT 365
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -379,6 +379,7 @@ struct fw89_api {
 	int (*fw89_theme_pack_install_to)(const char *path, bool card);
 	unsigned (*fw89_theme_user_count)(void);
 	int (*fw89_theme_user_delete)(unsigned index);
+	void (*fw89_icon_theme_preview)(struct fw89_screen *screen, enum fw89_icon_group group, fw89_icon_theme_row_fn pack);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -750,4 +751,5 @@ struct fw89_api {
 		fw89_theme_pack_install_to, \
 		fw89_theme_user_count, \
 		fw89_theme_user_delete, \
+		fw89_icon_theme_preview, \
 	}

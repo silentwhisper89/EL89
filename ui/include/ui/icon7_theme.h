@@ -11,3 +11,8 @@
 /* The picture of an FW89 icon from the selected 7c system/status pack, or NULL. */
 const lv_image_dsc_t *ui_icon7_system_image(uint16_t icon, unsigned size, bool *mono);
 const lv_image_dsc_t *ui_icon7_status_image(uint16_t icon, unsigned size, bool *mono);
+/* The same from an explicit pack id (for the pack preview). */
+const lv_image_dsc_t *ui_icon7_system_image_for(const char *pack, uint16_t icon, unsigned size,
+        bool *mono);
+const lv_image_dsc_t *ui_icon7_status_image_for(const char *pack, uint16_t icon, unsigned size,
+        bool *mono);

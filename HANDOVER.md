@@ -8,9 +8,11 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.85**, firmware **0.86.2**, **364** public SDK functions.
-- Image: 6 672 724 bytes (84.8 % of the firmware region) in the 0.86.2 build. The
-  0.86.1 image was 6 697 300 bytes, 0.86.0 was 6 689 108 bytes and 0.85.4 was 6 426 916 bytes.
+- EL71 base: **API 0.86**, firmware **0.86.2** (development; the next release is 0.87.0), **365**
+  public SDK functions.
+- Working-tree image: 6 906 204 bytes (87.8 % of the firmware region). The 0.86.2 image was
+  6 672 724 bytes (84.8 %); 0.86.1 was 6 697 300 bytes, 0.86.0 was 6 689 108 bytes and 0.85.4
+  was 6 426 916 bytes.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
   changes since then are additive. The Telegram package is rebuilt for 0.85 with its
   Storage setting.
@@ -89,8 +91,7 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   `ui_status_icon` draws `status.<name>` pictures in the status bar. Selecting a 7c status pack
   resets the legacy signal/battery art to S40v3. `icon7.c` scans every group,
   `ui/theme/icon7_names.inc` maps the 88 `FW89_ICON_*` names to 7cmOS keys, and Settings →
-  Display → Icons has the System icons sheet; the status sheet is under Display → Status bar →
-  Icon set.
+  Display → Icons → System icons and Display → Status bar → Icon set are list screens.
 - Pack fallback: `icon7.c` keeps the manifest's `fallback` id in its metadata.
   `icon7_image_group` and `icon7_animation_group` follow installed same-group packs and stop at
   a 7cmOS `builtin.*` id; a still picture in the pack stops the animation fallback. The final
@@ -102,6 +103,12 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - The `/data` filesystem's `rename` does not replace an existing file (`errno` EEXIST), so
   `icon7.c`'s `replace_file()` unlinks the destination before renaming. Both user-pack
   replacement and the embedded-default refresh use it.
+- Icon-pack preview: `ui/theme/icon_preview.c` builds a strip under a pack list. Settings calls
+  the new public `fw89_icon_theme_preview(screen, group, row_fn)` (API 0.86) after `fw89_list()`;
+  the list reserves the strip's height, `ui_icon_preview_follow()` waits 120 ms after the focus
+  rests, then one callback decodes and draws the focused pack's icons with the same fallback
+  chain. The app, system and status lists use it. The old system/status sheets are now the
+  `system-icons` and `status-icons` screens.
 
 ### Fonts and typography
 
@@ -125,7 +132,7 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   retesting hinting.
 - Public APIs added for this: title/clock family, text size, smoothing, hinting,
   `fw89_font_pack_install`, `fw89_font_available`, and the animations switch. The API count is
-  now 364 (361 in 0.84).
+  now 365 (364 in 0.86.2, 361 in 0.84).
 - Font files are loaded from `/data/Fonts` into a small RAM cache; installed files work as
   soon as the family is selected. Replacing a family that is already in the cache takes effect
   after a restart (there is no uninstall UI).
@@ -181,7 +188,7 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   uses the full palette; `relief()` classifies the new selection/panel tokens so the glossy
   selection and bar gradients stay. The core header, status bar, soft bar, list, menu, dialog
   and input widgets use their component tokens. The old `theme_aliases.h` token-to-root table
-  is gone. Public API remains 0.85 with 364 functions.
+  is gone. Public API is 0.86 with 365 functions (the preview call was added).
 
 ### Equalizer headroom
 
@@ -243,8 +250,10 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   update test passes. No public API change (364 functions, API 0.85). Image: 6 689 108 bytes.
 - 0.86.1: completed the `.7cscheme` manager described above; image 6 697 300 bytes (85.2 %).
   No public API change.
-- 0.86.2 (current): App Store SDK-compatible version selection and package SDK limits, the
+- 0.86.2: App Store SDK-compatible version selection and package SDK limits, the
   directly applicable App Store fixes, and the compressed updater program. No public API change.
+- 0.87.0 (development): public API 0.86 (365 functions), the focused-pack preview and the
+  icon-group list screens. Firmware version and final image size follow when the release is cut.
   Image: 6 672 724 bytes (84.8 %).
 
 ## Tests done in the emulator
@@ -318,11 +327,12 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   remain in the source because `build-legacy.py` uses them to regenerate packs. The generated
   `.el89icons` packs are checked in at `content/icons/`; the standard font pack is
   `content/fonts/`.
-- Application `.7cicons` frame animations, pack fallback chains and the built-in application,
-  system and status-bar packs are ported. Icon-pack preview and the pack information/options
-  screens, installing a pack from Files, and opening a `.7cscheme` from Files with the
-  pre-install details screen remain open work. The `.7cscheme` manager screens are ported and
-  the full 7cmOS token resolver is in use.
+- Application `.7cicons` frame animations, pack fallback chains, the built-in application,
+  system and status-bar packs, the focused-pack preview and the System icons / Icon set list
+  screens are ported. The pack information/options screens, installing an icon pack from Files,
+  the icon package split, and opening a `.7cscheme` from Files with the pre-install details
+  screen remain open work. The `.7cscheme` manager screens are ported and the full 7cmOS token
+  resolver is in use.
 - The App Store host could not be resolved in the development environment, so online
   catalog, package downloads and in-store system updates were not tested. The App Store UI
   and the `.upd89` updater were verified separately.
@@ -331,9 +341,9 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   the 15 s trial; there are no separate preview pages.
 - Font packs remain data packs with no uninstall UI; theme packs can now be deleted from
   Settings. The app packages are distributed separately.
-- The next release also contains the LVGL long-word fix, the full theme-token resolver and the
-  expanded `.7cicons` support (all groups, fallback chains and built-in packs). Still not
-  merged: newer FW89's image-layout/slot/package restructure, the icon package split and
-  icon-pack preview, and the large SGOLD/Bluetooth/FFmpeg work. The remaining gaps above are
-  unchanged.
+- The next release contains the LVGL long-word fix, the full theme-token resolver, the
+  expanded `.7cicons` support (all groups, fallback chains, built-in packs and focused-pack
+  preview), and the new public API 0.86 preview call. Still not merged: newer FW89's
+  image-layout/slot/package restructure, the icon package split, and the large
+  SGOLD/Bluetooth/FFmpeg work. The remaining gaps above are unchanged.
 - Full handover includes private development notes; only this sanitized version is public.

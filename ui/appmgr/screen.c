@@ -60,6 +60,7 @@ static void clear_record(fw89_screen *s) {
 	s->title_data = false;
 	s->wall = s->noclock = s->full = s->nopad = false;
 	ui_panel_free(s);
+	ui_icon_preview_free(s);
 }
 
 void ui_screen_refresh_softkeys(fw89_screen *s) {

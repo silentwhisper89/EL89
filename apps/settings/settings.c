@@ -1217,7 +1217,6 @@ static bool icons_import_done(fw89_screen *s, const char *path, void *ctx) {
 
 #define SYSTEM_PACK_MAX 48
 static char system_pack_names[SYSTEM_PACK_MAX][96];
-static const char *system_pack_ptrs[SYSTEM_PACK_MAX + 1];
 static unsigned system_pack_count;
 
 static void system_active_name(char *buf, size_t len) {
@@ -1239,17 +1238,13 @@ static void system_pack_names_fill(void) {
 		count = SYSTEM_PACK_MAX;
 	for (unsigned i = 0; i < count; i++) {
 		struct fw89_icon_theme info;
-		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info)) {
+		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info))
 			snprintf(system_pack_names[i], sizeof(system_pack_names[i]), "%s",
 			        info.name);
-			system_pack_ptrs[i] = system_pack_names[i];
-		} else {
+		else
 			system_pack_names[i][0] = 0;
-			system_pack_ptrs[i] = system_pack_names[i];
-		}
 	}
 	system_pack_count = count;
-	system_pack_ptrs[count] = fw89_tr("settings.iconpack_install");
 }
 
 static bool system_import_done(fw89_screen *s, const char *path, void *ctx) {
@@ -1264,10 +1259,59 @@ static bool system_import_done(fw89_screen *s, const char *path, void *ctx) {
 	return true;
 }
 
-static void system_icon_chosen(fw89_screen *s, int index) {
-	if (index < 0)
+static const char *system_pack_id(fw89_screen *s, unsigned row) {
+	(void)s;
+	static char id[64];
+	struct fw89_icon_theme info;
+	if (row < system_pack_count) {
+		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, row, &info)) {
+			snprintf(id, sizeof(id), "%s", info.id);
+			return id;
+		}
+		return "";
+	}
+	for (unsigned i = 0; i < system_pack_count; i++)
+		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info) && info.active) {
+			snprintf(id, sizeof(id), "%s", info.id);
+			return id;
+		}
+	return "";
+}
+
+static void system_pack_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	if (i >= system_pack_count) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_FILE;
+		r->label = fw89_tr("settings.iconpack_install");
+		r->tail = FW89_TAIL_NEXT;
 		return;
-	if ((unsigned)index >= system_pack_count) {
+	}
+	struct fw89_icon_theme info;
+	if (!fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info)) {
+		r->icon = FW89_ICON_NONE;
+		return;
+	}
+	radio(r, system_pack_names[i], info.active);
+}
+
+static void system_packs_build(fw89_screen *s) {
+	system_pack_names_fill();
+	unsigned focus = 0;
+	struct fw89_icon_theme info;
+	for (unsigned i = 0; i < system_pack_count; i++)
+		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info) && info.active) {
+			focus = i;
+			break;
+		}
+	fw89_title(s, fw89_tr("settings.system_icons"));
+	fw89_list(s, system_pack_count + 1, FW89_ROW_SINGLE, system_pack_row, focus);
+	fw89_icon_theme_preview(s, FW89_SYSTEM_ICONS, system_pack_id);
+	back_softkeys(s, false);
+}
+
+static void system_packs_activate(fw89_screen *s, unsigned row) {
+	if (row >= system_pack_count) {
 		struct fw89_folder_pick pick = {
 		        .title = fw89_tr("settings.iconpack_install"),
 		        .start = "/card",
@@ -1277,23 +1321,13 @@ static void system_icon_chosen(fw89_screen *s, int index) {
 		return;
 	}
 	struct fw89_icon_theme info;
-	if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, (unsigned)index, &info) &&
+	if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, row, &info) &&
 	        fw89_icon_theme_select(FW89_SYSTEM_ICONS, info.id))
 		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
 }
 
-static void system_sheet(fw89_screen *s) {
-	system_pack_names_fill();
-	unsigned selected = 0;
-	struct fw89_icon_theme info;
-	for (unsigned i = 0; i < system_pack_count; i++)
-		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info) && info.active) {
-			selected = i;
-			break;
-		}
-	fw89_sheet(s, fw89_tr("settings.system_icons"), system_pack_ptrs,
-	        system_pack_count + 1, selected, system_icon_chosen);
-}
+static const struct fw89_screen_def system_packs_def = {
+        .id = "system-icons", .build = system_packs_build, .activate = system_packs_activate};
 
 static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
@@ -1329,7 +1363,7 @@ static void icons_activate(fw89_screen *s, unsigned row) {
 	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
 	struct fw89_icon_theme info;
 	if (row == count) {
-		system_sheet(s);
+		fw89_screen_push(fw89_screen_app(s), &system_packs_def, NULL);
 		return;
 	}
 	if (row > count) {
@@ -1346,6 +1380,20 @@ static void icons_activate(fw89_screen *s, unsigned row) {
 		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
 }
 
+static const char *icons_pack_id(fw89_screen *s, unsigned row) {
+	(void)s;
+	static char id[64];
+	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
+	if (row < count) {
+		struct fw89_icon_theme info;
+		if (fw89_icon_theme_at(FW89_APP_ICONS, row, &info)) {
+			snprintf(id, sizeof(id), "%s", info.id);
+			return id;
+		}
+	}
+	return "inherit";
+}
+
 static void icons_build(fw89_screen *s) {
 	struct fw89_icon_theme info;
 	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
@@ -1357,6 +1405,7 @@ static void icons_build(fw89_screen *s) {
 		}
 	fw89_title(s, fw89_tr("settings.icons"));
 	fw89_list(s, count + 2, -1, icons_row, focus);
+	fw89_icon_theme_preview(s, FW89_APP_ICONS, icons_pack_id);
 	back_softkeys(s, false);
 }
 
@@ -1365,7 +1414,6 @@ static const struct fw89_screen_def icons_def = {
 
 #define STATUS_PACK_MAX 48
 static char status_pack_names[STATUS_PACK_MAX][96];
-static const char *status_pack_ptrs[STATUS_PACK_MAX + 1];
 static unsigned status_pack_count;
 
 static void status_pack_names_fill(void) {
@@ -1374,16 +1422,13 @@ static void status_pack_names_fill(void) {
 		count = STATUS_PACK_MAX;
 	for (unsigned i = 0; i < count; i++) {
 		struct fw89_icon_theme info;
-		if (fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info)) {
-			snprintf(status_pack_names[i], sizeof(status_pack_names[i]), "%s", info.name);
-			status_pack_ptrs[i] = status_pack_names[i];
-		} else {
+		if (fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info))
+			snprintf(status_pack_names[i], sizeof(status_pack_names[i]), "%s",
+			        info.name);
+		else
 			status_pack_names[i][0] = 0;
-			status_pack_ptrs[i] = status_pack_names[i];
-		}
 	}
 	status_pack_count = count;
-	status_pack_ptrs[count] = fw89_tr("settings.iconpack_install");
 }
 
 static const char *const status_bg_keys[] = {"settings.statusbar_bg_auto",
@@ -1443,10 +1488,59 @@ static bool status_import_done(fw89_screen *s, const char *path, void *ctx) {
 	return true;
 }
 
-static void status_icon_chosen(fw89_screen *s, int index) {
-	if (index < 0)
+static const char *status_pack_id(fw89_screen *s, unsigned row) {
+	(void)s;
+	static char id[64];
+	struct fw89_icon_theme info;
+	if (row < status_pack_count) {
+		if (fw89_icon_theme_at(FW89_STATUS_ICONS, row, &info)) {
+			snprintf(id, sizeof(id), "%s", info.id);
+			return id;
+		}
+		return "";
+	}
+	for (unsigned i = 0; i < status_pack_count; i++)
+		if (fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info) && info.active) {
+			snprintf(id, sizeof(id), "%s", info.id);
+			return id;
+		}
+	return "";
+}
+
+static void status_pack_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	if (i >= status_pack_count) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_FILE;
+		r->label = fw89_tr("settings.iconpack_install");
+		r->tail = FW89_TAIL_NEXT;
 		return;
-	if ((unsigned)index >= status_pack_count) {
+	}
+	struct fw89_icon_theme info;
+	if (!fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info)) {
+		r->icon = FW89_ICON_NONE;
+		return;
+	}
+	radio(r, status_pack_names[i], info.active);
+}
+
+static void status_packs_build(fw89_screen *s) {
+	status_pack_names_fill();
+	unsigned focus = 0;
+	struct fw89_icon_theme info;
+	for (unsigned i = 0; i < status_pack_count; i++)
+		if (fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info) && info.active) {
+			focus = i;
+			break;
+		}
+	fw89_title(s, fw89_tr("settings.statusbar_icons"));
+	fw89_list(s, status_pack_count + 1, FW89_ROW_SINGLE, status_pack_row, focus);
+	fw89_icon_theme_preview(s, FW89_STATUS_ICONS, status_pack_id);
+	back_softkeys(s, false);
+}
+
+static void status_packs_activate(fw89_screen *s, unsigned row) {
+	if (row >= status_pack_count) {
 		struct fw89_folder_pick pick = {
 		        .title = fw89_tr("settings.iconpack_install"),
 		        .start = "/card",
@@ -1456,10 +1550,13 @@ static void status_icon_chosen(fw89_screen *s, int index) {
 		return;
 	}
 	struct fw89_icon_theme info;
-	if (fw89_icon_theme_at(FW89_STATUS_ICONS, (unsigned)index, &info) &&
+	if (fw89_icon_theme_at(FW89_STATUS_ICONS, row, &info) &&
 	        fw89_icon_theme_select(FW89_STATUS_ICONS, info.id))
 		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
 }
+
+static const struct fw89_screen_def status_packs_def = {
+        .id = "status-icons", .build = status_packs_build, .activate = status_packs_activate};
 
 static void status_active_name(char *buf, size_t len) {
 	if (!buf || !len)
@@ -1500,16 +1597,7 @@ static void status_build(fw89_screen *s) {
 
 static void status_activate(fw89_screen *s, unsigned row) {
 	if (!row) {
-		status_pack_names_fill();
-		unsigned selected = 0;
-		struct fw89_icon_theme info;
-		for (unsigned i = 0; i < status_pack_count; i++)
-			if (fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info) && info.active) {
-				selected = i;
-				break;
-			}
-		fw89_sheet(s, fw89_tr("settings.statusbar_icons"), status_pack_ptrs,
-		        status_pack_count + 1, selected, status_icon_chosen);
+		fw89_screen_push(fw89_screen_app(s), &status_packs_def, NULL);
 		return;
 	}
 	fw89_screen_push(fw89_screen_app(s), &status_bg_def, NULL);

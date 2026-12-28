@@ -42,7 +42,7 @@ The built-in app in apps/market uses the browser's HTTP worker with the
 SDK's TLS client. It contacts https://fw89-store.siepatch.dev only. The
 server project is fw89-swouta. The service uses schema 1.
 
-- GET `/v1/apps?platform=PLATFORM&sdk=0.85&page=1&limit=10&q=TEXT` returns apps
+- GET `/v1/apps?platform=PLATFORM&sdk=0.86&page=1&limit=10&q=TEXT` returns apps
   and the total number of matches. `sdk` is the phone's `FW89_API_VERSION`. The
   server answers with the newest version of each app that runs on it, and leaves out
   apps with none ([limits](../sdk/guide.md#sdk-versions-in-the-app-store)).

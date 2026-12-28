@@ -917,6 +917,21 @@ lv_obj_t *ui_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum 
 	return l;
 }
 
+lv_obj_t *ui_icon_own(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum ui_color c) {
+	lv_obj_t *l = lv_label_create(parent);
+	lv_obj_set_style_text_font(l, icon_fonts[size], 0);
+	ui_set_text_color(l, c, LV_OPA_COVER);
+	lv_obj_set_size(l, icon_px[size], icon_px[size]);
+	lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+	char s[5] = {0};
+	if ((icon & 0x3FFu) < FW89_ICON_COUNT) {
+		uint32_t cp = (icon & FW89_ICON_FILL ? 0xE100u : 0xE000u) + (icon & 0x3FFu);
+		tx_utf8_encode(cp, s);
+	}
+	ui_label_update(l, s);
+	return l;
+}
+
 lv_obj_t *ui_status_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size,
         enum ui_color c) {
 	lv_obj_t *l = ui_icon(parent, FW89_ICON_NONE, size, c);

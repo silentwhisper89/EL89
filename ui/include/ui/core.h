@@ -122,6 +122,14 @@ void ui_label_wrap(lv_obj_t *label, int max_lines);
 lv_obj_t *ui_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum ui_color c);
 lv_obj_t *ui_status_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size,
         enum ui_color c);
+/* FW89's own glyph, without an icon pack's picture. */
+lv_obj_t *ui_icon_own(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum ui_color c);
+/* The icon-pack preview strip: its height, its body object, following the list focus and
+   freeing it with the screen. */
+int32_t ui_icon_preview_height(const fw89_screen *s);
+void ui_icon_preview_build(fw89_screen *s);
+void ui_icon_preview_follow(fw89_screen *s);
+void ui_icon_preview_free(fw89_screen *s);
 void ui_label_update(lv_obj_t *label, const char *text);
 void ui_icon_set(lv_obj_t *label, uint16_t icon);
 void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
@@ -338,6 +346,8 @@ struct ui_panel {
 	unsigned n, cap;
 };
 
+struct ui_icon_preview;
+
 struct fw89_screen {
 	const struct fw89_screen_def *def;
 	void *ctx;
@@ -352,6 +362,7 @@ struct fw89_screen {
 	enum ui_body body;
 	struct ui_list_state list;
 	char *list_path; /* the path line above the list (fw89_list_path) */
+	struct ui_icon_preview *preview; /* the strip under a pack list */
 	char *text; /* text view; empty state line */
 	char *hint; /* empty state hint */
 	uint16_t empty_icon;

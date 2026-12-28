@@ -397,6 +397,16 @@ const lv_image_dsc_t *ui_icon7_status_image(uint16_t icon, unsigned size, bool *
 	return icon7_pack_icon(ICON7_STATUS, active_status7, icon, size, mono);
 }
 
+const lv_image_dsc_t *ui_icon7_system_image_for(const char *pack, uint16_t icon, unsigned size,
+        bool *mono) {
+	return icon7_pack_icon(ICON7_SYSTEM, pack, icon, size, mono);
+}
+
+const lv_image_dsc_t *ui_icon7_status_image_for(const char *pack, uint16_t icon, unsigned size,
+        bool *mono) {
+	return icon7_pack_icon(ICON7_STATUS, pack, icon, size, mono);
+}
+
 static const char *icon_semantic(const char *id) {
 	if (!strcmp(id, "messages"))
 		return "sms";
