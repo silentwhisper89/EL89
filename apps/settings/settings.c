@@ -1215,11 +1215,102 @@ static bool icons_import_done(fw89_screen *s, const char *path, void *ctx) {
 	return true;
 }
 
+#define SYSTEM_PACK_MAX 48
+static char system_pack_names[SYSTEM_PACK_MAX][96];
+static const char *system_pack_ptrs[SYSTEM_PACK_MAX + 1];
+static unsigned system_pack_count;
+
+static void system_active_name(char *buf, size_t len) {
+	if (!buf || !len)
+		return;
+	buf[0] = 0;
+	unsigned count = fw89_icon_theme_count(FW89_SYSTEM_ICONS);
+	struct fw89_icon_theme info;
+	for (unsigned i = 0; i < count; i++)
+		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info) && info.active) {
+			snprintf(buf, len, "%s", info.name);
+			return;
+		}
+}
+
+static void system_pack_names_fill(void) {
+	unsigned count = fw89_icon_theme_count(FW89_SYSTEM_ICONS);
+	if (count > SYSTEM_PACK_MAX)
+		count = SYSTEM_PACK_MAX;
+	for (unsigned i = 0; i < count; i++) {
+		struct fw89_icon_theme info;
+		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info)) {
+			snprintf(system_pack_names[i], sizeof(system_pack_names[i]), "%s",
+			        info.name);
+			system_pack_ptrs[i] = system_pack_names[i];
+		} else {
+			system_pack_names[i][0] = 0;
+			system_pack_ptrs[i] = system_pack_names[i];
+		}
+	}
+	system_pack_count = count;
+	system_pack_ptrs[count] = fw89_tr("settings.iconpack_install");
+}
+
+static bool system_import_done(fw89_screen *s, const char *path, void *ctx) {
+	(void)s;
+	if (fw89_icon_theme_install(FW89_SYSTEM_ICONS, path)) {
+		fw89_toast(fw89_tr("settings.iconpack_bad"), FW89_ICON_WARNING);
+		return false;
+	}
+	fw89_toast(fw89_tr("settings.iconpack_installed"), FW89_ICON_CHECK_CIRCLE);
+	if (ctx)
+		fw89_screen_rebuild(ctx);
+	return true;
+}
+
+static void system_icon_chosen(fw89_screen *s, int index) {
+	if (index < 0)
+		return;
+	if ((unsigned)index >= system_pack_count) {
+		struct fw89_folder_pick pick = {
+		        .title = fw89_tr("settings.iconpack_install"),
+		        .start = "/card",
+		        .done = system_import_done,
+		};
+		fw89_file_pick(fw89_screen_app(s), &pick, s);
+		return;
+	}
+	struct fw89_icon_theme info;
+	if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, (unsigned)index, &info) &&
+	        fw89_icon_theme_select(FW89_SYSTEM_ICONS, info.id))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void system_sheet(fw89_screen *s) {
+	system_pack_names_fill();
+	unsigned selected = 0;
+	struct fw89_icon_theme info;
+	for (unsigned i = 0; i < system_pack_count; i++)
+		if (fw89_icon_theme_at(FW89_SYSTEM_ICONS, i, &info) && info.active) {
+			selected = i;
+			break;
+		}
+	fw89_sheet(s, fw89_tr("settings.system_icons"), system_pack_ptrs,
+	        system_pack_count + 1, selected, system_icon_chosen);
+}
+
 static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
 	static char names[96][96];
 	struct fw89_icon_theme info;
-	if (i >= fw89_icon_theme_count(FW89_APP_ICONS)) {
+	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
+	if (i == count) {
+		static char system_sub[96];
+		system_active_name(system_sub, sizeof(system_sub));
+		r->kind = FW89_ROW_DOUBLE;
+		r->tail = FW89_TAIL_NEXT;
+		r->icon = FW89_ICON_SQUARES_FOUR;
+		r->label = fw89_tr("settings.system_icons");
+		r->sub = system_sub;
+		return;
+	}
+	if (i > count) {
 		r->kind = FW89_ROW_SINGLE;
 		r->icon = FW89_ICON_FILE;
 		r->label = fw89_tr("settings.iconpack_install");
@@ -1237,7 +1328,11 @@ static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 static void icons_activate(fw89_screen *s, unsigned row) {
 	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
 	struct fw89_icon_theme info;
-	if (row >= count) {
+	if (row == count) {
+		system_sheet(s);
+		return;
+	}
+	if (row > count) {
 		struct fw89_folder_pick pick = {
 		        .title = fw89_tr("settings.iconpack_install"),
 		        .start = "/card",
@@ -1261,7 +1356,7 @@ static void icons_build(fw89_screen *s) {
 			break;
 		}
 	fw89_title(s, fw89_tr("settings.icons"));
-	fw89_list(s, count + 1, -1, icons_row, focus);
+	fw89_list(s, count + 2, -1, icons_row, focus);
 	back_softkeys(s, false);
 }
 
@@ -1360,8 +1455,23 @@ static void status_icon_chosen(fw89_screen *s, int index) {
 		fw89_file_pick(fw89_screen_app(s), &pick, s);
 		return;
 	}
-	if (fw89_statusbar_icon_select((unsigned)index))
+	struct fw89_icon_theme info;
+	if (fw89_icon_theme_at(FW89_STATUS_ICONS, (unsigned)index, &info) &&
+	        fw89_icon_theme_select(FW89_STATUS_ICONS, info.id))
 		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void status_active_name(char *buf, size_t len) {
+	if (!buf || !len)
+		return;
+	buf[0] = 0;
+	unsigned count = fw89_icon_theme_count(FW89_STATUS_ICONS);
+	struct fw89_icon_theme info;
+	for (unsigned i = 0; i < count; i++)
+		if (fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info) && info.active) {
+			snprintf(buf, len, "%s", info.name);
+			return;
+		}
 }
 
 static void status_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
@@ -1370,11 +1480,7 @@ static void status_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	r->tail = FW89_TAIL_NEXT;
 	if (!i) {
 		static char status_sub[96];
-		unsigned pack = fw89_statusbar_icon_selected();
-		struct fw89_icon_theme info;
-		status_sub[0] = 0;
-		if (fw89_icon_theme_at(FW89_STATUS_ICONS, pack, &info))
-			snprintf(status_sub, sizeof(status_sub), "%s", info.name);
+		status_active_name(status_sub, sizeof(status_sub));
 		r->icon = FW89_ICON_DEVICE_MOBILE;
 		r->label = fw89_tr("settings.statusbar_icons");
 		r->sub = status_sub;
@@ -1395,9 +1501,13 @@ static void status_build(fw89_screen *s) {
 static void status_activate(fw89_screen *s, unsigned row) {
 	if (!row) {
 		status_pack_names_fill();
-		unsigned selected = fw89_statusbar_icon_selected();
-		if (selected >= status_pack_count)
-			selected = 0;
+		unsigned selected = 0;
+		struct fw89_icon_theme info;
+		for (unsigned i = 0; i < status_pack_count; i++)
+			if (fw89_icon_theme_at(FW89_STATUS_ICONS, i, &info) && info.active) {
+				selected = i;
+				break;
+			}
 		fw89_sheet(s, fw89_tr("settings.statusbar_icons"), status_pack_ptrs,
 		        status_pack_count + 1, selected, status_icon_chosen);
 		return;

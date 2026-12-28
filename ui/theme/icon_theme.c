@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <fw89/icons.h>
 #include <fw89/icons_theme.h>
 #include <fw89/settings.h>
 #include <fw89/statusbar.h>
@@ -16,6 +17,15 @@
 #include "ui/core.h"
 #include "ui/icon7.h"
 #include "ui/icon_packages.h"
+
+/* The name 7cmOS gives each FW89 icon: FW89_ICON_GEAR_SIX is system.gear-six. */
+static const char *const icon7_names[] = {
+#include "icon7_names.inc"
+};
+_Static_assert(sizeof(icon7_names) / sizeof(icon7_names[0]) == FW89_ICON_COUNT,
+        "icon7_names.inc lags sdk/include/fw89/icons.h");
+
+#define ICON7_SYSTEM_DEFAULT "builtin.s40v3.system"
 
 struct icon_pack {
 	const char *id;
@@ -35,6 +45,8 @@ static const struct icon_pack status_packs[UI_STATUS_BUILTIN_COUNT] = {
 
 static unsigned active_pack;
 static char active_external[64];
+static char active_system[FW89_ICON_PACK_ID_MAX];
+static char active_status7[FW89_ICON_PACK_ID_MAX];
 
 static int pack_index(const char *id) {
 	if (!id)
@@ -57,31 +69,48 @@ static int status_index(const char *id) {
 bool ui_icon_pack_exists(enum fw89_icon_group group, const char *id) {
 	if (group == FW89_APP_ICONS)
 		return pack_index(id) >= 0 || ui_icon_packs_exists_kind(1, id);
+	if (group == FW89_SYSTEM_ICONS)
+		return id && (!strcmp(id, ICON7_SYSTEM_DEFAULT) || icon7_exists_group(ICON7_SYSTEM, id));
 	if (group == FW89_STATUS_ICONS)
 		return status_index(id) >= 0 || ui_icon_packs_exists_kind(2, id);
 	return false;
 }
 
 const char *ui_icon_selection(enum fw89_icon_group group) {
-	if (group != FW89_APP_ICONS)
-		return "inherit";
-	return active_external[0] ? active_external : packs[active_pack].id;
+	if (group == FW89_APP_ICONS)
+		return active_external[0] ? active_external : packs[active_pack].id;
+	if (group == FW89_SYSTEM_ICONS)
+		return active_system[0] ? active_system : ICON7_SYSTEM_DEFAULT;
+	return "inherit";
 }
 
 static const struct fw89_setting icon_keys[] = {
         {1, FW89_SETTING_STR, "apps", 0, 64, 0, "builtin.s40v3.menu"},
+        {2, FW89_SETTING_STR, "system", 0, 64, 0, ""},
+        {3, FW89_SETTING_STR, "status7", 0, 64, 0, ""},
 };
 static const struct fw89_settings_def icon_def = {
-        .name = "ui-icon-theme", .version = 1, .keys = icon_keys, .count = 1};
+        .name = "ui-icon-theme", .version = 1, .keys = icon_keys, .count = 3};
 
 void ui_icon_themes_restore(void) {
 	ui_icon_packs_load();
 	fw89_settings *st = fw89_settings_open(&icon_def);
 	if (!st)
 		return;
-	char id[64] = {0};
+	char id[64] = {0}, system[FW89_ICON_PACK_ID_MAX] = {0};
+	char status7[FW89_ICON_PACK_ID_MAX] = {0};
 	fw89_settings_get_str(st, 1, id, sizeof(id));
+	fw89_settings_get_str(st, 2, system, sizeof(system));
+	fw89_settings_get_str(st, 3, status7, sizeof(status7));
 	fw89_settings_close(st);
+	active_system[0] = 0;
+	if (icon7_exists_group(ICON7_SYSTEM, system) &&
+	        !icon7_preload_group(ICON7_SYSTEM, system))
+		snprintf(active_system, sizeof(active_system), "%s", system);
+	active_status7[0] = 0;
+	if (icon7_exists_group(ICON7_STATUS, status7) &&
+	        !icon7_preload_group(ICON7_STATUS, status7))
+		snprintf(active_status7, sizeof(active_status7), "%s", status7);
 	/* Old built-in selections map to the replacement packs.  Glyph now falls back to S40. */
 	if (!strcmp(id, "builtin.glyph"))
 		snprintf(id, sizeof(id), "%s", "builtin.s40v3.menu");
@@ -102,26 +131,49 @@ void ui_icon_themes_restore(void) {
 	}
 }
 
-static int store_selection(const char *id) {
+static int store_key(uint16_t key, const char *id) {
 	fw89_settings *st = fw89_settings_open(&icon_def);
 	if (!st)
 		return -errno ? -errno : -EIO;
-	int rc = fw89_settings_set_str(st, 1, id);
+	int rc = fw89_settings_set_str(st, key, id);
 	fw89_settings_close(st);
 	return rc;
+}
+
+static int store_selection(const char *id) {
+	return store_key(1, id);
 }
 
 unsigned fw89_icon_theme_count(enum fw89_icon_group group) {
 	if (group == FW89_APP_ICONS)
 		return (unsigned)PACK_COUNT + ui_icon_packs_count_kind(1);
+	if (group == FW89_SYSTEM_ICONS)
+		return 1 + icon7_count_group(ICON7_SYSTEM);
 	if (group == FW89_STATUS_ICONS)
-		return (unsigned)STATUS_PACK_COUNT + ui_icon_packs_count_kind(2);
+		return (unsigned)STATUS_PACK_COUNT + ui_icon_packs_count_kind(2) +
+		       icon7_count_group(ICON7_STATUS);
 	return 0;
 }
 
 bool fw89_icon_theme_at(enum fw89_icon_group group, unsigned row, struct fw89_icon_theme *out) {
 	if (!out)
 		return false;
+	if (group == FW89_SYSTEM_ICONS) {
+		if (!row) {
+			memset(out, 0, sizeof(*out));
+			snprintf(out->id, sizeof(out->id), "%s", ICON7_SYSTEM_DEFAULT);
+			snprintf(out->name, sizeof(out->name), "%s",
+			        ui_tr("settings.iconpack_s40"));
+			snprintf(out->version, sizeof(out->version), "1.0");
+			out->installed = true;
+			out->active = !active_system[0];
+			return true;
+		}
+		if (!icon7_at_group(ICON7_SYSTEM, row - 1, out))
+			return false;
+		out->active = active_system[0] && !strcmp(out->id, active_system);
+		return true;
+	}
 	if (group == FW89_STATUS_ICONS) {
 		if (row < STATUS_PACK_COUNT) {
 			memset(out, 0, sizeof(*out));
@@ -129,12 +181,21 @@ bool fw89_icon_theme_at(enum fw89_icon_group group, unsigned row, struct fw89_ic
 			snprintf(out->name, sizeof(out->name), "%s", status_packs[row].label);
 			snprintf(out->version, sizeof(out->version), "1.0");
 			out->installed = true;
-			out->active = fw89_statusbar_icon_selected() == row;
+			out->active = !active_status7[0] && fw89_statusbar_icon_selected() == row;
 			return true;
 		}
-		if (!ui_icon_packs_at_kind(2, row - STATUS_PACK_COUNT, out))
+		unsigned external = ui_icon_packs_count_kind(2);
+		if (row < STATUS_PACK_COUNT + external) {
+			if (!ui_icon_packs_at_kind(2, row - STATUS_PACK_COUNT, out))
+				return false;
+			out->active = !active_status7[0] &&
+			        fw89_statusbar_icon_selected() == row;
+			return true;
+		}
+		if (!icon7_at_group(ICON7_STATUS,
+		            row - STATUS_PACK_COUNT - external, out))
 			return false;
-		out->active = fw89_statusbar_icon_selected() == row;
+		out->active = active_status7[0] && !strcmp(out->id, active_status7);
 		return true;
 	}
 	if (group != FW89_APP_ICONS)
@@ -155,16 +216,57 @@ bool fw89_icon_theme_at(enum fw89_icon_group group, unsigned row, struct fw89_ic
 }
 
 int fw89_icon_theme_select(enum fw89_icon_group group, const char *id) {
+	if (group == FW89_SYSTEM_ICONS) {
+		if (!id || !strcmp(id, ICON7_SYSTEM_DEFAULT) || !id[0]) {
+			active_system[0] = 0;
+			int rc = store_key(2, "");
+			ui_rebuild_all();
+			return rc;
+		}
+		if (!icon7_exists_group(ICON7_SYSTEM, id))
+			return -ENOENT;
+		int rc = icon7_preload_group(ICON7_SYSTEM, id);
+		if (rc)
+			return rc;
+		snprintf(active_system, sizeof(active_system), "%s", id);
+		rc = store_key(2, id);
+		ui_rebuild_all();
+		return rc;
+	}
 	if (group == FW89_STATUS_ICONS) {
+		if (!id)
+			return -EINVAL;
 		int index = status_index(id);
-		if (index >= 0)
+		if (index >= 0) {
+			active_status7[0] = 0;
+			int rc = store_key(3, "");
+			if (rc)
+				return rc;
 			return fw89_statusbar_icon_select((unsigned)index);
+		}
 		unsigned i = 0;
 		struct fw89_icon_theme info;
 		while (ui_icon_packs_at_kind(2, i, &info)) {
-			if (!strcmp(info.id, id))
+			if (!strcmp(info.id, id)) {
+				active_status7[0] = 0;
+				int rc = store_key(3, "");
+				if (rc)
+					return rc;
 				return fw89_statusbar_icon_select((unsigned)(STATUS_PACK_COUNT + i));
+			}
 			i++;
+		}
+		if (icon7_exists_group(ICON7_STATUS, id)) {
+			int rc = icon7_preload_group(ICON7_STATUS, id);
+			if (rc)
+				return rc;
+			rc = fw89_statusbar_icon_select(0);
+			if (rc)
+				return rc;
+			snprintf(active_status7, sizeof(active_status7), "%s", id);
+			rc = store_key(3, id);
+			ui_rebuild_all();
+			return rc;
 		}
 		return -ENOENT;
 	}
@@ -193,13 +295,51 @@ int fw89_icon_theme_select(enum fw89_icon_group group, const char *id) {
 int fw89_icon_theme_install(enum fw89_icon_group group, const char *path) {
 	if (group == FW89_APP_ICONS)
 		return ui_icon_packs_install_kind(1, path);
-	if (group == FW89_STATUS_ICONS)
+	if (group == FW89_SYSTEM_ICONS)
+		return icon7_install_group(ICON7_SYSTEM, path);
+	if (group == FW89_STATUS_ICONS) {
+		int rc = icon7_install_group(ICON7_STATUS, path);
+		if (!rc)
+			return 0;
 		return ui_icon_packs_install_kind(2, path);
+	}
 	return -ENOSYS;
 }
 
 int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id) {
+	if (group == FW89_SYSTEM_ICONS) {
+		if (!id || !strcmp(id, ICON7_SYSTEM_DEFAULT))
+			return -ENOSYS;
+		if (!icon7_exists_group(ICON7_SYSTEM, id))
+			return -ENOENT;
+		bool was = active_system[0] && !strcmp(active_system, id);
+		int rc = icon7_remove_group(ICON7_SYSTEM, id);
+		if (rc)
+			return rc;
+		if (was) {
+			active_system[0] = 0;
+			rc = store_key(2, "");
+		}
+		ui_rebuild_all();
+		return rc;
+	}
 	if (group == FW89_STATUS_ICONS) {
+		if (!id)
+			return -EINVAL;
+		if (icon7_exists_group(ICON7_STATUS, id)) {
+			bool was = active_status7[0] && !strcmp(active_status7, id);
+			int rc = icon7_remove_group(ICON7_STATUS, id);
+			if (rc)
+				return rc;
+			if (was) {
+				active_status7[0] = 0;
+				rc = store_key(3, "");
+				if (!rc)
+					rc = fw89_statusbar_icon_select(0);
+			}
+			ui_rebuild_all();
+			return rc;
+		}
 		if (status_index(id) >= 0)
 			return -ENOSYS;
 		if (!ui_icon_packs_exists_kind(2, id))
@@ -235,6 +375,26 @@ int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id) {
 	}
 	ui_rebuild_all();
 	return rc;
+}
+
+static const lv_image_dsc_t *icon7_pack_icon(enum icon7_group group, const char *pack,
+        uint16_t icon, unsigned size, bool *mono) {
+	unsigned index = icon & ~FW89_ICON_FILL;
+	if (index >= FW89_ICON_COUNT || !pack || !pack[0])
+		return NULL;
+	char key[80];
+	snprintf(key, sizeof(key), "%s.%s",
+	        group == ICON7_SYSTEM ? "system" : "status", icon7_names[index]);
+	const char *keys[] = {key};
+	return icon7_image_group(group, pack, keys, 1, size, mono);
+}
+
+const lv_image_dsc_t *ui_icon7_system_image(uint16_t icon, unsigned size, bool *mono) {
+	return icon7_pack_icon(ICON7_SYSTEM, active_system, icon, size, mono);
+}
+
+const lv_image_dsc_t *ui_icon7_status_image(uint16_t icon, unsigned size, bool *mono) {
+	return icon7_pack_icon(ICON7_STATUS, active_status7, icon, size, mono);
 }
 
 static const char *icon_semantic(const char *id) {

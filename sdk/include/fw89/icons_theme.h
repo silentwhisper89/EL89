@@ -3,8 +3,11 @@
 
 #include <stdbool.h>
 
-/* Icon packs (SDK 0.76, a subset of the old 7cmOS API). At present the application-icon
-   group has two built-in packs: the stock font icons and the old Classic bitmap artwork. */
+/* Icon packs (SDK 0.76, a subset of the old 7cmOS API). The application group lists the
+   compiled S40v3 menu pack, installed .el89icons menu packs and installed .7cicons application
+   packs. The system group lists the S40v3 glyph default and installed .7cicons system packs.
+   The status group lists the S40v3 signal/battery pack, .el89icons status packs and installed
+   .7cicons status packs; with a .7cicons status pack the signal and battery art is S40v3. */
 enum fw89_icon_group {
 	FW89_APP_ICONS,
 	FW89_SYSTEM_ICONS,

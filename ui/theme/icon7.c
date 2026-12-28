@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Installed .7cicons application icon packs: scan /data/Icons7, decode pictures on
- * demand and keep them in a small cache. The ZIP/manifest/PNG reader is in icon7_pack.c.
+ * Installed .7cicons icon packs: scan /data/Icons7, decode pictures on demand and keep
+ * them in a small cache. The ZIP/manifest/PNG reader is in icon7_pack.c.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -28,12 +28,14 @@ struct icon7_meta {
 	char id[FW89_ICON_PACK_ID_MAX];
 	char name[96], version[32];
 	char path[ICON7_PATH_LEN];
+	enum icon7_group group;
 	bool mono;
 };
 
 struct icon7_image {
 	struct icon7_image *next;
 	char pack[FW89_ICON_PACK_ID_MAX];
+	uint8_t group;
 	char key[ICON7_KEY_LEN];
 	uint16_t size;
 	uint8_t frame;
@@ -46,6 +48,7 @@ static struct icon7_meta metas[FW89_ICON_PACK_MAX];
 static unsigned meta_count;
 static bool loaded;
 static struct ui_pack *opened;
+static enum icon7_group opened_group;
 static char opened_id[FW89_ICON_PACK_ID_MAX];
 static struct icon7_image *images;
 
@@ -53,16 +56,17 @@ static void close_opened(void) {
 	if (opened)
 		ui_pack_close(opened);
 	opened = NULL;
+	opened_group = ICON7_APPS;
 	opened_id[0] = '\0';
 }
 
 /* The old decoded pictures are dropped when their pack is replaced, so that a new
    version doesn't keep showing the old art. */
-static void forget_images(const char *id) {
+static void forget_images(enum icon7_group group, const char *id) {
 	struct icon7_image **pp = &images;
 	while (*pp) {
 		struct icon7_image *im = *pp;
-		if (!strcmp(im->pack, id)) {
+		if (im->group == (uint8_t)group && !strcmp(im->pack, id)) {
 			*pp = im->next;
 			free(im);
 		} else {
@@ -78,6 +82,8 @@ static bool ends_with(const char *s, const char *suffix) {
 
 static int compare_meta(const void *a, const void *b) {
 	const struct icon7_meta *x = a, *y = b;
+	if (x->group != y->group)
+		return x->group < y->group ? -1 : 1;
 	return strcmp(x->id, y->id);
 }
 
@@ -100,10 +106,6 @@ static void scan(void) {
 		struct ui_pack *p = NULL;
 		if (ui_pack_open(path, &p))
 			continue;
-		if (p->info.group != ICON7_APPS) {
-			ui_pack_close(p);
-			continue;
-		}
 		bool duplicate = false;
 		for (unsigned i = 0; i < meta_count; i++)
 			if (!strcmp(metas[i].id, p->info.id)) {
@@ -117,6 +119,7 @@ static void scan(void) {
 			snprintf(m->name, sizeof(m->name), "%s", p->info.name);
 			snprintf(m->version, sizeof(m->version), "%s", p->info.version);
 			snprintf(m->path, sizeof(m->path), "%s", path);
+			m->group = p->info.group;
 			m->mono = p->mono;
 		}
 		ui_pack_close(p);
@@ -174,53 +177,80 @@ static void ensure_loaded(void) {
 		icon7_reload();
 }
 
-static struct icon7_meta *meta_of(const char *id) {
-	if (!id)
+static struct icon7_meta *meta_of(enum icon7_group group, const char *id) {
+	if (!id || (unsigned)group >= ICON7_GROUPS)
 		return NULL;
 	for (unsigned i = 0; i < meta_count; i++)
-		if (!strcmp(metas[i].id, id))
+		if (metas[i].group == group && !strcmp(metas[i].id, id))
 			return &metas[i];
 	return NULL;
 }
 
-unsigned icon7_count(void) {
+unsigned icon7_count_group(enum icon7_group group) {
+	if ((unsigned)group >= ICON7_GROUPS)
+		return 0;
 	ensure_loaded();
-	return meta_count;
+	unsigned n = 0;
+	for (unsigned i = 0; i < meta_count; i++)
+		if (metas[i].group == group)
+			n++;
+	return n;
 }
 
-bool icon7_at(unsigned row, struct fw89_icon_theme *out) {
-	if (!out)
+bool icon7_at_group(enum icon7_group group, unsigned row, struct fw89_icon_theme *out) {
+	if (!out || (unsigned)group >= ICON7_GROUPS)
 		return false;
 	ensure_loaded();
-	if (row >= meta_count)
-		return false;
-	struct icon7_meta *m = &metas[row];
-	memset(out, 0, sizeof(*out));
-	snprintf(out->id, sizeof(out->id), "%s", m->id);
-	snprintf(out->name, sizeof(out->name), "%s", m->name);
-	snprintf(out->version, sizeof(out->version), "%s", m->version);
-	out->installed = true;
-	return true;
+	for (unsigned i = 0; i < meta_count; i++) {
+		if (metas[i].group != group)
+			continue;
+		if (row--)
+			continue;
+		struct icon7_meta *m = &metas[i];
+		memset(out, 0, sizeof(*out));
+		snprintf(out->id, sizeof(out->id), "%s", m->id);
+		snprintf(out->name, sizeof(out->name), "%s", m->name);
+		snprintf(out->version, sizeof(out->version), "%s", m->version);
+		out->installed = true;
+		return true;
+	}
+	return false;
 }
 
-bool icon7_exists(const char *id) {
+bool icon7_exists_group(enum icon7_group group, const char *id) {
 	ensure_loaded();
-	return meta_of(id) != NULL;
+	return meta_of(group, id) != NULL;
 }
 
-bool icon7_mono(const char *id) {
+bool icon7_mono_group(enum icon7_group group, const char *id) {
 	ensure_loaded();
-	struct icon7_meta *m = meta_of(id);
+	struct icon7_meta *m = meta_of(group, id);
 	return m && m->mono;
 }
 
+unsigned icon7_count(void) {
+	return icon7_count_group(ICON7_APPS);
+}
+
+bool icon7_at(unsigned row, struct fw89_icon_theme *out) {
+	return icon7_at_group(ICON7_APPS, row, out);
+}
+
+bool icon7_exists(const char *id) {
+	return icon7_exists_group(ICON7_APPS, id);
+}
+
+bool icon7_mono(const char *id) {
+	return icon7_mono_group(ICON7_APPS, id);
+}
+
 /* The pack of ID, opened and with its file held. */
-static struct ui_pack *open_for(const char *id) {
+static struct ui_pack *open_for(enum icon7_group group, const char *id) {
 	ensure_loaded();
-	struct icon7_meta *m = meta_of(id);
+	struct icon7_meta *m = meta_of(group, id);
 	if (!m)
 		return NULL;
-	if (opened && !strcmp(opened_id, id))
+	if (opened && opened_group == group && !strcmp(opened_id, id))
 		return opened;
 	close_opened();
 	struct ui_pack *p = NULL;
@@ -233,27 +263,32 @@ static struct ui_pack *open_for(const char *id) {
 		return NULL;
 	}
 	opened = p;
+	opened_group = group;
 	snprintf(opened_id, sizeof(opened_id), "%s", id);
 	return p;
 }
 
-int icon7_preload(const char *id) {
-	return open_for(id) ? 0 : -ENOENT;
+int icon7_preload_group(enum icon7_group group, const char *id) {
+	return open_for(group, id) ? 0 : -ENOENT;
 }
 
-static struct icon7_image *find_image(
+int icon7_preload(const char *id) {
+	return icon7_preload_group(ICON7_APPS, id);
+}
+
+static struct icon7_image *find_image(enum icon7_group group,
         const char *pack, const char *key, unsigned size, unsigned frame) {
 	for (struct icon7_image *im = images; im; im = im->next)
-		if (!strcmp(im->pack, pack) && !strcmp(im->key, key) && im->size == size &&
-		        im->frame == frame)
+		if (im->group == (uint8_t)group && !strcmp(im->pack, pack) &&
+		        !strcmp(im->key, key) && im->size == size && im->frame == frame)
 			return im;
 	return NULL;
 }
 
-static struct icon7_image *load_image(
+static struct icon7_image *load_image(enum icon7_group group,
         const struct ui_pack *p, const struct ui_pack_item *it) {
 	const char *key = p->keys + it->key;
-	struct icon7_image *im = find_image(p->info.id, key, it->size, it->frame);
+	struct icon7_image *im = find_image(group, p->info.id, key, it->size, it->frame);
 	if (im)
 		return im;
 	size_t bytes = ui_pack_bytes(p, it);
@@ -264,6 +299,7 @@ static struct icon7_image *load_image(
 		free(im);
 		return NULL;
 	}
+	im->group = (uint8_t)group;
 	im->pack[0] = '\0';
 	snprintf(im->pack, sizeof(im->pack), "%s", p->info.id);
 	snprintf(im->key, sizeof(im->key), "%s", key);
@@ -281,9 +317,9 @@ static struct icon7_image *load_image(
 	return im;
 }
 
-const lv_image_dsc_t *icon7_image(const char *id, const char *const *keys, unsigned nkeys,
-        unsigned max, bool *mono) {
-	struct ui_pack *p = open_for(id);
+const lv_image_dsc_t *icon7_image_group(enum icon7_group group, const char *id,
+        const char *const *keys, unsigned nkeys, unsigned max, bool *mono) {
+	struct ui_pack *p = open_for(group, id);
 	if (!p)
 		return NULL;
 	for (unsigned i = 0; i < nkeys; i++) {
@@ -292,7 +328,7 @@ const lv_image_dsc_t *icon7_image(const char *id, const char *const *keys, unsig
 		const struct ui_pack_item *it = ui_pack_find(p, keys[i], max ? max : UINT32_MAX);
 		if (!it)
 			continue;
-		struct icon7_image *im = load_image(p, it);
+		struct icon7_image *im = load_image(group, p, it);
 		if (im) {
 			if (mono)
 				*mono = im->mono;
@@ -302,12 +338,17 @@ const lv_image_dsc_t *icon7_image(const char *id, const char *const *keys, unsig
 	return NULL;
 }
 
-bool icon7_animation(const char *id, const char *const *keys, unsigned nkeys, unsigned max,
-        struct icon7_animation *out) {
+const lv_image_dsc_t *icon7_image(const char *id, const char *const *keys, unsigned nkeys,
+        unsigned max, bool *mono) {
+	return icon7_image_group(ICON7_APPS, id, keys, nkeys, max, mono);
+}
+
+bool icon7_animation_group(enum icon7_group group, const char *id, const char *const *keys,
+        unsigned nkeys, unsigned max, struct icon7_animation *out) {
 	if (!out)
 		return false;
 	memset(out, 0, sizeof(*out));
-	struct ui_pack *p = open_for(id);
+	struct ui_pack *p = open_for(group, id);
 	if (!p)
 		return false;
 	for (unsigned i = 0; i < nkeys; i++) {
@@ -328,7 +369,7 @@ bool icon7_animation(const char *id, const char *const *keys, unsigned nkeys, un
 				ok = false;
 				break;
 			}
-			struct icon7_image *im = load_image(p, f);
+			struct icon7_image *im = load_image(group, p, f);
 			if (!im) {
 				ok = false;
 				break;
@@ -343,6 +384,11 @@ bool icon7_animation(const char *id, const char *const *keys, unsigned nkeys, un
 		memset(out, 0, sizeof(*out));
 	}
 	return false;
+}
+
+bool icon7_animation(const char *id, const char *const *keys, unsigned nkeys, unsigned max,
+        struct icon7_animation *out) {
+	return icon7_animation_group(ICON7_APPS, id, keys, nkeys, max, out);
 }
 
 static int copy_file(const char *from, const char *to) {
@@ -391,16 +437,24 @@ static int copy_file(const char *from, const char *to) {
 	return ret;
 }
 
-int icon7_install(const char *path) {
-	if (!path || !*path)
+int icon7_install_group(enum icon7_group group, const char *path) {
+	if (!path || !*path || (unsigned)group >= ICON7_GROUPS)
 		return -EINVAL;
 	struct ui_pack *src = NULL;
 	int ret = ui_pack_open(path, &src);
 	if (ret)
 		return ret;
-	if (src->info.group != ICON7_APPS || !strncmp(src->info.id, "el89.", 5)) {
+	if (src->info.group != group ||
+	        (group == ICON7_APPS && !strncmp(src->info.id, "el89.", 5))) {
 		ui_pack_close(src);
 		return -EINVAL;
+	}
+	ensure_loaded();
+	for (unsigned i = 0; i < meta_count; i++) {
+		if (metas[i].group != group && !strcmp(metas[i].id, src->info.id)) {
+			ui_pack_close(src);
+			return -EEXIST;
+		}
 	}
 	char dest[ICON7_PATH_LEN];
 	int n = snprintf(dest, sizeof(dest), "%s/%s%s", ICON7_DIR, src->info.id, ICON7_EXT);
@@ -420,7 +474,7 @@ int icon7_install(const char *path) {
 			struct ui_pack *check = NULL;
 			ret = ui_pack_open(ICON7_TMP, &check);
 			if (!ret) {
-				if (check->info.group != ICON7_APPS ||
+				if (check->info.group != group ||
 				        strcmp(check->info.id, src->info.id))
 					ret = -EBADMSG;
 				ui_pack_close(check);
@@ -436,23 +490,31 @@ int icon7_install(const char *path) {
 	ui_pack_close(src);
 	if (ret)
 		return ret;
-	forget_images(id);
+	forget_images(group, id);
 	icon7_reload();
 	return 0;
 }
 
-int icon7_remove(const char *id) {
+int icon7_install(const char *path) {
+	return icon7_install_group(ICON7_APPS, path);
+}
+
+int icon7_remove_group(enum icon7_group group, const char *id) {
 	ensure_loaded();
-	struct icon7_meta *m = meta_of(id);
+	struct icon7_meta *m = meta_of(group, id);
 	if (!m)
 		return -ENOENT;
 	char path[ICON7_PATH_LEN];
 	snprintf(path, sizeof(path), "%s", m->path);
-	if (opened && !strcmp(opened_id, id))
+	if (opened && opened_group == group && !strcmp(opened_id, id))
 		close_opened();
-	forget_images(id);
+	forget_images(group, id);
 	int ret = unlink(path) < 0 ? -errno : 0;
 	if (!ret)
 		icon7_reload();
 	return ret;
+}
+
+int icon7_remove(const char *id) {
+	return icon7_remove_group(ICON7_APPS, id);
 }

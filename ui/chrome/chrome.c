@@ -158,7 +158,7 @@ static void signal_bars(lv_obj_t *bar) {
 	if (ui_status.registration == FW89_REG_OFF)
 		return;
 	if (ui_status.registration == FW89_REG_RADIO_OFF) {
-		ui_icon(bar, FW89_ICON_AIRPLANE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_TEXT);
+		ui_status_icon(bar, FW89_ICON_AIRPLANE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_TEXT);
 		return;
 	}
 	unsigned level = service ? (ui_status.signal > 4 ? 4 : ui_status.signal) : 0;
@@ -408,12 +408,12 @@ void ui_statusbar_update(lv_obj_t *bar) {
 		used += px;
 	}
 	if (ui_status.playing >= 0)
-		ui_icon(bar, (ui_status.playing ? FW89_ICON_PLAY : FW89_ICON_PAUSE) | FW89_ICON_FILL,
-		        UI_IS_STATUS, UI_C_TEXT);
+		ui_status_icon(bar, (ui_status.playing ? FW89_ICON_PLAY : FW89_ICON_PAUSE) |
+		                           FW89_ICON_FILL, UI_IS_STATUS, UI_C_TEXT);
 	if (ui_status.locked)
-		ui_icon(bar, FW89_ICON_LOCK_SIMPLE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_TEXT);
+		ui_status_icon(bar, FW89_ICON_LOCK_SIMPLE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_TEXT);
 	if (ui_status.card)
-		ui_icon(bar, FW89_ICON_SIM_CARD | FW89_ICON_FILL, UI_IS_STATUS, UI_C_TEXT);
+		ui_status_icon(bar, FW89_ICON_SIM_CARD | FW89_ICON_FILL, UI_IS_STATUS, UI_C_TEXT);
 	used += px * ((ui_status.playing >= 0) + ui_status.locked + ui_status.card + 1);
 	if (!UI_DENSITY_COMPACT) {
 		snprintf(buf, sizeof(buf), "%u%%", ui_status.battery);
@@ -423,7 +423,7 @@ void ui_statusbar_update(lv_obj_t *bar) {
 	if (!status_battery_image(bar)) {
 		enum ui_color bc;
 		uint16_t bi = battery_icon(&bc);
-		ui_icon(bar, bi, UI_IS_STATUS, bc);
+		ui_status_icon(bar, bi, UI_IS_STATUS, bc);
 	}
 	if (!label)
 		return;

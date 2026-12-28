@@ -19,6 +19,7 @@
 #include <fw89/timer.h>
 
 #include "ui/core.h"
+#include "ui/icon7_theme.h"
 #include "ui/theme_pack.h"
 
 static enum ui_theme_id theme = UI_THEME_DEFAULT;
@@ -830,7 +831,41 @@ void ui_label_update(lv_obj_t *label, const char *text) {
 		lv_label_set_text(label, text);
 }
 
+static void icon_child_clear(lv_obj_t *label) {
+	lv_obj_t *child = lv_obj_get_child(label, 0);
+	if (child)
+		lv_obj_delete(child);
+}
+
+static unsigned icon_label_size(const lv_obj_t *label) {
+	int32_t width = lv_obj_get_style_width(label, 0);
+	return width >= 12 && width <= 32 ? (unsigned)width : 16;
+}
+
+static bool icon_picture_set(lv_obj_t *label, const lv_image_dsc_t *asset, bool mono) {
+	if (!asset)
+		return false;
+	lv_obj_t *image = lv_image_create(label);
+	if (!image)
+		return false;
+	lv_image_set_src(image, asset);
+	if (mono) {
+		lv_obj_set_style_image_recolor(image, lv_obj_get_style_text_color(label, 0), 0);
+		lv_obj_set_style_image_recolor_opa(image, LV_OPA_COVER, 0);
+	}
+	lv_obj_center(image);
+	return true;
+}
+
 void ui_icon_set(lv_obj_t *label, uint16_t icon) {
+	icon_child_clear(label);
+	bool mono = false;
+	const lv_image_dsc_t *asset =
+	        ui_icon7_system_image(icon, icon_label_size(label), &mono);
+	if (icon_picture_set(label, asset, mono)) {
+		lv_label_set_text(label, "");
+		return;
+	}
 	uint32_t cp = (icon & FW89_ICON_FILL ? 0xE100u : 0xE000u) + (icon & 0x3FFu);
 	char s[5] = {0};
 	if ((icon & 0x3FFu) >= FW89_ICON_COUNT) {
@@ -847,6 +882,21 @@ lv_obj_t *ui_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum 
 	ui_set_text_color(l, c, LV_OPA_COVER);
 	lv_obj_set_size(l, icon_px[size], icon_px[size]);
 	lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+	ui_icon_set(l, icon);
+	return l;
+}
+
+lv_obj_t *ui_status_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size,
+        enum ui_color c) {
+	lv_obj_t *l = ui_icon(parent, FW89_ICON_NONE, size, c);
+	icon_child_clear(l);
+	bool mono = false;
+	const lv_image_dsc_t *asset =
+	        ui_icon7_status_image(icon, icon_px[size], &mono);
+	if (icon_picture_set(l, asset, mono)) {
+		lv_label_set_text(l, "");
+		return l;
+	}
 	ui_icon_set(l, icon);
 	return l;
 }
