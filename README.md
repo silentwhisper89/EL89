@@ -4,25 +4,25 @@ EL89 is an early-style EL71 interface and content system on the **FW89 / 7cmOS**
 the stock desktop feel of the first EL89 builds, adds external content packs and restores a
 real typography screen.
 
-The current source tree is **API 0.86 / firmware 0.86.2** (369 SDK functions). The EL71 image
+The current source tree is **API 0.86 / firmware 0.87.0** (369 SDK functions). The EL71 image
 is 6 553 948 bytes (83.3 % of the firmware region). The three old applications
 (NatICQ, FasoleyRadio and Telegram) are separate `.pkg89` packages and are **not** part of
 this repository; they are distributed by the project author. The 0.85 Telegram package adds a
 **Storage** screen; its cache and downloads can each be put on phone memory or the memory
 card.
 
+0.87.0 adds the focused-pack preview under the icon lists, dedicated **System icons** and
+**Icon set** list screens, pack information/options, opening a `.7cicons` file from Files, and
+the **icons** package: the nine free packs are files of a preinstalled `.pkg89` instead of
+firmware tables, and the image pins its library to reload after a store write. Public API 0.86
+adds `fw89_icon_theme_preview`, the pack details/export calls and built-in detection (369
+functions).
+
 0.86.2 takes a focused batch of newer FW89 updates: the App Store sends the phone's SDK
 version and receives the newest compatible version of each app, the package builder writes
 optional `sdk-min`/`sdk-max` limits, the Save dialog shows the folder, a DNS failure says
 "No such host", and a screenshot preview opens only once the store is in front. The updater
 program is now stored compressed in the image and inflated into RAM when an update starts.
-
-The working tree adds the focused-pack preview under the icon lists, dedicated **System icons**
-and **Icon set** list screens, pack information/options, opening a `.7cicons` file from Files,
-and the **icons** package: the nine free packs are files of a preinstalled `.pkg89` instead of
-firmware tables, and the image pins its library to reload after a store write. Public API 0.86
-adds `fw89_icon_theme_preview`, the pack details/export calls and built-in detection (369
-functions).
 
 0.86.1 completes the 7cmOS `.7cscheme` manager: user schemes are trialled for 15 s and kept
 only on confirmation, a new version of the scheme in use replaces its file only on Keep,

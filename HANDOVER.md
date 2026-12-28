@@ -8,9 +8,8 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.86**, firmware **0.86.2** (development; the next release is 0.87.0), **369**
-  public SDK functions.
-- Working-tree image: 6 553 948 bytes (83.3 % of the firmware region). The 0.86.2 image was
+- EL71 base: **API 0.86**, firmware **0.87.0**, **369** public SDK functions.
+- 0.87.0 image: 6 553 948 bytes (83.3 % of the firmware region). The 0.86.2 image was
   6 672 724 bytes (84.8 %); 0.86.1 was 6 697 300 bytes, 0.86.0 was 6 689 108 bytes and 0.85.4
   was 6 426 916 bytes.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
@@ -267,10 +266,9 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   No public API change.
 - 0.86.2: App Store SDK-compatible version selection and package SDK limits, the
   directly applicable App Store fixes, and the compressed updater program. No public API change.
-- 0.87.0 (development): public API 0.86 (369 functions), the focused-pack preview, the
-  icon-group list screens, pack information/options, opening a `.7cicons` from Files, and the
-  icons package split. Working image: 6 553 948 bytes (83.3 %); firmware version follows when
-  the release is cut.
+- 0.87.0: public API 0.86 (369 functions), the focused-pack preview, the icon-group list
+  screens, pack information/options, opening a `.7cicons` from Files, and the icons package
+  split. Image: 6 553 948 bytes (83.3 %).
 
 ## Tests done in the emulator
 
@@ -344,8 +342,8 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   image shrank from 7 184 668 to 6 422 812 bytes.
 - Persistence: font/text-size/title/clock/smoothing/animations settings survived a warm reset
   in an earlier test image.
-- Not yet rechecked on the final 0.86.2 image: the NatICQ and FasoleyRadio 0.81 packages and
-  the Telegram 0.85 package; no handset test for 0.86.2. The packages are API-additive, but a
+- Not yet rechecked on the final 0.87.0 image: the NatICQ and FasoleyRadio 0.81 packages and
+  the Telegram 0.85 package; no handset test for 0.87.0. The packages are API-additive, but a
   smoke test on a real phone is still recommended.
 
 ## Known gaps / next steps
@@ -372,10 +370,10 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   the 15 s trial; there are no separate preview pages.
 - Font packs remain data packs with no uninstall UI; theme packs can now be deleted from
   Settings. The app packages are distributed separately.
-- The next release contains the LVGL long-word fix, the full theme-token resolver, the
-  expanded `.7cicons` support (all groups, fallback chains, built-in packs, focused-pack preview,
-  pack information/options/export/delete and Files import), the icons package split with its
-  store pin, and the new public API 0.86 calls. Still not merged: newer FW89's
-  image-layout/slot restructure, the icons package's `large.icons` file, and the large
-  SGOLD/Bluetooth/FFmpeg work. The remaining gaps above are unchanged.
+- 0.87.0 contains the LVGL long-word fix, the full theme-token resolver, the expanded
+  `.7cicons` support (all groups, fallback chains, built-in packs, focused-pack preview, pack
+  information/options/export/delete and Files import), the icons package split with its store
+  pin, and the new public API 0.86 calls. Still not merged: newer FW89's image-layout/slot
+  restructure, the icons package's `large.icons` file, and the large SGOLD/Bluetooth/FFmpeg work.
+  The remaining gaps above are unchanged.
 - Full handover includes private development notes; only this sanitized version is public.
