@@ -114,13 +114,13 @@ static void strip(struct ui_editor *e) {
 	char label[64];
 	if (!t->matches.count) {
 		snprintf(label, sizeof(label), "%s  %s", mt_mode_label(m), ui_tr("t9.resume"));
-		lv_obj_t *hint = ui_label(e->below, UI_T_CAPTION, UI_C_TEXT2, label);
+		lv_obj_t *hint = ui_label(e->below, UI_T_CAPTION, UI_C_TEXT_SECONDARY, label);
 		lv_obj_set_width(hint, LV_PCT(100));
 		return;
 	}
 	snprintf(label, sizeof(label), "%s%u/%u", t->next ? "> " : "", t->candidate + 1,
 	        t->matches.count);
-	ui_label(e->below, UI_T_CAPTION, UI_C_TEXT2, label);
+	ui_label(e->below, UI_T_CAPTION, UI_C_TEXT_SECONDARY, label);
 	lv_point_t size;
 	lv_text_get_size(&size, label, ui_font(UI_T_CAPTION), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
 	int room = UI_SCREEN_W - 2 * UI_PAD - size.x - UI_SPACE_S;
@@ -132,7 +132,7 @@ static void strip(struct ui_editor *e) {
 		        &size, label, ui_font(UI_T_CAPTION), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
 		if (i && size.x > room)
 			break;
-		lv_obj_t *word = ui_label(e->below, UI_T_CAPTION, i ? UI_C_TEXT2 : UI_C_ACCENT, label);
+		lv_obj_t *word = ui_label(e->below, UI_T_CAPTION, i ? UI_C_TEXT_SECONDARY : UI_C_ACCENT_SECONDARY, label);
 		if (size.x > room)
 			lv_obj_set_width(word, room);
 		room -= size.x + UI_SPACE_S;
@@ -174,7 +174,7 @@ static void draw_secret(struct ui_editor *e) {
 		}
 	}
 	*q = '\0';
-	ui_mtfield_draw(&e->f, &shown, NULL, UI_C_TEXT, NULL);
+	ui_mtfield_draw(&e->f, &shown, NULL, UI_C_INPUT_FOREGROUND, NULL);
 }
 
 static void redraw(fw89_screen *s) {
@@ -189,7 +189,7 @@ static void redraw(fw89_screen *s) {
 	if (e->secret)
 		draw_secret(e);
 	else
-		ui_mtfield_draw(&e->f, m, NULL, UI_C_TEXT, e->ext);
+		ui_mtfield_draw(&e->f, m, NULL, UI_C_INPUT_FOREGROUND, e->ext);
 	if (e->prose) {
 		lv_obj_t *label = e->f.label;
 		lv_label_set_text_selection_start(
@@ -242,24 +242,24 @@ void ui_editor_build(fw89_screen *s) {
 
 	e->field = ui_box(col);
 	lv_obj_set_size(e->field, LV_PCT(100), 3 * UI_TYPE_BODY_LINE + 2 * UI_SPACE_S + 2);
-	ui_set_bg(e->field, UI_C_SURFACE, LV_OPA_COVER);
+	ui_set_bg(e->field, UI_C_INPUT_BACKGROUND, LV_OPA_COVER);
 	lv_obj_set_style_border_width(e->field, 1, 0);
-	lv_obj_set_style_border_color(e->field, ui_color(UI_C_ACCENT), 0);
+	lv_obj_set_style_border_color(e->field, ui_color(UI_C_INPUT_FOCUS_BORDER), 0);
 	lv_obj_set_style_radius(e->field, UI_RADIUS_M, 0);
 	lv_obj_set_style_pad_ver(e->field, UI_SPACE_S, 0);
 	lv_obj_set_style_pad_hor(e->field, UI_SPACE_M, 0);
 	ui_mtfield_init(&e->f, e->field, e->multiline ? 0 : 3);
 	if (e->prose) {
-		lv_obj_set_style_bg_color(e->f.label, ui_color(UI_C_ACCENT), LV_PART_SELECTED);
-		lv_obj_set_style_text_color(e->f.label, ui_color(UI_C_ON_ACCENT), LV_PART_SELECTED);
+		lv_obj_set_style_bg_color(e->f.label, ui_color(UI_C_ACCENT_PRIMARY), LV_PART_SELECTED);
+		lv_obj_set_style_text_color(e->f.label, ui_color(UI_C_ACCENT_FOREGROUND), LV_PART_SELECTED);
 	}
 
 	lv_obj_t *meta = ui_row(col, UI_SPACE_S);
 	lv_obj_set_width(meta, LV_PCT(100));
 	lv_obj_set_flex_align(
 	        meta, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	e->meta_l = ui_label(meta, UI_T_CAPTION, UI_C_TEXT3, "");
-	e->meta_r = ui_label(meta, UI_T_CAPTION, UI_C_TEXT3, "");
+	e->meta_l = ui_label(meta, UI_T_CAPTION, UI_C_TEXT_TERTIARY, "");
+	e->meta_r = ui_label(meta, UI_T_CAPTION, UI_C_TEXT_TERTIARY, "");
 
 	e->below = ui_mtstrip_create(col);
 	if (e->multiline) {

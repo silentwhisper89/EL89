@@ -5,6 +5,7 @@
  * strip under an input: the key's letters while one is being chosen, the key hints otherwise.
  * The editor (ui/widgets/editor.c) and the terminal (ui/widgets/terminal.c) share it.
  */
+#define UI_THEME_TABLES
 #include <stdio.h>
 #include <string.h>
 

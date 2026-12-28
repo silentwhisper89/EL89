@@ -7,6 +7,7 @@
  *
  *   ui_noblend_<board>      exit status 1 on any blended pixel
  */
+#define UI_THEME_TABLES
 #include <stdio.h>
 #include <stdlib.h>
 

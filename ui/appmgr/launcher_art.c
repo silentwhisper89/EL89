@@ -3,7 +3,6 @@
    them, otherwise the current font glyphs. A focused icon runs the old motion profile; icon
    packs here are static, so there are no frame sequences to play. */
 #include "launcher_art.h"
-#include "launcher_compat.h"
 #include "ui/icon_packages.h"
 #include <string.h>
 
@@ -197,7 +196,7 @@ void ui_launcher_draw_icon(lv_obj_t *box, const struct launcher_node *node, enum
 				a->anim = anim;
 				a->still = art;
 				a->still_mono = mono;
-				a->tint = ui_color(UI_C_MENU_SELECTION_FOREGROUND);
+				a->tint = ui_color(UI_C_MENU_SELECTION_ICON);
 				lv_obj_t *image = lv_image_create(box);
 				lv_image_set_src(image, a->anim.frames[0]);
 				lv_obj_align(image, LV_ALIGN_CENTER, 0, 0);
@@ -215,7 +214,7 @@ void ui_launcher_draw_icon(lv_obj_t *box, const struct launcher_node *node, enum
 		lv_image_set_src(image, art);
 		lv_obj_align(image, grid ? LV_ALIGN_CENTER : LV_ALIGN_LEFT_MID, 0, 0);
 		if (mono)
-			tint_image(image, ui_color(selected ? UI_C_MENU_SELECTION_FOREGROUND : UI_C_ACCENT),
+			tint_image(image, ui_color(selected ? UI_C_MENU_SELECTION_ICON : UI_C_MENU_ICON),
 			        true);
 		if (selected && animate &&
 		        (mode == LAUNCH_CLASSIC || mode == LAUNCH_SYMBIAN || hero))
@@ -223,6 +222,6 @@ void ui_launcher_draw_icon(lv_obj_t *box, const struct launcher_node *node, enum
 		return;
 	}
 	lv_obj_t *icon = ui_icon(box, fallback_icon, hero ? UI_IS_HERO : grid ? UI_IS_MENU : UI_IS_LIST,
-	        available ? (selected ? UI_C_MENU_SELECTION_FOREGROUND : UI_C_ACCENT) : UI_C_TEXT3);
+	        available ? (selected ? UI_C_MENU_SELECTION_ICON : UI_C_MENU_ICON) : UI_C_TEXT_DISABLED);
 	lv_obj_align(icon, grid ? LV_ALIGN_CENTER : LV_ALIGN_LEFT_MID, 0, 0);
 }

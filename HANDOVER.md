@@ -78,8 +78,13 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   The launcher plays application-icon frame animations on focus; S40v3 is the fallback.
 - The four free application packs are embedded in `ui/theme/icon7_builtin.c` (generated
   from `assets/icons/packs/builtin/` by `tools/icon7/build-builtin.py`) and written into
-  `/data/Icons7` on first use. Only the `application_icons` group is consumed; the
-  system-icons and status-bar groups of `.7cicons` are not supported yet.
+  `/data/Icons7` on first use. All three `.7cicons` groups are consumed. System packs list
+  under `FW89_SYSTEM_ICONS` (the S40v3 glyph default is the first row) and replace `ui_icon`
+  glyphs with `system.<name>` pictures; status packs join the legacy status list under
+  `FW89_STATUS_ICONS` and `ui_status_icon` draws `status.<name>` pictures in the status bar.
+  Selecting a 7c status pack resets the legacy signal/battery art to S40v3. `icon7.c` scans
+  every group, `ui/theme/icon7_names.inc` maps the 88 `FW89_ICON_*` names to 7cmOS keys, and
+  Settings → Display → Icons has the System icons sheet.
 
 ### Fonts and typography
 
@@ -149,6 +154,17 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   aware theme rows, delete-in-use resetting to FW89, and Settings → Reset settings applying
   FW89 while keeping installed themes. Installed `/data` copies take precedence over same-id
   card files, and installed files can be replaced on the data and card filesystems.
+- Full token resolver (current tree): 7cmOS Theme Engine 2.0's `doc/ui/themes/tokens.json`
+  (178 tokens) is imported. `tools/ui/gen_theme.py` emits the 19 roots plus 178 tokens,
+  `token_fallbacks` (the four early-look tokens fall back to their EL89 roots), `root_tokens`
+  and a 197-colour `ui_palette` for all 28 built-in variants. `ui/theme/user_theme.c` accepts both semantic
+  tokens and the old root names and resolves through the 7cmOS fallback chains; four built-in
+  overrides keep the early look (`header.background=bar`, `menu.icon=accent`,
+  `menu.selection.foreground=onAccent`, `menu.selection.icon=onAccent`). `ui/theme/theme.c`
+  uses the full palette; `relief()` classifies the new selection/panel tokens so the glossy
+  selection and bar gradients stay. The core header, status bar, soft bar, list, menu, dialog
+  and input widgets use their component tokens. The old `theme_aliases.h` token-to-root table
+  is gone. Public API remains 0.85 with 364 functions.
 
 ### Equalizer headroom
 
@@ -284,10 +300,10 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   legacy `.el89icons` tables remain in the source because `build-legacy.py` uses them to
   regenerate packs. The generated `.el89icons` packs are checked in at `content/icons/`; the
   standard font pack is `content/fonts/`.
-- Application `.7cicons` frame animations are ported. The `.7cicons` system-icon and
-  status-bar groups are not ported. The `.7cscheme` manager screens are ported, but EL89 still
-  resolves the 7cmOS tokens to its 19 root colours; the full 60-token resolver, opening a
-  `.7cscheme` from Files and the pre-install details screen remain open work.
+- Application `.7cicons` frame animations are ported, and the system/status groups are
+  supported without animations. The `.7cscheme` manager screens are ported and the full
+  7cmOS token resolver is in use. Opening a `.7cscheme` from Files and the pre-install
+  details screen remain open work.
 - The App Store host could not be resolved in the development environment, so online
   catalog, package downloads and in-store system updates were not tested. The App Store UI
   and the `.upd89` updater were verified separately.
@@ -296,7 +312,8 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   the 15 s trial; there are no separate preview pages.
 - Font packs remain data packs with no uninstall UI; theme packs can now be deleted from
   Settings. The app packages are distributed separately.
-- The 0.86.2 port is selective. Newer FW89's image-layout/slot/package restructure, the icon
-  package split and icon-pack preview, the LVGL long-word patch, and the large SGOLD/Bluetooth/
-  FFmpeg work are not merged. The remaining theme/icon gaps above are unchanged.
+- The next release also contains the LVGL long-word fix, the `.7cicons` system/status groups
+  and the full theme-token resolver. Still not merged: newer FW89's image-layout/slot/package
+  restructure, the icon package split and icon-pack preview, and the large
+  SGOLD/Bluetooth/FFmpeg work. The remaining gaps above are unchanged.
 - Full handover includes private development notes; only this sanitized version is public.

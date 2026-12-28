@@ -2,9 +2,11 @@
 /*
  * User colour schemes: the old 7cmOS .7cscheme files. A file is found on the memory card or
  * in the shared download folder, inherits a built-in scheme and overrides semantic tokens.
- * The current UI has 19 root colours; the old token-to-root table (theme_aliases.h) turns
- * the semantic overrides into those roots. Anything the current UI does not use is ignored.
+ * The generated token table (doc/ui/themes/tokens.json) resolves every token through the
+ * 7cmOS fallbacks, with the four early-look tokens falling back to their EL89 roots; the 19
+ * old roots stay in the palette and follow their associated tokens.
  */
+#define UI_THEME_TABLES
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +23,6 @@
 #include <fw89/system/theme.h>
 
 #include "ui/core.h"
-#include "theme_aliases.h"
 
 #define SCHEME_MAX (64u * 1024u)
 #define USER_THEMES_MAX 32
@@ -285,18 +286,28 @@ static bool jp_skip_value(struct jp *j, int depth) {
 	return jp_number(j);
 }
 
-static int alias_lookup(const char *name) {
-	int lo = 0, hi = (int)(sizeof(ui_theme_aliases) / sizeof(ui_theme_aliases[0])) - 1;
+static int token_lookup(const char *name) {
+	int lo = 0, hi = (int)(sizeof(token_names) / sizeof(token_names[0])) - 1;
 	while (lo <= hi) {
 		int mid = (lo + hi) / 2;
-		int c = strcmp(name, ui_theme_aliases[mid].name);
+		int c = strcmp(name, token_names[mid]);
 		if (!c)
-			return ui_theme_aliases[mid].color;
+			return (int)UI_C_ROOTS + mid;
 		if (c < 0)
 			hi = mid - 1;
 		else
 			lo = mid + 1;
 	}
+	return -1;
+}
+
+static int color_lookup(const char *name) {
+	int c = token_lookup(name);
+	if (c >= 0)
+		return c;
+	for (unsigned i = 0; i < UI_C_ROOTS; i++)
+		if (!strcmp(name, root_names[i]))
+			return (int)i;
 	return -1;
 }
 
@@ -326,7 +337,7 @@ static bool parse_colors(struct jp *j, uint32_t *colors, uint8_t *set, int depth
 		size_t klen;
 		if (!jp_string(j, key, sizeof(key), &klen) || !jp_expect(j, ':'))
 			return false;
-		int root = klen < sizeof(key) ? alias_lookup(key) : -1;
+		int root = klen < sizeof(key) ? color_lookup(key) : -1;
 		if (root < 0 || root >= UI_C_COUNT) {
 			if (unknown)
 				(*unknown)++;
@@ -799,17 +810,57 @@ int ui_user_theme_parent(unsigned index) {
 	return index < user_theme_count ? user_themes[index].parent : -ENOENT;
 }
 
+static bool parsed_color(const struct scheme_parsed *parsed, bool light, unsigned c,
+        uint32_t *out) {
+	unsigned variant = light ? 1 : 0;
+	if (parsed->has_variant[variant] && parsed->mode_set[variant][c]) {
+		*out = parsed->mode[variant][c];
+		return true;
+	}
+	if (parsed->common_set[c]) {
+		*out = parsed->common[c];
+		return true;
+	}
+	return false;
+}
+
+static uint32_t resolve_user_root(const struct scheme_parsed *parsed, bool light,
+        const uint32_t *parent, unsigned root) {
+	uint8_t token = root_tokens[root];
+	uint32_t color;
+	if (token != NO_COLOR && parsed_color(parsed, light, token, &color))
+		return color;
+	if (parsed_color(parsed, light, root, &color))
+		return color;
+	return parent[root];
+}
+
+static uint32_t resolve_user_token(const struct scheme_parsed *parsed, bool light,
+        const uint32_t *parent, unsigned c, unsigned depth) {
+	uint32_t color;
+	if (parsed_color(parsed, light, c, &color))
+		return color;
+	unsigned token = c - UI_C_ROOTS;
+	uint8_t fallback = token_fallbacks[token];
+	if (fallback == NO_COLOR || depth > 32)
+		return parent[c];
+	if (fallback < UI_C_ROOTS)
+		return resolve_user_root(parsed, light, parent, fallback);
+	return resolve_user_token(parsed, light, parent, fallback, depth + 1);
+}
+
 static int palette_of_parsed(const struct scheme_parsed *parsed, bool light,
         uint32_t out[UI_C_COUNT]) {
 	const uint32_t *base = ui_theme_builtin_palette(parsed->parent, light);
 	if (!base)
 		return -EINVAL;
-	for (unsigned i = 0; i < UI_C_COUNT; i++)
-		out[i] = parsed->common_set[i] ? parsed->common[i] : base[i];
-	for (unsigned i = 0; i < UI_C_COUNT; i++)
-		if (parsed->has_variant[light ? 1 : 0] &&
-		        parsed->mode_set[light ? 1 : 0][i])
-			out[i] = parsed->mode[light ? 1 : 0][i];
+	unsigned variant = parsed->parent * 2 + (light ? 1 : 0);
+	if (variant >= UI_THEME_COUNT)
+		return -EINVAL;
+	for (unsigned c = 0; c < UI_C_ROOTS; c++)
+		out[c] = resolve_user_root(parsed, light, base, c);
+	for (unsigned c = UI_C_ROOTS; c < UI_C_COUNT; c++)
+		out[c] = resolve_user_token(parsed, light, base, c, 0);
 	return 0;
 }
 

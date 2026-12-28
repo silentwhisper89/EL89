@@ -216,9 +216,9 @@ static lv_obj_t *banner(lv_obj_t *area) {
 	lv_obj_t *b = ui_row(area, UI_SPACE_M);
 	lv_obj_set_width(b, UI_SCREEN_W - 2 * UI_PAD);
 	lv_obj_set_style_margin_bottom(b, UI_SPACE_M, 0);
-	ui_set_bg(b, UI_C_RAISED, LV_OPA_COVER);
+	ui_set_bg(b, UI_C_SURFACE_RAISED, LV_OPA_COVER);
 	lv_obj_set_style_border_width(b, 1, 0);
-	lv_obj_set_style_border_color(b, ui_color(UI_C_LINE), 0);
+	lv_obj_set_style_border_color(b, ui_color(UI_C_BORDER_PRIMARY), 0);
 	lv_obj_set_style_radius(b, UI_RADIUS_L, 0);
 	lv_obj_set_style_pad_ver(b, UI_SPACE_S, 0);
 	lv_obj_set_style_pad_hor(b, UI_SPACE_M, 0);
@@ -237,8 +237,10 @@ static void build_toast(void) {
 		return;
 	L.toast_obj = ui_overlay_area(lv_layer_top(), false, LV_FLEX_ALIGN_END);
 	lv_obj_t *b = banner(L.toast_obj);
-	ui_icon(b, L.toast_icon | FW89_ICON_FILL, UI_IS_INLINE, UI_C_ACCENT);
-	lv_obj_t *t = ui_label(b, UI_T_CAPTION_STRONG, UI_C_TEXT, L.toast);
+	ui_set_bg(b, UI_C_TOAST_BACKGROUND, LV_OPA_COVER);
+	lv_obj_set_style_border_color(b, ui_color(UI_C_TOAST_BORDER), 0);
+	ui_icon(b, L.toast_icon | FW89_ICON_FILL, UI_IS_INLINE, UI_C_TOAST_ICON);
+	lv_obj_t *t = ui_label(b, UI_T_CAPTION_STRONG, UI_C_TOAST_FOREGROUND, L.toast);
 	lv_obj_set_flex_grow(t, 1);
 	lv_obj_set_width(t, 1);
 	ui_label_wrap(t, 3);
@@ -252,7 +254,7 @@ static void build_hud(void) {
 	L.hud_obj = ui_overlay_area(lv_layer_top(), false, LV_FLEX_ALIGN_END);
 	lv_obj_t *b = banner(L.hud_obj);
 	ui_icon(b, (L.hud_level ? FW89_ICON_SPEAKER_HIGH : FW89_ICON_SPEAKER_NONE) | FW89_ICON_FILL,
-	        UI_IS_INLINE, UI_C_TEXT);
+	        UI_IS_INLINE, UI_C_TEXT_PRIMARY);
 	lv_obj_t *seg = ui_row(b, UI_SEGMENT_GAP);
 	lv_obj_set_flex_grow(seg, 1);
 	for (unsigned i = 0; i < L.hud_max; i++) {
@@ -260,10 +262,11 @@ static void build_hud(void) {
 		lv_obj_set_height(s, UI_SPACE_S + 2);
 		lv_obj_set_flex_grow(s, 1);
 		lv_obj_set_style_radius(s, 1, 0);
-		ui_set_bg(s, i < L.hud_level ? UI_C_ACCENT : UI_C_LINE, LV_OPA_COVER);
+		ui_set_bg(s, i < L.hud_level ? UI_C_PROGRESS_FILL : UI_C_PROGRESS_TRACK,
+		        LV_OPA_COVER);
 	}
 	snprintf(v, sizeof(v), "%u", L.hud_level);
-	lv_obj_t *t = ui_label(b, UI_T_CAPTION_STRONG, UI_C_TEXT, v);
+	lv_obj_t *t = ui_label(b, UI_T_CAPTION_STRONG, UI_C_TEXT_PRIMARY, v);
 	lv_obj_set_style_min_width(t, UI_TYPE_CAPTION_SIZE, 0);
 	lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_RIGHT, 0);
 }
@@ -275,33 +278,33 @@ static void build_lock(void) {
 	L.lock_obj = ui_overlay_area(lv_layer_top(), true, LV_FLEX_ALIGN_CENTER);
 	lv_obj_t *c = ui_col(L.lock_obj, UI_SPACE_S);
 	lv_obj_set_width(c, UI_SCREEN_W - 4 * UI_PAD);
-	ui_set_bg(c, UI_C_RAISED, LV_OPA_COVER);
+	ui_set_bg(c, UI_C_DIALOG_BACKGROUND, LV_OPA_COVER);
 	lv_obj_set_style_border_width(c, 1, 0);
-	lv_obj_set_style_border_color(c, ui_color(UI_C_LINE), 0);
+	lv_obj_set_style_border_color(c, ui_color(UI_C_DIALOG_BORDER), 0);
 	lv_obj_set_style_radius(c, UI_RADIUS_L, 0);
 	lv_obj_set_style_pad_all(c, UI_SPACE_L, 0);
-	ui_icon(c, FW89_ICON_LOCK_SIMPLE | FW89_ICON_FILL, UI_IS_HERO, UI_C_ACCENT);
-	lv_obj_t *t1 = ui_label(c, UI_T_TITLE, UI_C_TEXT, ui_tr("ui.keypad_locked"));
+	ui_icon(c, FW89_ICON_LOCK_SIMPLE | FW89_ICON_FILL, UI_IS_HERO, UI_C_ACCENT_SECONDARY);
+	lv_obj_t *t1 = ui_label(c, UI_T_TITLE, UI_C_DIALOG_FOREGROUND, ui_tr("ui.keypad_locked"));
 	ui_label_wrap(t1, 0);
 	lv_obj_set_width(t1, LV_PCT(100));
 	lv_obj_set_style_text_align(t1, LV_TEXT_ALIGN_CENTER, 0);
 	lv_obj_t *t2 = ui_row(c, UI_SPACE_XS);
-	ui_label(t2, UI_T_CAPTION, UI_C_TEXT2, ui_tr("ui.hold"));
-	lv_obj_t *k = ui_label(t2, UI_T_CAPTION_STRONG, UI_C_TEXT, "#");
+	ui_label(t2, UI_T_CAPTION, UI_C_DIALOG_SECONDARY_FOREGROUND, ui_tr("ui.hold"));
+	lv_obj_t *k = ui_label(t2, UI_T_CAPTION_STRONG, UI_C_DIALOG_FOREGROUND, "#");
 	lv_obj_set_style_min_width(k, (UI_TYPE_CAPTION_SIZE * 3 + 1) / 2, 0);
 	lv_obj_set_style_border_width(k, 1, 0);
-	lv_obj_set_style_border_color(k, ui_color(UI_C_TEXT2), 0);
+	lv_obj_set_style_border_color(k, ui_color(UI_C_DIALOG_SECONDARY_FOREGROUND), 0);
 	lv_obj_set_style_radius(k, UI_RADIUS_S, 0);
 	lv_obj_set_style_text_align(k, LV_TEXT_ALIGN_CENTER, 0);
-	ui_label(t2, UI_T_CAPTION, UI_C_TEXT2, ui_tr("ui.to_unlock"));
+	ui_label(t2, UI_T_CAPTION, UI_C_DIALOG_SECONDARY_FOREGROUND, ui_tr("ui.to_unlock"));
 	lv_obj_t *bar = ui_box(c);
 	lv_obj_set_size(bar, LV_PCT(100), UI_PROGRESS);
 	lv_obj_set_style_radius(bar, 2, 0);
-	ui_set_bg(bar, UI_C_LINE, LV_OPA_COVER);
+	ui_set_bg(bar, UI_C_PROGRESS_TRACK, LV_OPA_COVER);
 	lv_obj_t *fill = ui_box(bar);
 	lv_obj_set_size(fill, 0, UI_PROGRESS);
 	lv_obj_set_style_radius(fill, 2, 0);
-	ui_set_bg(fill, UI_C_ACCENT, LV_OPA_COVER);
+	ui_set_bg(fill, UI_C_PROGRESS_FILL, LV_OPA_COVER);
 	if (L.unlocking && ui_animations_on()) {
 		lv_obj_update_layout(bar);
 		lv_anim_t a;
@@ -316,7 +319,7 @@ static void build_lock(void) {
 
 static lv_obj_t *centred(lv_obj_t *parent, enum ui_type t, uint32_t color, const char *text,
         int32_t y) {
-	lv_obj_t *l = ui_label(parent, t, UI_C_TEXT, text);
+	lv_obj_t *l = ui_label(parent, t, UI_C_TEXT_PRIMARY, text);
 	lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
 	lv_obj_set_width(l, UI_SCREEN_W - 2 * UI_PAD);
 	lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
@@ -476,7 +479,7 @@ static const lv_image_dsc_t *boot_image(int theme) {
 
 /* .boot: the image on its glow, centred with the lines below it. */
 static void build_boot(lv_obj_t *o, const char *line1, const char *line2) {
-	ui_set_bg(o, UI_C_BG, LV_OPA_COVER);
+	ui_set_bg(o, UI_C_SURFACE_PRIMARY, LV_OPA_COVER);
 	int32_t cap = ui_line(UI_T_CAPTION);
 	int32_t total = UI_BOOT_IMAGE + UI_SPACE_S + cap + (line2 ? UI_SPACE_S + cap : 0);
 	int32_t top = (UI_SCREEN_H - total) / 2;
@@ -489,10 +492,10 @@ static void build_boot(lv_obj_t *o, const char *line1, const char *line2) {
 	}
 	int32_t y = top + UI_BOOT_IMAGE + UI_SPACE_S;
 	lv_obj_t *l = centred(o, UI_T_CAPTION, 0, line1, y);
-	lv_obj_set_style_text_color(l, ui_color(UI_C_TEXT2), 0);
+	lv_obj_set_style_text_color(l, ui_color(UI_C_TEXT_SECONDARY), 0);
 	if (line2) {
 		l = centred(o, UI_T_CAPTION, 0, line2, y + cap + UI_SPACE_S);
-		lv_obj_set_style_text_color(l, ui_color(UI_C_TEXT3), 0);
+		lv_obj_set_style_text_color(l, ui_color(UI_C_TEXT_TERTIARY), 0);
 	}
 }
 
@@ -575,7 +578,7 @@ static void build_charging(lv_obj_t *o) {
 	lv_obj_set_style_bg_color(L.chg_fill, lv_color_hex(CHG_LEVEL), 0);
 	lv_obj_set_style_bg_opa(L.chg_fill, LV_OPA_COVER, 0);
 	lv_obj_set_style_radius(L.chg_fill, 1, 0);
-	lv_obj_t *bolt = ui_icon(bat, FW89_ICON_LIGHTNING | FW89_ICON_FILL, UI_IS_LIST, UI_C_TEXT);
+	lv_obj_t *bolt = ui_icon(bat, FW89_ICON_LIGHTNING | FW89_ICON_FILL, UI_IS_LIST, UI_C_TEXT_PRIMARY);
 	lv_obj_set_style_text_color(bolt, lv_color_white(), 0);
 	lv_obj_center(bolt);
 
@@ -588,9 +591,9 @@ static void build_charging(lv_obj_t *o) {
 
 	lv_obj_t *hint = ui_row(o, UI_SPACE_XS);
 	lv_obj_t *parts[] = {
-	        ui_label(hint, UI_T_CAPTION, UI_C_TEXT, ui_tr("ui.hold")),
-	        ui_icon(hint, FW89_ICON_POWER, UI_IS_INLINE, UI_C_TEXT),
-	        ui_label(hint, UI_T_CAPTION, UI_C_TEXT, ui_tr("ui.to_switch_on")),
+	        ui_label(hint, UI_T_CAPTION, UI_C_TEXT_PRIMARY, ui_tr("ui.hold")),
+	        ui_icon(hint, FW89_ICON_POWER, UI_IS_INLINE, UI_C_TEXT_PRIMARY),
+	        ui_label(hint, UI_T_CAPTION, UI_C_TEXT_PRIMARY, ui_tr("ui.to_switch_on")),
 	};
 	for (unsigned i = 0; i < 3; i++)
 		lv_obj_set_style_text_color(parts[i], lv_color_hex(CHG_TEXT3), 0);
@@ -675,14 +678,14 @@ static void build_charge_diag(lv_obj_t *o) {
 	lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
 	lv_obj_t *t = centred(o, UI_T_BODY, CHG_TEXT, ui_tr("ui.chg_diag_title"), UI_SPACE_S);
 	(void)t;
-	L.diag_text = ui_label(o, UI_T_CAPTION, UI_C_TEXT, "");
+	L.diag_text = ui_label(o, UI_T_CAPTION, UI_C_TEXT_PRIMARY, "");
 	lv_obj_set_style_text_color(L.diag_text, lv_color_hex(CHG_TEXT), 0);
 	lv_obj_set_width(L.diag_text, UI_SCREEN_W - 2 * UI_PAD);
 	lv_label_set_long_mode(L.diag_text, LV_LABEL_LONG_CLIP);
 	int32_t top = UI_SPACE_S + ui_line(UI_T_BODY) + UI_SPACE_S;
 	lv_obj_set_pos(L.diag_text, UI_PAD, top);
 	lv_obj_set_height(L.diag_text, UI_SCREEN_H - top - ui_line(UI_T_CAPTION) - 2 * UI_SPACE_S);
-	lv_obj_t *back = ui_label(o, UI_T_CAPTION, UI_C_TEXT, ui_tr("ui.back"));
+	lv_obj_t *back = ui_label(o, UI_T_CAPTION, UI_C_TEXT_PRIMARY, ui_tr("ui.back"));
 	lv_obj_set_style_text_color(back, lv_color_hex(CHG_TEXT3), 0);
 	lv_obj_align(back, LV_ALIGN_BOTTOM_RIGHT, -UI_PAD, -UI_SPACE_S);
 	charge_diag_update();
@@ -741,14 +744,14 @@ static void build_modal(void) {
 	case UI_SYS_PIN: {
 		/* The dialog card: the SIM, the digits typed as stars, then the message. */
 		lv_obj_t *col;
-		c = ui_dialog_card(area, FW89_ICON_SIM_CARD, L.pin_state == PIN_BLOCKED ? UI_C_DANGER :
-		                   UI_C_ACCENT, ui_tr("ui.pin_title"));
+		c = ui_dialog_card(area, FW89_ICON_SIM_CARD, L.pin_state == PIN_BLOCKED ? UI_C_SEMANTIC_ERROR :
+		                   UI_C_SEMANTIC_INFO, ui_tr("ui.pin_title"));
 		col = ui_col(c, UI_SPACE_XS);
 		lv_obj_set_width(col, LV_PCT(100));
 		lv_obj_set_style_pad_all(col, UI_SPACE_S, 0);
-		ui_label(col, UI_T_DISPLAY, UI_C_TEXT, pin_mask());
+		ui_label(col, UI_T_DISPLAY, UI_C_DIALOG_FOREGROUND, pin_mask());
 		lv_obj_t *m = ui_label(col, UI_T_BODY, L.pin_state == PIN_WRONG || L.pin_state == PIN_FAILED ?
-		                                            UI_C_DANGER : UI_C_TEXT2,
+		                                            UI_C_SEMANTIC_ERROR : UI_C_DIALOG_SECONDARY_FOREGROUND,
 		                       pin_message());
 		lv_obj_set_width(m, LV_PCT(100));
 		ui_label_wrap(m, 0);
@@ -759,17 +762,17 @@ static void build_modal(void) {
 		break;
 	}
 		case UI_SYS_LOW_BATTERY:
-			c = ui_dialog_card(area, FW89_ICON_BATTERY_WARNING, UI_C_WARN, ui_tr("ui.battery_low"));
+			c = ui_dialog_card(area, FW89_ICON_BATTERY_WARNING, UI_C_SEMANTIC_WARNING, ui_tr("ui.battery_low"));
 			fw89_trn("ui.battery_low_text", L.value, text, sizeof(text));
 			l = ui_tr("ui.ok");
 			break;
 		default:
-			c = ui_dialog_card(area, FW89_ICON_BATTERY_EMPTY, UI_C_DANGER, ui_tr("ui.battery_empty"));
+			c = ui_dialog_card(area, FW89_ICON_BATTERY_EMPTY, UI_C_SEMANTIC_ERROR, ui_tr("ui.battery_empty"));
 			fw89_trn("ui.battery_empty_text", L.value, text, sizeof(text));
 			break;
 	}
 	if (text[0]) {
-		lv_obj_t *t = ui_label(c, UI_T_BODY, UI_C_TEXT2, text);
+		lv_obj_t *t = ui_label(c, UI_T_BODY, UI_C_DIALOG_SECONDARY_FOREGROUND, text);
 		lv_obj_set_width(t, LV_PCT(100));
 		ui_label_wrap(t, 0);
 	}
@@ -826,14 +829,14 @@ static void build_error(const char *text) {
 	L.err_obj = ui_box(lv_layer_top());
 	lv_obj_set_size(L.err_obj, UI_SCREEN_W, UI_SCREEN_H);
 	lv_obj_t *area = ui_overlay_area(L.err_obj, true, LV_FLEX_ALIGN_CENTER);
-	lv_obj_t *c = ui_dialog_card(area, FW89_ICON_WARNING, UI_C_WARN, ui_tr("ui.error"));
+	lv_obj_t *c = ui_dialog_card(area, FW89_ICON_WARNING, UI_C_SEMANTIC_WARNING, ui_tr("ui.error"));
 	lv_obj_t *row = ui_row(c, UI_SPACE_XS);
 	lv_obj_set_width(row, LV_PCT(100));
 	L.err_box = ui_box(row);
 	lv_obj_set_width(L.err_box, 1);
 	lv_obj_set_flex_grow(L.err_box, 1);
 	lv_obj_set_height(L.err_box, LV_SIZE_CONTENT);
-	lv_obj_t *t = ui_label(L.err_box, UI_T_BODY, UI_C_TEXT, text);
+	lv_obj_t *t = ui_label(L.err_box, UI_T_BODY, UI_C_DIALOG_FOREGROUND, text);
 	lv_obj_set_width(t, LV_PCT(100));
 	ui_label_wrap(t, 0);
 	lv_obj_update_layout(L.err_obj);
@@ -844,10 +847,10 @@ static void build_error(const char *text) {
 		lv_obj_set_height(L.err_box, h);
 		lv_obj_t *bar = ui_box(row);
 		lv_obj_set_size(bar, UI_SCROLLBAR, h);
-		ui_set_bg(bar, UI_C_LINE, LV_OPA_COVER);
+		ui_set_bg(bar, UI_C_SCROLLBAR_TRACK, LV_OPA_COVER);
 		L.err_thumb = ui_box(bar);
 		lv_obj_set_width(L.err_thumb, UI_SCROLLBAR);
-		ui_set_bg(L.err_thumb, UI_C_TEXT3, LV_OPA_COVER);
+		ui_set_bg(L.err_thumb, UI_C_SCROLLBAR_THUMB, LV_OPA_COVER);
 		lv_obj_update_layout(L.err_obj);
 		error_thumb();
 	}

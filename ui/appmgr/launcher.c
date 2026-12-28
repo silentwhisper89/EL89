@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
 #include "launcher.h"
-#include "launcher_compat.h"
 #include "launcher_art.h"
 #include "launcher_store.h"
 #include "ui/icon_packages.h"
@@ -270,17 +269,17 @@ static void paint_badge(struct tile *tile, const struct launcher_node *node, enu
 		return;
 	lv_obj_t *tag;
 	if (mark >= MARK_RUNNING)
-		tag = ui_icon(tile->box, FW89_ICON_CIRCLE | FW89_ICON_FILL, UI_IS_INLINE, UI_C_ACCENT);
+		tag = ui_icon(tile->box, FW89_ICON_CIRCLE | FW89_ICON_FILL, UI_IS_INLINE, UI_C_ACCENT_PRIMARY);
 	else if (mark >= MARK_UNREAD) {
 		char text[5];
 		unsigned n = mark & 255;
 		snprintf(text, sizeof(text), n > 99 ? "99+" : "%u", n);
 		tag = ui_label(tile->box, UI_T_CAPTION, UI_C_ACCENT_FOREGROUND, text);
-		ui_set_bg(tag, UI_C_ACCENT, LV_OPA_COVER);
+		ui_set_bg(tag, UI_C_ACCENT_PRIMARY, LV_OPA_COVER);
 		lv_obj_set_style_pad_hor(tag, 3, 0);
 		lv_obj_set_style_radius(tag, UI_RADIUS_S, 0);
 	} else {
-		tag = ui_icon(tile->box, mark | FW89_ICON_FILL, UI_IS_INLINE, UI_C_ACCENT);
+		tag = ui_icon(tile->box, mark | FW89_ICON_FILL, UI_IS_INLINE, UI_C_ACCENT_PRIMARY);
 	}
 	if (!tag)
 		return;
@@ -312,12 +311,12 @@ static const char *description(const struct launcher_node *node, char *out, size
 
 /* Keep the resting tile and preview aligned with ui_port_cursor's tile style. */
 static void tile_background(lv_obj_t *box, bool classic, bool selected) {
-	ui_set_bg(box, classic ? UI_C_ACCENT_SOFT : UI_C_MENU_SELECTION_BACKGROUND,
+	ui_set_bg(box, classic ? UI_C_MENU_SELECTION_BACKGROUND : UI_C_ACCENT_PRIMARY,
 	        selected ? LV_OPA_COVER : LV_OPA_TRANSP);
 	lv_obj_set_style_radius(box, UI_RADIUS_M, 0);
 	if (classic) {
 		lv_obj_set_style_border_width(box, selected ? 1 : 0, 0);
-		lv_obj_set_style_border_color(box, ui_color(UI_C_ACCENT), 0);
+		lv_obj_set_style_border_color(box, ui_color(UI_C_MENU_SELECTION_BORDER), 0);
 	}
 }
 
@@ -339,7 +338,7 @@ static void paint_tile(
 	ui_launcher_draw_icon(box, &node, mode, node_icon(&node), menu_pack(pack), pref(PREF_SIZE),
 	        selected, available, motion_enabled(), pref(PREF_SPEED));
 	if (!classic) {
-		int color = !available ? UI_C_TEXT3 : selected && !hero ? UI_C_MENU_SELECTION_FOREGROUND : UI_C_MENU_LABEL;
+		int color = !available ? UI_C_TEXT_DISABLED : selected && !hero ? UI_C_MENU_SELECTION_FOREGROUND : UI_C_MENU_LABEL;
 		lv_obj_t *label = ui_label(box, hero ? UI_T_TITLE : is_grid ? UI_T_CAPTION : UI_T_BODY, color,
 		        node_title(&node));
 		lv_obj_set_width(label, is_grid || hero ? lv_obj_get_width(box) - 6 : UI_SCREEN_W - 86);
@@ -352,7 +351,7 @@ static void paint_tile(
 			const char *summary = selected && mode == LAUNCH_LIST ? description(&node, detail, sizeof(detail)) : NULL;
 			lv_obj_align(label, LV_ALIGN_LEFT_MID, 44, summary ? -7 : 0);
 			if (summary) {
-				lv_obj_t *sub = ui_label(box, UI_T_CAPTION, UI_C_TEXT2, summary);
+				lv_obj_t *sub = ui_label(box, UI_T_CAPTION, UI_C_TEXT_SECONDARY, summary);
 				lv_obj_set_width(sub, UI_SCREEN_W - 86);
 				lv_label_set_long_mode(sub, LV_LABEL_LONG_MODE_DOTS);
 				lv_obj_align(sub, LV_ALIGN_LEFT_MID, 44, 10);
@@ -360,10 +359,10 @@ static void paint_tile(
 		}
 	}
 	if (hero) {
-		lv_obj_align(ui_icon(box, FW89_ICON_CARET_UP, UI_IS_INLINE, UI_C_TEXT2), LV_ALIGN_TOP_MID, 0, 14);
-		lv_obj_align(ui_icon(box, FW89_ICON_CARET_DOWN, UI_IS_INLINE, UI_C_TEXT2), LV_ALIGN_BOTTOM_MID, 0, -14);
+		lv_obj_align(ui_icon(box, FW89_ICON_CARET_UP, UI_IS_INLINE, UI_C_TEXT_SECONDARY), LV_ALIGN_TOP_MID, 0, 14);
+		lv_obj_align(ui_icon(box, FW89_ICON_CARET_DOWN, UI_IS_INLINE, UI_C_TEXT_SECONDARY), LV_ALIGN_BOTTOM_MID, 0, -14);
 	} else if (!classic && !is_grid && pref(PREF_DIGITS)) {
-		lv_obj_t *key = ui_label(box, UI_T_CAPTION, UI_C_TEXT2, launcher_slot_key(slot));
+		lv_obj_t *key = ui_label(box, UI_T_CAPTION, UI_C_TEXT_SECONDARY, launcher_slot_key(slot));
 		lv_obj_align(key, LV_ALIGN_RIGHT_MID, -8, 0);
 	}
 	paint_badge(tile, &node, mode);
