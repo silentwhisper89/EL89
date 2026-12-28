@@ -29,6 +29,8 @@ int icon7_preload(const char *id);
 unsigned icon7_count_group(enum icon7_group group);
 bool icon7_at_group(enum icon7_group group, unsigned row, struct fw89_icon_theme *out);
 bool icon7_exists_group(enum icon7_group group, const char *id);
+bool icon7_path_group(enum icon7_group group, const char *id, char *path, size_t len);
+bool icon7_builtin_id(const char *id);
 bool icon7_mono_group(enum icon7_group group, const char *id);
 int icon7_preload_group(enum icon7_group group, const char *id);
 

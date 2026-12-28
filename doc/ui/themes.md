@@ -86,7 +86,7 @@ UTF-8 JSON, at most 64 KiB:
 | Root colours, 7cmOS token fallbacks and generated palettes | `doc/ui/tokens.json`, `doc/ui/themes/tokens.json`, `tools/ui/gen_theme.py` |
 | Windows `.sdt` → `.el89theme` converter | `tools/el89theme/` |
 
-The public API is 0.86 with 365 functions. The installed list holds at most 32 user
+The public API is 0.86 with 369 functions. The installed list holds at most 32 user
 entries (standalone schemes and packs together).
 
 ## Known limits

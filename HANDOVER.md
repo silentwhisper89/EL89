@@ -8,9 +8,9 @@ packages and are not part of this repository.
 ## Current state
 
 - Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.86**, firmware **0.86.2** (development; the next release is 0.87.0), **365**
+- EL71 base: **API 0.86**, firmware **0.86.2** (development; the next release is 0.87.0), **369**
   public SDK functions.
-- Working-tree image: 6 906 204 bytes (87.8 % of the firmware region). The 0.86.2 image was
+- Working-tree image: 6 910 300 bytes (87.9 % of the firmware region). The 0.86.2 image was
   6 672 724 bytes (84.8 %); 0.86.1 was 6 697 300 bytes, 0.86.0 was 6 689 108 bytes and 0.85.4
   was 6 426 916 bytes.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
@@ -109,6 +109,13 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   rests, then one callback decodes and draws the focused pack's icons with the same fallback
   chain. The app, system and status lists use it. The old system/status sheets are now the
   `system-icons` and `status-icons` screens.
+- Pack information and options: the pack list screens use **Options** (left softkey) for the
+  focused row: Install, Information, Export, and Delete for a user pack. The new public calls
+  `fw89_icon_theme_file_info`, `fw89_icon_theme_info`, `fw89_icon_theme_export` and
+  `fw89_icon_theme_builtin` (API 0.86) read the manifest, export a file without overwriting, and
+  identify built-in ids. Files opens a `.7cicons` through Settings' `icons:PATH` argument; its
+  details screen installs and selects the pack and refuses a built-in id. Errors map to specific
+  toasts; the pack info prints author, version, licence, fallback and picture/animation counts.
 
 ### Fonts and typography
 
@@ -132,7 +139,7 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   retesting hinting.
 - Public APIs added for this: title/clock family, text size, smoothing, hinting,
   `fw89_font_pack_install`, `fw89_font_available`, and the animations switch. The API count is
-  now 365 (364 in 0.86.2, 361 in 0.84).
+  now 369 (364 in 0.86.2, 361 in 0.84).
 - Font files are loaded from `/data/Fonts` into a small RAM cache; installed files work as
   soon as the family is selected. Replacing a family that is already in the cache takes effect
   after a restart (there is no uninstall UI).
@@ -188,7 +195,8 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   uses the full palette; `relief()` classifies the new selection/panel tokens so the glossy
   selection and bar gradients stay. The core header, status bar, soft bar, list, menu, dialog
   and input widgets use their component tokens. The old `theme_aliases.h` token-to-root table
-  is gone. Public API is 0.86 with 365 functions (the preview call was added).
+  is gone. Public API is 0.86 with 369 functions (the preview, pack details/export and built-in
+  calls were added).
 
 ### Equalizer headroom
 
@@ -252,8 +260,9 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   No public API change.
 - 0.86.2: App Store SDK-compatible version selection and package SDK limits, the
   directly applicable App Store fixes, and the compressed updater program. No public API change.
-- 0.87.0 (development): public API 0.86 (365 functions), the focused-pack preview and the
-  icon-group list screens. Firmware version and final image size follow when the release is cut.
+- 0.87.0 (development): public API 0.86 (369 functions), the focused-pack preview, the
+  icon-group list screens, pack information/options, and opening a `.7cicons` from Files.
+  Firmware version and final image size follow when the release is cut.
   Image: 6 672 724 bytes (84.8 %).
 
 ## Tests done in the emulator
@@ -310,6 +319,11 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   reports `ui: error No such host`. A package built with `--sdk-min 0.85 --sdk-max 0.90` shows
   both limits in `fw89pkg.py info`; reversed limits are refused. The live catalog remains
   unreachable, so the server's version choice was not observed.
+- 0.87.0 icon pack management (emulator): Options showed the focused pack's information and
+  exported a built-in app pack to the card; a user system pack and a user app pack were deleted;
+  Files opened a valid `.7cicons`, installed it into the system group and returned to Files. A
+  pack with a missing fallback showed its details and the "Install the fallback icon pack first"
+  toast; a file borrowing a built-in id showed the built-in note and no Install action.
 - 0.84 icon reduction: the test image linked only S40v3; generated Classic and Siemens
   SGOLD2 menu packs and the Siemens SX1 status pack were installed from card and selected;
   their artwork and the S40 fallback worked. A warm reset kept both selections. The final
@@ -328,11 +342,11 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
   `.el89icons` packs are checked in at `content/icons/`; the standard font pack is
   `content/fonts/`.
 - Application `.7cicons` frame animations, pack fallback chains, the built-in application,
-  system and status-bar packs, the focused-pack preview and the System icons / Icon set list
-  screens are ported. The pack information/options screens, installing an icon pack from Files,
-  the icon package split, and opening a `.7cscheme` from Files with the pre-install details
-  screen remain open work. The `.7cscheme` manager screens are ported and the full 7cmOS token
-  resolver is in use.
+  system and status-bar packs, the focused-pack preview, the System icons / Icon set list
+  screens, pack information/options, and opening a `.7cicons` file in Files are ported. The icon
+  package split and opening a `.7cscheme` from Files with the pre-install details screen remain
+  open work. The `.7cscheme` manager screens are ported and the full 7cmOS token resolver is in
+  use.
 - The App Store host could not be resolved in the development environment, so online
   catalog, package downloads and in-store system updates were not tested. The App Store UI
   and the `.upd89` updater were verified separately.
@@ -342,8 +356,8 @@ export FW89_FULLFLASH_EL71=/path/to/EL71_FULLFLASH.bin
 - Font packs remain data packs with no uninstall UI; theme packs can now be deleted from
   Settings. The app packages are distributed separately.
 - The next release contains the LVGL long-word fix, the full theme-token resolver, the
-  expanded `.7cicons` support (all groups, fallback chains, built-in packs and focused-pack
-  preview), and the new public API 0.86 preview call. Still not merged: newer FW89's
-  image-layout/slot/package restructure, the icon package split, and the large
-  SGOLD/Bluetooth/FFmpeg work. The remaining gaps above are unchanged.
+  expanded `.7cicons` support (all groups, fallback chains, built-in packs, focused-pack preview,
+  pack information/options/export/delete and Files import), and the new public API 0.86 calls.
+  Still not merged: newer FW89's image-layout/slot/package restructure, the icon package split,
+  and the large SGOLD/Bluetooth/FFmpeg work. The remaining gaps above are unchanged.
 - Full handover includes private development notes; only this sanitized version is public.

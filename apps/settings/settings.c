@@ -1203,17 +1203,49 @@ static void typography_activate(fw89_screen *s, unsigned row) {
 static const struct fw89_screen_def typography_def = {
         .id = "typography", .build = typography_build, .activate = typography_activate};
 
+static const char *iconpack_error_key(int rc, bool installing) {
+	switch (rc) {
+	case -EPROTONOSUPPORT:
+		return "settings.iconpack_version";
+	case -EFBIG:
+	case -E2BIG:
+		return "settings.iconpack_too_large";
+	case -EINVAL:
+	case -EBADMSG:
+		return "settings.iconpack_bad";
+	case -ENOENT:
+		return installing ? "settings.iconpack_no_fallback" : "settings.iconpack_not_found";
+	case -ELOOP:
+		return "settings.iconpack_no_fallback";
+	case -EEXIST:
+		return "settings.iconpack_other_group";
+	case -EPERM:
+		return "settings.iconpack_builtin";
+	case -ENOSPC:
+		return "settings.iconpack_no_space";
+	default:
+		return "settings.iconpack_failed";
+	}
+}
+
+static void iconpack_show_error(int rc, bool installing) {
+	fw89_toast(fw89_tr(iconpack_error_key(rc, installing)), FW89_ICON_WARNING);
+}
+
 static bool icons_import_done(fw89_screen *s, const char *path, void *ctx) {
-	(void)ctx;
-	if (fw89_icon_theme_install(FW89_APP_ICONS, path)) {
-		fw89_toast(fw89_tr("settings.iconpack_bad"), FW89_ICON_WARNING);
+	(void)s;
+	int rc = fw89_icon_theme_install(FW89_APP_ICONS, path);
+	if (rc) {
+		iconpack_show_error(rc, true);
 		return false;
 	}
 	fw89_toast(fw89_tr("settings.iconpack_installed"), FW89_ICON_CHECK_CIRCLE);
-	if (s)
-		fw89_screen_rebuild(s);
+	if (ctx)
+		fw89_screen_rebuild(ctx);
 	return true;
 }
+
+static void iconpack_open_options(fw89_screen *s, enum fw89_icon_group group, unsigned row);
 
 #define SYSTEM_PACK_MAX 48
 static char system_pack_names[SYSTEM_PACK_MAX][96];
@@ -1249,8 +1281,9 @@ static void system_pack_names_fill(void) {
 
 static bool system_import_done(fw89_screen *s, const char *path, void *ctx) {
 	(void)s;
-	if (fw89_icon_theme_install(FW89_SYSTEM_ICONS, path)) {
-		fw89_toast(fw89_tr("settings.iconpack_bad"), FW89_ICON_WARNING);
+	int rc = fw89_icon_theme_install(FW89_SYSTEM_ICONS, path);
+	if (rc) {
+		iconpack_show_error(rc, true);
 		return false;
 	}
 	fw89_toast(fw89_tr("settings.iconpack_installed"), FW89_ICON_CHECK_CIRCLE);
@@ -1307,7 +1340,15 @@ static void system_packs_build(fw89_screen *s) {
 	fw89_title(s, fw89_tr("settings.system_icons"));
 	fw89_list(s, system_pack_count + 1, FW89_ROW_SINGLE, system_pack_row, focus);
 	fw89_icon_theme_preview(s, FW89_SYSTEM_ICONS, system_pack_id);
-	back_softkeys(s, false);
+	fw89_softkeys(s, fw89_tr("settings.iconpack_options"), FW89_ICON_NONE, fw89_tr("ui.back"));
+}
+
+static bool system_packs_key(fw89_screen *s, const struct fw89_key *k) {
+	if (k->type != FW89_KEY_PRESS || k->role != FW89_ROLE_SOFT_LEFT)
+		return false;
+	unsigned row = fw89_list_focus(s);
+	iconpack_open_options(s, FW89_SYSTEM_ICONS, row < system_pack_count ? row : 0);
+	return true;
 }
 
 static void system_packs_activate(fw89_screen *s, unsigned row) {
@@ -1327,7 +1368,8 @@ static void system_packs_activate(fw89_screen *s, unsigned row) {
 }
 
 static const struct fw89_screen_def system_packs_def = {
-        .id = "system-icons", .build = system_packs_build, .activate = system_packs_activate};
+        .id = "system-icons", .build = system_packs_build, .key = system_packs_key,
+        .activate = system_packs_activate};
 
 static void icons_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
@@ -1406,11 +1448,20 @@ static void icons_build(fw89_screen *s) {
 	fw89_title(s, fw89_tr("settings.icons"));
 	fw89_list(s, count + 2, -1, icons_row, focus);
 	fw89_icon_theme_preview(s, FW89_APP_ICONS, icons_pack_id);
-	back_softkeys(s, false);
+	fw89_softkeys(s, fw89_tr("settings.iconpack_options"), FW89_ICON_NONE, fw89_tr("ui.back"));
+}
+
+static bool icons_key(fw89_screen *s, const struct fw89_key *k) {
+	if (k->type != FW89_KEY_PRESS || k->role != FW89_ROLE_SOFT_LEFT)
+		return false;
+	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
+	unsigned row = fw89_list_focus(s);
+	iconpack_open_options(s, FW89_APP_ICONS, row < count ? row : 0);
+	return true;
 }
 
 static const struct fw89_screen_def icons_def = {
-        .id = "icons", .build = icons_build, .activate = icons_activate};
+        .id = "icons", .build = icons_build, .key = icons_key, .activate = icons_activate};
 
 #define STATUS_PACK_MAX 48
 static char status_pack_names[STATUS_PACK_MAX][96];
@@ -1478,14 +1529,279 @@ static const struct fw89_screen_def status_bg_def = {
 
 static bool status_import_done(fw89_screen *s, const char *path, void *ctx) {
 	(void)s;
-	if (fw89_icon_theme_install(FW89_STATUS_ICONS, path)) {
-		fw89_toast(fw89_tr("settings.iconpack_bad"), FW89_ICON_WARNING);
+	int rc = fw89_icon_theme_install(FW89_STATUS_ICONS, path);
+	if (rc) {
+		iconpack_show_error(rc, true);
 		return false;
 	}
 	fw89_toast(fw89_tr("settings.iconpack_installed"), FW89_ICON_CHECK_CIRCLE);
 	if (ctx)
 		fw89_screen_rebuild(ctx);
 	return true;
+}
+
+struct iconpack_info_ctx {
+	struct fw89_icon_theme_info info;
+	char path[512];
+	char installed[32];
+	bool builtin;
+};
+
+static const char *iconpack_group_name(enum fw89_icon_group group) {
+	switch (group) {
+	case FW89_APP_ICONS:
+		return fw89_tr("settings.iconpack_group_apps");
+	case FW89_SYSTEM_ICONS:
+		return fw89_tr("settings.system_icons");
+	case FW89_STATUS_ICONS:
+		return fw89_tr("settings.statusbar_icons");
+	default:
+		return "";
+	}
+}
+
+static void iconpack_info_build(fw89_screen *s) {
+	const struct iconpack_info_ctx *c = fw89_screen_ctx(s);
+	const struct fw89_icon_theme_info *i = &c->info;
+	char text[1200] = "", count[16];
+	size_t used = 0;
+	bool installable = c->path[0] && !c->builtin;
+	theme_info_append(text, sizeof(text), &used, NULL, i->name);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.iconpack_info_group"),
+	        iconpack_group_name(i->group));
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_author"), i->author);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_version"), i->version);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_licence"), i->licence);
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.iconpack_info_fallback"),
+	        i->fallback);
+	if (i->images) {
+		snprintf(count, sizeof(count), "%u", i->images);
+		theme_info_append(text, sizeof(text), &used, fw89_tr("settings.iconpack_info_pictures"),
+		        count);
+	}
+	if (i->animations) {
+		snprintf(count, sizeof(count), "%u", i->animations);
+		theme_info_append(text, sizeof(text), &used, fw89_tr("settings.iconpack_info_animations"),
+		        count);
+	}
+	theme_info_append(text, sizeof(text), &used, fw89_tr("settings.theme_info_id"), i->id);
+	if (c->installed[0])
+		theme_info_append(text, sizeof(text), &used, fw89_tr("settings.iconpack_installed_version"),
+		        c->installed);
+	if (c->builtin)
+		theme_info_append(text, sizeof(text), &used, NULL, fw89_tr("settings.iconpack_builtin"));
+	fw89_title(s, fw89_tr(installable ? "settings.iconpack_install" : "settings.iconpack_info"));
+	fw89_textview(s, text);
+	if (installable)
+		fw89_softkeys(s, fw89_tr(c->installed[0] ? "settings.iconpack_replace" :
+		                                                "settings.iconpack_install_action"),
+		        FW89_ICON_CHECK, fw89_tr("ui.cancel"));
+	else
+		back_softkeys(s, false);
+}
+
+static bool iconpack_info_key(fw89_screen *s, const struct fw89_key *k) {
+	struct iconpack_info_ctx *c = fw89_screen_ctx(s);
+	if ((!c->path[0] || c->builtin) || k->type != FW89_KEY_PRESS ||
+	        (k->role != FW89_ROLE_SOFT_LEFT && k->role != FW89_ROLE_CENTER))
+		return false;
+	int rc = fw89_icon_theme_install(c->info.group, c->path);
+	if (rc) {
+		iconpack_show_error(rc, true);
+		return true;
+	}
+	rc = fw89_icon_theme_select(c->info.group, c->info.id);
+	if (rc) {
+		iconpack_show_error(rc, false);
+		return true;
+	}
+	fw89_toast(fw89_tr("settings.iconpack_installed"), FW89_ICON_CHECK_CIRCLE);
+	fw89_screen_pop(s);
+	return true;
+}
+
+static void iconpack_info_destroy(fw89_screen *s) {
+	free(fw89_screen_ctx(s));
+}
+
+static const struct fw89_screen_def iconpack_info_def = {
+        .id = "icon-pack-info", .build = iconpack_info_build, .key = iconpack_info_key,
+        .destroy = iconpack_info_destroy};
+
+static void icons_import(fw89_app *app, const char *path) {
+	struct iconpack_info_ctx *c = calloc(1, sizeof(*c));
+	if (!c) {
+		iconpack_show_error(-ENOMEM, false);
+		return;
+	}
+	snprintf(c->path, sizeof(c->path), "%s", path);
+	int rc = fw89_icon_theme_file_info(path, &c->info);
+	if (rc) {
+		iconpack_show_error(rc, false);
+		free(c);
+		return;
+	}
+	if ((unsigned)c->info.group >= FW89_ICON_GROUPS) {
+		iconpack_show_error(-EINVAL, false);
+		free(c);
+		return;
+	}
+	struct fw89_icon_theme_info old;
+	if (!fw89_icon_theme_info(c->info.group, c->info.id, &old))
+		snprintf(c->installed, sizeof(c->installed), "%s", old.version);
+	c->builtin = fw89_icon_theme_builtin(c->info.group, c->info.id);
+	if (!fw89_screen_push(app, &iconpack_info_def, c)) {
+		free(c);
+		iconpack_show_error(-ENOMEM, false);
+	}
+}
+
+enum {
+	IP_OPT_INSTALL,
+	IP_OPT_INFO,
+	IP_OPT_EXPORT,
+	IP_OPT_DELETE,
+	IP_OPT_COUNT,
+};
+
+static enum fw89_icon_group pack_option_group;
+static char pack_option_id[64], pack_option_name[96];
+static unsigned char pack_option_ops[IP_OPT_COUNT];
+static unsigned pack_option_count;
+
+static void pack_option_choose_file(fw89_screen *s, enum fw89_icon_group group) {
+	struct fw89_folder_pick pick = {
+	        .title = fw89_tr("settings.iconpack_install"),
+	        .start = "/card",
+	};
+	if (group == FW89_APP_ICONS)
+		pick.done = icons_import_done;
+	else if (group == FW89_SYSTEM_ICONS)
+		pick.done = system_import_done;
+	else
+		pick.done = status_import_done;
+	fw89_file_pick(fw89_screen_app(s), &pick, s);
+}
+
+static bool iconpack_export_done(fw89_screen *s, const char *folder, void *ctx) {
+	(void)s;
+	(void)ctx;
+	char path[512];
+	int rc = fw89_icon_theme_export(pack_option_group, pack_option_id, folder, path,
+	        sizeof(path));
+	if (rc) {
+		iconpack_show_error(rc, false);
+		return false;
+	}
+	fw89_toast(fw89_tr("settings.iconpack_exported"), FW89_ICON_CHECK_CIRCLE);
+	return true;
+}
+
+static void iconpack_delete_confirmed(fw89_screen *s, bool left) {
+	if (!left)
+		return;
+	int rc = fw89_icon_theme_remove(pack_option_group, pack_option_id);
+	if (rc) {
+		iconpack_show_error(rc, false);
+		return;
+	}
+	pack_option_id[0] = 0;
+	fw89_toast(fw89_tr("settings.iconpack_deleted"), FW89_ICON_CHECK_CIRCLE);
+	fw89_screen_rebuild(s);
+}
+
+static void iconpack_show_info(fw89_screen *s) {
+	struct iconpack_info_ctx *c = calloc(1, sizeof(*c));
+	if (!c) {
+		iconpack_show_error(-ENOMEM, false);
+		return;
+	}
+	int rc = fw89_icon_theme_info(pack_option_group, pack_option_id, &c->info);
+	if (rc) {
+		iconpack_show_error(rc, false);
+		free(c);
+		return;
+	}
+	c->builtin = fw89_icon_theme_builtin(pack_option_group, pack_option_id);
+	if (!fw89_screen_push(fw89_screen_app(s), &iconpack_info_def, c)) {
+		free(c);
+		iconpack_show_error(-ENOMEM, false);
+	}
+}
+
+static void iconpack_export_start(fw89_screen *s) {
+	struct fw89_folder_pick pick = {
+	        .title = fw89_tr("settings.iconpack_export"),
+	        .new_folder = true,
+	        .done = iconpack_export_done,
+	};
+	fw89_folder_pick(fw89_screen_app(s), &pick, NULL);
+}
+
+static void iconpack_option_chosen(fw89_screen *s, int index) {
+	if (index < 0 || (unsigned)index >= pack_option_count)
+		return;
+	switch (pack_option_ops[index]) {
+	case IP_OPT_INSTALL:
+		pack_option_choose_file(s, pack_option_group);
+		break;
+	case IP_OPT_INFO:
+		iconpack_show_info(s);
+		break;
+	case IP_OPT_EXPORT:
+		iconpack_export_start(s);
+		break;
+	case IP_OPT_DELETE: {
+		struct fw89_dialog d = {
+		        .icon = FW89_ICON_TRASH,
+		        .tone = FW89_TONE_DANGER,
+		        .title = fw89_tr("settings.iconpack_delete_title"),
+		        .name = pack_option_name,
+		        .text = fw89_tr("settings.iconpack_delete_text"),
+		        .left = fw89_tr("settings.theme_delete_action"),
+		        .right = fw89_tr("ui.cancel"),
+		        .done = iconpack_delete_confirmed,
+		};
+		fw89_dialog_show(s, &d);
+		break;
+	}
+	}
+}
+
+static void iconpack_open_options(fw89_screen *s, enum fw89_icon_group group, unsigned row) {
+	struct fw89_icon_theme info;
+	if (!fw89_icon_theme_at(group, row, &info))
+		return;
+	pack_option_group = group;
+	snprintf(pack_option_id, sizeof(pack_option_id), "%s", info.id);
+	snprintf(pack_option_name, sizeof(pack_option_name), "%s", info.name);
+	pack_option_count = 0;
+	pack_option_ops[pack_option_count++] = IP_OPT_INSTALL;
+	if (row) {
+		pack_option_ops[pack_option_count++] = IP_OPT_INFO;
+		pack_option_ops[pack_option_count++] = IP_OPT_EXPORT;
+		if (!fw89_icon_theme_builtin(group, info.id))
+			pack_option_ops[pack_option_count++] = IP_OPT_DELETE;
+	}
+	const char *items[IP_OPT_COUNT];
+	for (unsigned i = 0; i < pack_option_count; i++) {
+		switch (pack_option_ops[i]) {
+		case IP_OPT_INSTALL:
+			items[i] = fw89_tr("settings.iconpack_install");
+			break;
+		case IP_OPT_INFO:
+			items[i] = fw89_tr("settings.iconpack_info");
+			break;
+		case IP_OPT_EXPORT:
+			items[i] = fw89_tr("settings.iconpack_export");
+			break;
+		default:
+			items[i] = fw89_tr("settings.iconpack_delete");
+			break;
+		}
+	}
+	fw89_sheet(s, fw89_tr("settings.iconpack_options"), items, pack_option_count, 0,
+	        iconpack_option_chosen);
 }
 
 static const char *status_pack_id(fw89_screen *s, unsigned row) {
@@ -1536,7 +1852,15 @@ static void status_packs_build(fw89_screen *s) {
 	fw89_title(s, fw89_tr("settings.statusbar_icons"));
 	fw89_list(s, status_pack_count + 1, FW89_ROW_SINGLE, status_pack_row, focus);
 	fw89_icon_theme_preview(s, FW89_STATUS_ICONS, status_pack_id);
-	back_softkeys(s, false);
+	fw89_softkeys(s, fw89_tr("settings.iconpack_options"), FW89_ICON_NONE, fw89_tr("ui.back"));
+}
+
+static bool status_packs_key(fw89_screen *s, const struct fw89_key *k) {
+	if (k->type != FW89_KEY_PRESS || k->role != FW89_ROLE_SOFT_LEFT)
+		return false;
+	unsigned row = fw89_list_focus(s);
+	iconpack_open_options(s, FW89_STATUS_ICONS, row < status_pack_count ? row : 0);
+	return true;
 }
 
 static void status_packs_activate(fw89_screen *s, unsigned row) {
@@ -1556,7 +1880,8 @@ static void status_packs_activate(fw89_screen *s, unsigned row) {
 }
 
 static const struct fw89_screen_def status_packs_def = {
-        .id = "status-icons", .build = status_packs_build, .activate = status_packs_activate};
+        .id = "status-icons", .build = status_packs_build, .key = status_packs_key,
+        .activate = status_packs_activate};
 
 static void status_active_name(char *buf, size_t len) {
 	if (!buf || !len)
@@ -2279,6 +2604,10 @@ static void settings_open(fw89_app *app, const char *arg) {
 	}
 	if (!strcmp(arg, "bluetooth")) {
 		bt_push(app);
+		return;
+	}
+	if (!strncmp(arg, "icons:", 6)) {
+		icons_import(app, arg + 6);
 		return;
 	}
 	bt_open(app, arg);

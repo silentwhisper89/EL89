@@ -40,6 +40,7 @@ struct pack_meta {
 	char version[IP_VERSION_LEN];
 	char path[128];
 	uint8_t kind;
+	unsigned images;
 };
 
 struct cache_entry {
@@ -114,6 +115,7 @@ static bool parse_header(const uint8_t *buf, struct pack_meta *out) {
 	snprintf(out->name, sizeof(out->name), "%s", (const char *)name);
 	snprintf(out->version, sizeof(out->version), "%s", (const char *)version);
 	out->kind = (uint8_t)kind;
+	out->images = count;
 	return true;
 }
 
@@ -238,6 +240,34 @@ static const struct pack_meta *find_meta(unsigned kind, const char *id) {
 		if (packs[i].kind == kind && !strcmp(packs[i].id, id))
 			return &packs[i];
 	return NULL;
+}
+
+bool ui_icon_packs_path_kind(unsigned kind, const char *id, char *path, size_t len) {
+	if (!path || !len)
+		return false;
+	ensure_loaded();
+	const struct pack_meta *meta = find_meta(kind, id);
+	if (!meta || strlen(meta->path) + 1 > len)
+		return false;
+	strcpy(path, meta->path);
+	return true;
+}
+
+bool ui_icon_packs_info_kind(unsigned kind, const char *id,
+        struct fw89_icon_theme_info *out) {
+	if (!out)
+		return false;
+	ensure_loaded();
+	const struct pack_meta *meta = find_meta(kind, id);
+	if (!meta)
+		return false;
+	memset(out, 0, sizeof(*out));
+	snprintf(out->id, sizeof(out->id), "%s", meta->id);
+	snprintf(out->name, sizeof(out->name), "%s", meta->name);
+	snprintf(out->version, sizeof(out->version), "%s", meta->version);
+	out->group = kind == 1 ? FW89_APP_ICONS : FW89_STATUS_ICONS;
+	out->images = meta->images;
+	return true;
 }
 
 static int cache_load_kind(unsigned kind, const char *id) {

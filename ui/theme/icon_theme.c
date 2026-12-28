@@ -6,8 +6,10 @@
  * groups remain empty until their artwork is ported.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <fw89/icons.h>
 #include <fw89/icons_theme.h>
@@ -375,6 +377,225 @@ int fw89_icon_theme_remove(enum fw89_icon_group group, const char *id) {
 	}
 	ui_rebuild_all();
 	return rc;
+}
+
+static bool icon7_group_of(enum fw89_icon_group group, enum icon7_group *out) {
+	if (group == FW89_APP_ICONS)
+		*out = ICON7_APPS;
+	else if (group == FW89_SYSTEM_ICONS)
+		*out = ICON7_SYSTEM;
+	else if (group == FW89_STATUS_ICONS)
+		*out = ICON7_STATUS;
+	else
+		return false;
+	return true;
+}
+
+static bool compiled_details(enum fw89_icon_group group, const char *id,
+        struct fw89_icon_theme_info *out) {
+	if (!id || !out)
+		return false;
+	if (group == FW89_APP_ICONS) {
+		for (unsigned i = 0; i < PACK_COUNT; i++)
+			if (!strcmp(id, packs[i].id)) {
+				memset(out, 0, sizeof(*out));
+				snprintf(out->id, sizeof(out->id), "%s", packs[i].id);
+				snprintf(out->name, sizeof(out->name), "%s", ui_tr(packs[i].label));
+				snprintf(out->version, sizeof(out->version), "%s", "1.0");
+				out->group = group;
+				return true;
+			}
+	} else if (group == FW89_SYSTEM_ICONS) {
+		if (!strcmp(id, ICON7_SYSTEM_DEFAULT)) {
+			memset(out, 0, sizeof(*out));
+			snprintf(out->id, sizeof(out->id), "%s", ICON7_SYSTEM_DEFAULT);
+			snprintf(out->name, sizeof(out->name), "%s", ui_tr("settings.iconpack_s40"));
+			snprintf(out->version, sizeof(out->version), "%s", "1.0");
+			out->group = group;
+			return true;
+		}
+	} else if (group == FW89_STATUS_ICONS) {
+		for (unsigned i = 0; i < STATUS_PACK_COUNT; i++)
+			if (!strcmp(id, status_packs[i].id)) {
+				memset(out, 0, sizeof(*out));
+				snprintf(out->id, sizeof(out->id), "%s", status_packs[i].id);
+				snprintf(out->name, sizeof(out->name), "%s", status_packs[i].label);
+				snprintf(out->version, sizeof(out->version), "%s", "1.0");
+				out->group = group;
+				return true;
+			}
+	}
+	return false;
+}
+
+static void copy_pack_details(const struct fw89_icon_pack_info *src,
+        struct fw89_icon_theme_info *out) {
+	memset(out, 0, sizeof(*out));
+	snprintf(out->id, sizeof(out->id), "%s", src->id);
+	snprintf(out->name, sizeof(out->name), "%s", src->name);
+	snprintf(out->version, sizeof(out->version), "%s", src->version);
+	snprintf(out->author, sizeof(out->author), "%s", src->author);
+	snprintf(out->licence, sizeof(out->licence), "%s", src->licence);
+	snprintf(out->fallback, sizeof(out->fallback), "%s", src->fallback);
+	out->group = (enum fw89_icon_group)src->group;
+	out->images = src->images;
+	out->animations = src->animations;
+}
+
+int fw89_icon_theme_file_info(const char *path, struct fw89_icon_theme_info *out) {
+	if (!path || !*path || !out)
+		return -EINVAL;
+	struct ui_pack *p = NULL;
+	int rc = ui_pack_open(path, &p);
+	if (rc)
+		return rc;
+	if ((unsigned)p->info.group >= ICON7_GROUPS)
+		rc = -EINVAL;
+	else
+		copy_pack_details(&p->info, out);
+	ui_pack_close(p);
+	return rc;
+}
+
+int fw89_icon_theme_info(enum fw89_icon_group group, const char *id,
+        struct fw89_icon_theme_info *out) {
+	if (!id || !*id || !out || (unsigned)group >= FW89_ICON_GROUPS)
+		return -EINVAL;
+	if (compiled_details(group, id, out))
+		return 0;
+	if (group == FW89_APP_ICONS && ui_icon_packs_info_kind(1, id, out))
+		return 0;
+	if (group == FW89_STATUS_ICONS && ui_icon_packs_info_kind(2, id, out))
+		return 0;
+	enum icon7_group ic7;
+	if (icon7_group_of(group, &ic7)) {
+		char path[512];
+		if (icon7_path_group(ic7, id, path, sizeof(path))) {
+			struct ui_pack *p = NULL;
+			int rc = ui_pack_open(path, &p);
+			if (rc)
+				return rc;
+			if (p->info.group != ic7)
+				rc = -EBADMSG;
+			else
+				copy_pack_details(&p->info, out);
+			ui_pack_close(p);
+			return rc;
+		}
+	}
+	return -ENOENT;
+}
+
+bool fw89_icon_theme_builtin(enum fw89_icon_group group, const char *id) {
+	struct fw89_icon_theme_info info;
+	if (compiled_details(group, id, &info))
+		return true;
+	enum icon7_group ic7;
+	return id && icon7_group_of(group, &ic7) && icon7_exists_group(ic7, id) &&
+	       icon7_builtin_id(id);
+}
+
+static bool export_source(enum fw89_icon_group group, const char *id, char *path, size_t len,
+        const char **ext) {
+	if (group == FW89_APP_ICONS && ui_icon_packs_path_kind(1, id, path, len)) {
+		*ext = ".el89icons";
+		return true;
+	}
+	if (group == FW89_STATUS_ICONS && ui_icon_packs_path_kind(2, id, path, len)) {
+		*ext = ".el89icons";
+		return true;
+	}
+	enum icon7_group ic7;
+	if (icon7_group_of(group, &ic7) && icon7_path_group(ic7, id, path, len)) {
+		*ext = ".7cicons";
+		return true;
+	}
+	return false;
+}
+
+static int export_copy(const char *src, const char *folder, const char *id, const char *ext,
+        char *path, size_t len) {
+	if (!folder || !*folder || !id || !*id)
+		return -EINVAL;
+	int in = open(src, O_RDONLY);
+	if (in < 0)
+		return -errno;
+	for (unsigned n = 0; n < 100; n++) {
+		char dest[512];
+		int w = n ? snprintf(dest, sizeof(dest), "%s/%s-%u%s", folder, id, n, ext)
+		          : snprintf(dest, sizeof(dest), "%s/%s%s", folder, id, ext);
+		if (w < 0 || (size_t)w >= sizeof(dest)) {
+			close(in);
+			return -ENAMETOOLONG;
+		}
+		if (path && len && strlen(dest) + 1 > len) {
+			close(in);
+			return -ENAMETOOLONG;
+		}
+		int out = open(dest, O_WRONLY | O_CREAT | O_EXCL, 0600);
+		if (out < 0) {
+			if (errno == EEXIST)
+				continue;
+			int rc = -errno;
+			close(in);
+			return rc;
+		}
+		int rc = 0;
+		char buf[1024];
+		while (!rc) {
+			ssize_t got = read(in, buf, sizeof(buf));
+			if (got < 0) {
+				if (errno == EINTR)
+					continue;
+				rc = -errno;
+				break;
+			}
+			if (!got)
+				break;
+			size_t done = 0;
+			while (done < (size_t)got) {
+				ssize_t wrote = write(out, buf + done, (size_t)got - done);
+				if (wrote < 0) {
+					if (errno == EINTR)
+						continue;
+					rc = -errno;
+					break;
+				}
+				if (!wrote) {
+					rc = -EIO;
+					break;
+				}
+				done += (size_t)wrote;
+			}
+		}
+		if (close(in) && !rc)
+			rc = -errno;
+		if (close(out) && !rc)
+			rc = -errno;
+		if (rc) {
+			unlink(dest);
+			return rc;
+		}
+		if (path && len)
+			snprintf(path, len, "%s", dest);
+		return 0;
+	}
+	close(in);
+	return -EEXIST;
+}
+
+int fw89_icon_theme_export(enum fw89_icon_group group, const char *id, const char *folder,
+        char *path, size_t len) {
+	if (!id || !*id || (unsigned)group >= FW89_ICON_GROUPS)
+		return -EINVAL;
+	struct fw89_icon_theme_info info;
+	if (compiled_details(group, id, &info))
+		return -ENOENT;
+	char src[512];
+	const char *ext = "";
+	if (!export_source(group, id, src, sizeof(src), &ext))
+		return -ENOENT;
+	return export_copy(src, folder, id, ext, path, len);
 }
 
 static const lv_image_dsc_t *icon7_pack_icon(enum icon7_group group, const char *pack,

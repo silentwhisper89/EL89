@@ -33,6 +33,8 @@ int ui_icon_packs_remove(const char *id);
 unsigned ui_icon_packs_count_kind(unsigned kind);
 bool ui_icon_packs_at_kind(unsigned kind, unsigned row, struct fw89_icon_theme *out);
 bool ui_icon_packs_exists_kind(unsigned kind, const char *id);
+bool ui_icon_packs_path_kind(unsigned kind, const char *id, char *path, size_t len);
+bool ui_icon_packs_info_kind(unsigned kind, const char *id, struct fw89_icon_theme_info *out);
 int ui_icon_packs_preload_kind(unsigned kind, const char *id);
 const lv_image_dsc_t *ui_icon_packs_image_kind(unsigned kind, const char *id,
         const char *key, unsigned size);

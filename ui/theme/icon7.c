@@ -298,6 +298,21 @@ bool icon7_exists_group(enum icon7_group group, const char *id) {
 	return meta_of(group, id) != NULL;
 }
 
+bool icon7_path_group(enum icon7_group group, const char *id, char *path, size_t len) {
+	if (!path || !len)
+		return false;
+	ensure_loaded();
+	struct icon7_meta *m = meta_of(group, id);
+	if (!m || strlen(m->path) + 1 > len)
+		return false;
+	strcpy(path, m->path);
+	return true;
+}
+
+bool icon7_builtin_id(const char *id) {
+	return id && default_id(id);
+}
+
 bool icon7_mono_group(enum icon7_group group, const char *id) {
 	ensure_loaded();
 	struct icon7_meta *m = meta_of(group, id);
