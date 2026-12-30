@@ -1,4 +1,11 @@
-# FW89
+# EL89 (FW89)
+
+This repository is the EL89 firmware for the Siemens EL71/E71, a fork of FW89 kept on the
+upstream tree. EL89 0.88.0 merges FW89 0.104 (SDK API 0.105 with the restored EL89 app
+package API) and keeps the S40v3 application icon base as the default `.7cicons` pack.
+See [EL89.md](EL89.md) for the EL89 changes, the app packages (kept outside Git) and the
+legacy pack features that still need porting; the `v0.87.0` tag is the old pack-stack
+release.
 
 FW89 is an open-source replacement firmware for Siemens and BenQ-Siemens phones built on the
 Infineon PMB887x basebands (ARM926EJ-S). It replaces the stock firmware in the phone's firmware

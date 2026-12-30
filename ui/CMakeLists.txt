@@ -136,6 +136,9 @@ if(FW89_ICONS_PACKAGE)
 	set(pkg "${FW89_PYTHON}" "${FW89_ROOT}/tools/sdk/fw89pkg.py")
 	fw89_package_title(icons title "Icon packs")
 	fw89_icon_packs(icon_packs "${dir}/obj/icons" ${FW89_BOARD})
+	list(APPEND icon_packs
+		"${FW89_ROOT}/assets/icons/packs/el89/el89.s40base.7cicons"
+		"${FW89_ROOT}/assets/icons/packs/el89/el89.classic.menu.7cicons")
 	fw89_ui_large_icons("${dir}/obj/icons/large.icons" "${gen}" ${FW89_BOARD})
 	set_property(GLOBAL PROPERTY FW89_PACKAGE_RES_icons ${icon_packs} "${dir}/obj/icons/large.icons")
 	add_custom_command(OUTPUT "${elf}"

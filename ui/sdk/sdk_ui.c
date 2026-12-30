@@ -1487,7 +1487,7 @@ static const struct settings_key sys_keys[] = {
         SETTINGS_KEY_BOOL(SYS_T9, "t9", 0),
         SETTINGS_KEY_BOOL(SYS_T9_LEARN, "t9_learn", 1),
         SETTINGS_KEY_STR(SYS_THEME, "theme", "", UI_THEME_VARIANT_MAX), /* "ID/dark", "ID/light" */
-        SETTINGS_KEY_STR(SYS_ICONS + FW89_ICONS_APPS, "icons_apps", "", FW89_ICON_PACK_ID_MAX),
+        SETTINGS_KEY_STR(SYS_ICONS + FW89_ICONS_APPS, "icons_apps", "el89.s40base", FW89_ICON_PACK_ID_MAX),
         SETTINGS_KEY_STR(SYS_ICONS + FW89_ICONS_SYSTEM, "icons_system", "", FW89_ICON_PACK_ID_MAX),
         SETTINGS_KEY_STR(SYS_ICONS + FW89_ICONS_STATUS, "icons_status", "", FW89_ICON_PACK_ID_MAX),
         SETTINGS_KEY_BOOL(SYS_TIME_AUTO, "time_auto", 1),
