@@ -1,6 +1,24 @@
 /* SPDX-License-Identifier: MIT */
+#include <board.h>
 #include <platform/bluetooth.h>
 #include <hal/bluetooth.h>
+
+#if __has_include(<fw89_bt_script.h>)
+#include <fw89_bt_script.h>
+#else
+static inline const uint8_t *bt_bundled_script(size_t *size) {
+	*size = 0;
+	return NULL;
+}
+#endif
+
+const uint8_t *platform_bt_script(size_t *size) {
+	return bt_bundled_script(size);
+}
+
+bool platform_bt_present(void) {
+	return fw89_board()->bluetooth != FW89_BT_NONE;
+}
 
 int platform_bt_open(void) {
 	return hal_bt_open();
@@ -32,6 +50,14 @@ void platform_bt_dump(const char *why) {
 
 void platform_bt_wait(size_t count, unsigned timeout_ms) {
 	hal_bt_wait(count, timeout_ms);
+}
+
+void platform_bt_wait_idle(size_t count, unsigned timeout_ms) {
+	hal_bt_wait_idle(count, timeout_ms);
+}
+
+void platform_bt_wait_sound(size_t count, unsigned timeout_ms) {
+	hal_bt_wait_sound(count, timeout_ms);
 }
 
 void platform_bt_kick(void) {

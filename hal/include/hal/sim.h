@@ -5,7 +5,7 @@
  * byte at a time: a write to TXB sends a byte, and every byte sent or received raises the UARTOK
  * status and the OK interrupt (facts 12, 15). The handler keeps each received byte in a ring until
  * it is read, so the reading thread may be held off for many bytes, at any CPU clock. The protocol
- * (ATR, PPS, T=0) is platform/sim's; this is the line.
+ * (ATR, PPS, T=0) is SieGSM's platform/sim; this is the line.
  */
 #pragma once
 
@@ -87,8 +87,18 @@ struct hal_sim_diag {
 	uint32_t con;          /* SIM_CON with reset high */
 };
 void hal_sim_diag(struct hal_sim_diag *out);
+/* The card's clock stopped at a level, and the module with it. Only what the card allows, and 1860
+ * clocks after its last answer at the earliest. No other call but the start, an activation or the
+ * deactivation until it runs again; start returns when the card takes a command. */
+void hal_sim_clock_stop(bool high);
+void hal_sim_clock_start(void);
 /* The card's deactivation, the stock's (doc/hw/sim.md fact 8): reset low, the clock, the I/O
  * line and the supply off, the interface off. */
 void hal_sim_off(void);
-/* As above, also inhibit later supply enables and verify the card rail off for restart. */
+/* The contacts alone, in the stock's crash order (doc/hw/exit-crashlog.md fact 28): no PMIC access, so
+ * the supply stays. A module whose clock is stopped gets it back first. False when the interface is off
+ * or its clock doesn't come. */
+bool hal_sim_crash_off(void);
+/* Leave the card off for restart. On SGOLD2, inhibit later supply enables and verify the rail
+ * even if the interface is already off. */
 int hal_sim_prepare_reset(void);

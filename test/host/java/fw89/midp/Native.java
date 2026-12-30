@@ -123,7 +123,7 @@ public final class Native {
 		return true;
 	}
 
-	public static final int EV_PRESS = 1, EV_RELEASE = 2, EV_REPEAT = 3, EV_EXIT = 4;
+	public static final int EV_PRESS = 1, EV_RELEASE = 2, EV_REPEAT = 3, EV_EXIT = 4, EV_FRONT = 5;
 
 	public static void post(int type, int game, int digit, int role) {
 		synchronized (events) {
@@ -327,14 +327,16 @@ public final class Native {
 	}
 
 	/* What the MIDlet asked of the phone's devices, for the tests. */
-	public static int vibrated, lit, tones;
+	public static int vibrated, vibraStrength, lit, tones;
 
 	public static String rmsDir() {
 		return System.getProperty("fw89.rms", "tmp/rms") + "/";
 	}
 
-	public static void vibrate(int ms) {
-		vibrated += ms;
+	public static boolean vibrate(int ms, int strength) {
+		vibrated = ms;
+		vibraStrength = strength;
+		return true;
 	}
 
 	public static void backlight(int ms) {
@@ -349,6 +351,10 @@ public final class Native {
 	/* The length every sound has (-2: none plays); the track playing has always just ended. */
 	public static int midiMs = -2;
 	private static int midiTrack;
+	/* The state midiStatus() gives (audiod's; 1: playing), and what another thread does right
+	   after it was read. */
+	public static int midiState;
+	public static volatile Runnable afterStatus;
 
 	public static int midiPlay(byte[] data, int off, int len, int kind, int loops, int level,
 	        int startMs) {
@@ -356,8 +362,13 @@ public final class Native {
 	}
 
 	public static int midiStatus(int[] out) {
-		out[0] = 0;
-		return midiMs < 0 ? -2 : midiTrack;
+		out[0] = midiState;
+		int track = midiMs < 0 ? -2 : midiTrack;
+		Runnable r = afterStatus;
+		afterStatus = null;
+		if (r != null)
+			r.run();
+		return track;
 	}
 
 	public static int midiStop(int track) {

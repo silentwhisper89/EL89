@@ -4,21 +4,14 @@
 
 Debug images only: a phone always transmits unless its start refuses it. The flash image, the
 serial console on:
-  el71, s75:
+  el71, s75, s68, c81:
     on:      "telephony: transmit on" at the start;
     off:     "telephony: transmit setting off 0", and after `fw89 restart` the start says
              "telephony: transmit off";
     on:      "telephony: transmit setting on 0", and the next start says "transmit on" again.
-  s68 (no transmit calibration block 27, D38's G6 amendment: refused at every start, a real
-  refusal, nothing injected):
-    refused: "telephony: transmit refused (calibration, ...)" at the start;
-    off:     kept;
-    on:      refused at the request ("telephony: transmit setting refused (calibration, ...)"),
-             and after `fw89 restart` the start says "telephony: transmit off": the refused "on"
-             changed nothing.
 The instance is stopped and its run folder kept only on failure.
 
-  test/emu/transmit_test.py --board el71|s75|s68 [--name N] [--no-build]
+  test/emu/transmit_test.py --board el71|s75|s68|c81 [--name N] [--no-build]
 """
 import argparse
 import os
@@ -97,10 +90,10 @@ class Test:
         p = self.phone
         start = p.size()
         emu_ok('serial', p.name, '--send', 'fw89 restart\\r')
-        m = p.wait(re.compile(rb"power: restart: SCU reset as the stock's"), start, 60)
-        if not m:
+        # Reset can cut off the last UART line. Check the next boot's reset status.
+        if not p.wait(re.compile(rb'powerd: restart worked, reset status'), start, 60):
             raise Failed('"fw89 restart" did not reset')
-        self.booted(m.end(), want)
+        self.booted(start, want)
 
     def flash_board(self):
         self.booted(0, 'on')
@@ -110,19 +103,10 @@ class Test:
         self.restart('on')
         print('PASS steps: on, off and restart, on and restart', flush=True)
 
-    def refused_board(self):
-        m = self.booted(0, 'refused')
-        if m.group(2) != b'calibration':
-            raise Failed(f'refused for {m.group(2).decode()}, expected calibration')
-        self.switch('off', 'off 0')
-        self.switch('on', 'refused calibration')
-        self.restart('off')
-        print('PASS steps: refused at start, off kept, on refused, off after restart', flush=True)
-
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance name (default: transmit-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -131,25 +115,22 @@ def main():
     if not base:
         print(f'SKIP {a.board}: set FW89_FULLFLASH_{a.board.upper()} or --base')
         sys.exit(77)
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     name = a.name or f'transmit-{a.board}'
     data = out / f'{Path(name).name}-data'
     shutil.rmtree(data, ignore_errors=True)
     (data / 'fw89var').mkdir(parents=True)
     (data / 'fw89var' / 'fw89-test.cfg').write_text(CFG)
     flash = out / f'flash-{Path(name).name}.bin'
-    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board, '--debug',
+    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board,
          '--base', str(Path(base).resolve()), '--data-dir', data, '--out', flash])
     rundir = ROOT / 'build/run' / name
     test = Test(Phone(name, a.board))
     run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', flash, '--serial'])
     try:
-        if a.board == 's68':
-            test.refused_board()
-        else:
-            test.flash_board()
+        test.flash_board()
     except Failed as e:
         test.failures.append(str(e))
     finally:

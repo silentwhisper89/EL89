@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* PM_CHARGE_UC and the PMIC interrupt (doc/hw/charging.md facts 5, 18). */
 #include <errno.h>
+#include <stdbool.h>
 #include <stddef.h>
 
 #include <board.h>
@@ -20,12 +21,34 @@
 #define PM_INT_EDGE     SCU_EXTI_EDGE_PM_INT
 #define PM_INT_RISING   SCU_EXTI_EDGE_PM_INT_RISING
 
+/* Driven at least once: other boards may use the pin for something else. */
+static bool driven;
+/* A crash put the gate low: it stays low until the reset. */
+static volatile bool crashed;
+
 void hal_pmic_charge_uc_low(void) {
+	driven = true;
 	GPIO_PIN(FW89_GPIO_PM_CHARGE_UC) = CHARGE_UC_OUT_LOW;
 }
 
 void hal_pmic_charge_uc_high(void) {
-	GPIO_PIN(FW89_GPIO_PM_CHARGE_UC) = CHARGE_UC_OUT_HIGH;
+	if (!crashed) {
+		driven = true;
+		GPIO_PIN(FW89_GPIO_PM_CHARGE_UC) = CHARGE_UC_OUT_HIGH;
+	}
+	/* Also when the crash came between the test and the write. */
+	if (crashed)
+		hal_pmic_charge_uc_crash_low();
+}
+
+bool hal_pmic_charge_uc_is_high(void) {
+	return driven && (GPIO_PIN(FW89_GPIO_PM_CHARGE_UC) & GPIO_DATA_HIGH) != 0;
+}
+
+void hal_pmic_charge_uc_crash_low(void) {
+	crashed = true;
+	if (driven)
+		GPIO_PIN(FW89_GPIO_PM_CHARGE_UC) = CHARGE_UC_OUT_LOW;
 }
 
 static hal_pmic_irq_handler_t irq_handler;

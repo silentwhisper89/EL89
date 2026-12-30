@@ -8,7 +8,7 @@ starts the MIDlet (launcher → Java → the jar), which goes through streams, a
 sequence, loops, stop, a player taken over by another, Melody, AudioClip and Nokia Sound
 (test/java/midlets/midi). javad must not refuse MIDI, the speaker amplifier must switch on, the
 capture must sound for JAVA_SOUND_S and the MIDlet must end by itself (exit 0) within RUN_S.
-The SGOLD image is a release build, whose javad keeps a MIDlet's output off the console, so the
+The SGOLD image is a build, whose javad keeps a MIDlet's output off the console, so the
 events themselves can't be read here (midi_test.py checks them on SGOLD2 debug images): each
 event the MIDlet misses costs it a timeout of 2-4 s more than the event's natural time, which
 RUN_S (the steps' ~18 s and a margin) catches.
@@ -29,6 +29,7 @@ import numpy as np
 from sgold_shell import default_apps, Console, EMU, ROOT, monitor, require, run, wait
 from sgold_audio import amplifier, with_files
 from midi_test import JAVA_SOUND_S
+import r65_stock
 sys.path.insert(0, str(ROOT))
 from tools.sgold import audio as resources  # noqa: E402
 from tools.sgold.full import package  # noqa: E402
@@ -60,9 +61,9 @@ def main():
     p.add_argument('--no-build', action='store_true')
     a = p.parse_args()
     if not a.no_build:
-        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold-132x176', '-j', '16')
+        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold', '-j', '16')
     base = (a.base or Path(os.environ[f'FW89_FULLFLASH_{a.board.upper()}'])).read_bytes()
-    image = (ROOT / 'build/sgold-132x176/fw89-sgold-132x176.img').read_bytes()
+    image = (ROOT / 'build/sgold/fw89-sgold.img').read_bytes()
     with tempfile.TemporaryDirectory(dir=ROOT / 'build') as directory:
         tmp = Path(directory)
         games = tmp / 'files' / 'Java' / 'jam' / 'Games'
@@ -81,8 +82,8 @@ def main():
             wait(con, 'input: END released')
             emu.phone_sleep(a.name, 3)
             require('fw89_main: audiod 0' in con.text(), 'audio service unavailable')
-            # Launcher → Java (7 in its grid) → the one jar.
-            for key in ['kp_enter', '7', 'kp_enter']:
+            # Launcher → Apps (7) → the one MIDlet, after Agave Browser to Disk usage.
+            for key in ['kp_enter', '7', *['down'] * 9, 'kp_enter']:
                 mark = len(con.text())
                 monitor(a.name, f'sendkey {key} 100')
                 wait(con, r'sgold: \w+ release', mark)
@@ -98,7 +99,8 @@ def main():
         require('javad: MIDI refused' not in log, 'javad refused MIDI')
         require(re.search(r'javad: MIDI played, \d+ bytes', log), 'no "javad: MIDI played"')
         switches = amplifier(path / 'trace.log')
-        require(switches and switches[0][1] == '83', f'speaker amplifier not on: {switches}')
+        steps = [f'{g:02X}' for g in r65_stock.R65_SPEAKER[a.board][1]]
+        require(switches and switches[0][1] in steps, f'speaker amplifier not on: {switches}')
         seconds = sounding_seconds(path / 'audio.wav')
         require(seconds >= JAVA_SOUND_S, f'{seconds:.1f} s of sound (want {JAVA_SOUND_S} s)')
         require(resources.embedded(image), 'the image has no S66 resources')

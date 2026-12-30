@@ -3,7 +3,7 @@
    services/video/src/shim.c calls in an image without the engine. */
 #include <fw89/package.h>
 
-FW89_LIBRARY("videoengine", "1.0");
+FW89_LIBRARY("videoengine", "1.1");
 
 FW89_EXPORT(video_set_library_ops);
 FW89_EXPORT(video_ffmpeg_use);
@@ -21,6 +21,8 @@ FW89_EXPORT(video_get_stats);
 FW89_EXPORT(video_set_vuy);
 FW89_EXPORT(video_view_size);
 FW89_EXPORT(video_frame_direct);
-#ifdef FW89_DEBUG
+FW89_EXPORT(video_over);
+FW89_EXPORT(video_sound_error);
+#ifdef FW89_DIAGNOSTICS
 FW89_EXPORT(video_bench_read);
 #endif

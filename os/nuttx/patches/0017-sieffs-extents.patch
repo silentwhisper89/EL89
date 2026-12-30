@@ -1,5 +1,5 @@
 SPDX-License-Identifier: MIT
-FW89 patch for NuttX 13.1.1, applied after 0015-sieffs-usb-listing.patch.
+FW89 patch for NuttX 13.1.1, applied after 0016-sieffs-usb-shared.patch.
 fs/sieffs: platform_volume_extents(), where an open file's bytes lie in the flash.
 
 Why: the updater (os/updater, doc/updates.md) reads an update file from /data in place, once no file
@@ -51,7 +51,7 @@ diff --git a/fs/sieffs/sieffs_vfs.c b/fs/sieffs/sieffs_vfs.c
 +    }
 +
 +  fs  = filep->f_inode->i_private;
-+  ret = sieffs_access(fs);
++  ret = nxmutex_lock(&fs->lock);
 +  if (ret < 0)
 +    {
 +      file_put(filep);

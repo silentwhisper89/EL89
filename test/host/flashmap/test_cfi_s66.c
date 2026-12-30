@@ -26,6 +26,16 @@ void cfi_irq_restore(uint32_t state) {
 	(void)state;
 }
 
+bool cfi_irq_waiting(uint32_t state, unsigned min_priority) {
+	(void)state;
+	(void)min_priority;
+	return false;
+}
+
+uint32_t cfi_time_us(void) {
+	return 0;
+}
+
 void cfi_set_amd(uint32_t addr) {
 	(void)addr;
 	assert(false);
@@ -54,33 +64,25 @@ void hal_cfi_put(uint32_t addr, uint16_t value) {
 		read_array++;
 }
 
-/* FW89's disks (D116): layout A's new one (139 sectors), the S66's old one (201), layout B's. */
+/* FW89's disks (D116): layout A's (138 sectors) and layout B's. */
 static const uint32_t disk_a[][2] = {
-        {BASE + 0x20000, BASE + 0x80000}, {BASE + 0xa0000, BASE + 0x220000},
+        {BASE + 0x20000, BASE + 0x80000}, {BASE + 0xa0000, BASE + 0x200000},
         {BASE + 0x260000, BASE + 0x800000}, {BASE + 0xe00000, BASE + 0xfe0000},
         {BASE + 0x1800000, BASE + 0x2000000}};
-static const uint32_t disk_old[][2] = {
-        {BASE + 0x20000, BASE + 0x80000}, {BASE + 0xa0000, BASE + 0x220000},
-        {BASE + 0x260000, BASE + 0x800000}, {BASE + 0xe00000, BASE + 0xfe0000},
-        {BASE + 0x1000000, BASE + 0x1180000}, {BASE + 0x11c0000, BASE + 0x2000000}};
-static const uint32_t disk_b[][2] = {{BASE + 0x40000, BASE + 0x80000}, {BASE + 0xe00000, BASE + 0x1fc0000}};
+static const uint32_t disk_b[][2] = {{BASE + 0x40000, BASE + 0x80000}, {BASE + 0x1200000, BASE + 0x1fa0000}};
 
 /* Describe layout A's protected sectors independently of the driver's allowlist. */
 static bool protected_a(uint32_t off) {
-	return off == 0 || off == 0x80000 || off == 0x220000 || off == 0x240000 ||
+	return off == 0 || off == 0x80000 || off == 0x200000 || off == 0x220000 || off == 0x240000 ||
 	       (off >= 0x800000 && off < 0xe00000) || off == 0xfe0000;
 }
 
-enum disk { NONE, NEW, OLD };
-
-static void check_map(enum disk disk) {
+static void check_map(bool disk) {
 	unsigned count = 0;
 	for (uint32_t off = 0; off < 0x2000000; off += BLOCK) {
 		bool stock = (off >= 0x260000 && off < 0x800000) || off >= 0x1800000;
 		bool allowed = stock;
-		if (disk == OLD)
-			allowed = !protected_a(off) && (off < 0x1180000 || off >= 0x11c0000);
-		if (disk == NEW)
+		if (disk)
 			allowed = !protected_a(off) && (off < 0x1000000 || off >= 0x1800000);
 		assert(hal_cfi_writable(BASE + off, BLOCK) == allowed);
 		for (unsigned i = 0; i < BLOCK; i += 2)
@@ -90,17 +92,16 @@ static void check_map(enum disk disk) {
 		if (allowed)
 			count++;
 	}
-	assert(count == (disk == OLD ? 201 : disk == NEW ? 139 : 109));
+	assert(count == (disk ? 138 : 109));
 	assert(!hal_cfi_writable(BASE + 0x260000, 0));
 	assert(!hal_cfi_writable(BASE + 0x260000, UINT32_MAX));
 	assert(!hal_cfi_writable(BASE + 0x1fffffe, 4));
 	assert(!hal_cfi_writable(UINT32_MAX, 2));
-	/* The apps area (D114 amendment): one run, the S66's old audio sectors in it; the old disk
-	   holds it. */
-	int apps = disk == OLD ? HAL_CFI_ERR_REFUSED : 0;
-	assert(hal_cfi_apps_open(BASE + 0x1000000, BLOCK) == apps);
-	assert(hal_cfi_apps_open(BASE + 0x1180000, BLOCK) == (disk == OLD ? 0 : apps));
+	/* The apps area (D114): one run, the S66's old audio sectors in it. */
+	assert(hal_cfi_apps_open(BASE + 0x1000000, BLOCK) == 0);
+	assert(hal_cfi_apps_open(BASE + 0x1180000, BLOCK) == 0);
 	assert(hal_cfi_writable(BASE + 0x1180000, BLOCK));
+	assert(hal_cfi_apps_open(BASE + 0x17e0000, BLOCK) == 0);
 	assert(hal_cfi_apps_open(BASE + 0xfe0000, BLOCK) == HAL_CFI_ERR_REFUSED);
 	assert(hal_cfi_apps_open(BASE + 0x220000, BLOCK) == HAL_CFI_ERR_REFUSED);
 	assert(hal_cfi_apps_open(BASE + 0x820000, BLOCK) == HAL_CFI_ERR_REFUSED);
@@ -108,7 +109,7 @@ static void check_map(enum disk disk) {
 }
 
 /* A layout B map whose runs (wrongly) reach into every kept region: only the volumes' own
- * sectors outside BCORE, EELITE, EEFULL, the table and FW89's windows are writable; with FW89's
+ * sectors outside BCORE, EELITE, EXIT, EEFULL, the table and FW89's windows are writable; with FW89's
  * disk, its runs too; the apps area's second run starts at 220000, A's EEFULL. */
 static void check_layout_b(void) {
 	static const uint32_t runs[][2] = {
@@ -116,33 +117,69 @@ static void check_layout_b(void) {
 	hal_cfi_sgold_volumes(runs, 3);
 	unsigned count = 0;
 	for (uint32_t off = 0; off < 0x4000000; off += BLOCK) {
-		bool allowed = (off >= 0x40000 && off < 0x80000) || (off >= 0x1200000 && off < 0x1fc0000) ||
+		bool allowed = (off >= 0x40000 && off < 0x80000) || (off >= 0x1200000 && off < 0x1fa0000) ||
 		               off >= 0x2020000;
 		assert(hal_cfi_writable(BASE + off, BLOCK) == allowed);
 		count += allowed;
 	}
-	assert(count == 2 + 110 + 255);
-	assert(!hal_cfi_writable(BASE + 0x1fa0000, 0x40000));
+	assert(count == 2 + 109 + 255);
+	assert(!hal_cfi_writable(BASE + 0x1f80000, 0x40000));
 	assert(!hal_cfi_writable(BASE + 0x2000000, 0x40000));
 	hal_cfi_sgold_disk(disk_b, 2);
 	count = 0;
 	for (uint32_t off = 0; off < 0x2000000; off += BLOCK) {
-		bool allowed = (off >= 0x40000 && off < 0x80000) || (off >= 0xe00000 && off < 0x1fc0000);
+		bool allowed = (off >= 0x40000 && off < 0x80000) || (off >= 0x1200000 && off < 0x1fa0000);
 		assert(hal_cfi_writable(BASE + off, BLOCK) == allowed);
 		count += allowed;
 	}
-	assert(count == 144);
+	assert(count == 111);
+	/* A disk that leaves the apps area part of its run and of the stock's volumes (D154). */
+	static const uint32_t smaller[][2] = {{BASE + 0x40000, BASE + 0x80000}, {BASE + 0x1600000, BASE + 0x1fa0000}};
+	hal_cfi_sgold_disk(smaller, 2);
+	assert(!hal_cfi_writable(BASE + 0x1200000, BLOCK) && hal_cfi_writable(BASE + 0x1600000, BLOCK));
+	assert(hal_cfi_apps_open(BASE + 0x15e0000, BLOCK) == 0 && hal_cfi_writable(BASE + 0x15e0000, BLOCK));
+	assert(hal_cfi_apps_open(BASE + 0x1600000, BLOCK) == HAL_CFI_ERR_REFUSED);
+	assert(hal_cfi_apps_open(0, 0) == 0 && !hal_cfi_writable(BASE + 0x15e0000, BLOCK));
 	hal_cfi_sgold_disk(NULL, 0);
 	assert(hal_cfi_apps_open(BASE + 0xa0000, BLOCK) == 0);
 	assert(hal_cfi_apps_open(BASE + 0x220000, BLOCK) == 0);
 	assert(hal_cfi_writable(BASE + 0x220000, BLOCK));
 	assert(hal_cfi_apps_open(BASE + 0x200000, BLOCK) == HAL_CFI_ERR_REFUSED);
 	assert(hal_cfi_apps_open(BASE + 0x20000, BLOCK) == HAL_CFI_ERR_REFUSED);
+	assert(hal_cfi_apps_open(BASE + 0x7e0000, BLOCK) == 0);
 	assert(hal_cfi_apps_open(BASE + 0x800000, BLOCK) == HAL_CFI_ERR_REFUSED);
 	assert(hal_cfi_apps_open(0, 0) == 0);
 }
 
+#ifdef FW89_RAMBOOT
+/* Over the cable: nothing before the storage has found the phone's layout, then its stock's volumes
+ * alone, on either layout; no disk of FW89's, no apps area. */
+static void check_ram_boot(void) {
+	static const uint32_t runs[][2] = {{BASE, BASE + 0x80000}, {BASE + 0x1400000, BASE + 0x2000000}};
+	for (uint32_t off = 0; off < 0x4000000; off += BLOCK)
+		assert(!hal_cfi_writable(BASE + off, BLOCK));
+	hal_cfi_sgold_volumes(runs, 2);
+	for (uint32_t off = 0; off < 0x4000000; off += BLOCK)
+		assert(hal_cfi_writable(BASE + off, BLOCK) ==
+		        ((off >= 0x40000 && off < 0x80000) || (off >= 0x1400000 && off < 0x1fa0000)));
+	hal_cfi_sgold_volumes(NULL, 0);
+	hal_cfi_sgold_layout_a(true);
+	hal_cfi_sgold_disk(disk_a, 5);
+	for (uint32_t off = 0; off < 0x4000000; off += BLOCK)
+		assert(hal_cfi_writable(BASE + off, BLOCK) ==
+		        ((off >= 0x260000 && off < 0x800000) || (off >= 0x1800000 && off < 0x2000000)));
+	assert(hal_cfi_apps_open(BASE + 0x1000000, BLOCK) == HAL_CFI_ERR_REFUSED);
+	hal_cfi_sgold_layout_a(false);
+	assert(!hal_cfi_writable(BASE + 0x260000, BLOCK));
+}
+#endif
+
 int main(void) {
+#ifdef FW89_RAMBOOT
+	check_ram_boot();
+	puts("PASS SGOLD NOR guard of a RAM boot");
+	return 0;
+#endif
 	const struct hal_cfi_chip chip = {
 	        .base = BASE, .size = 0x2000000, .cmdset = HAL_CFI_CMDSET_INTEL_EXT,
 	        .buffer_size = 64, .nregions = 2, .region = {{0, 255, BLOCK}, {0x1fe0000, 4, 0x8000}}
@@ -156,19 +193,23 @@ int main(void) {
 	check_layout_b();
 	hal_cfi_sgold_volumes(NULL, 0);
 	hal_cfi_sgold_layout_a(true);
-	check_map(NONE);
+	check_map(false);
 	hal_cfi_sgold_disk(disk_a, 5);
-	check_map(NEW);
-	hal_cfi_sgold_disk(disk_old, 6);
-	check_map(OLD);
+	check_map(true);
+	static const uint32_t smaller[][2] = {{BASE + 0x1a00000, BASE + 0x2000000}};
+	hal_cfi_sgold_disk(smaller, 1);
+	assert(!hal_cfi_writable(BASE + 0x1800000, BLOCK) && !hal_cfi_writable(BASE + 0x260000, BLOCK));
+	assert(hal_cfi_writable(BASE + 0x1a00000, BLOCK));
+	assert(hal_cfi_apps_open(BASE + 0x1800000, BLOCK) == 0);
+	assert(hal_cfi_apps_open(0, 0) == 0);
 	hal_cfi_sgold_disk(NULL, 0);
-	check_map(NONE);
+	check_map(false);
 	assert(hal_cfi_erase(&chip, BASE + 0x20000) == HAL_CFI_ERR_REFUSED);
 	assert(hal_cfi_lock(&chip, BASE + 0x220000) == HAL_CFI_ERR_REFUSED);
 	assert(!stores);
 	assert(hal_cfi_erase(&chip, BASE + 0x260000) == HAL_CFI_ERR_TIMEOUT);
 	assert(hal_cfi_busy() && !read_array);
-	assert(hal_cfi_poll(&chip, BASE + 0x260000) == 1);
+	assert(hal_cfi_poll(&chip, BASE + 0x260000) == HAL_CFI_ERR_TIMEOUT);
 	assert(hal_cfi_busy() && !read_array);
 	ready = true;
 	assert(!hal_cfi_poll(&chip, BASE + 0x260000));

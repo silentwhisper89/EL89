@@ -14,9 +14,10 @@
 typedef void (*hal_irq_handler_t)(int irq, void *arg);
 typedef uint32_t hal_irqstate_t;
 
-#define HAL_IRQ_PRIO_MIN     1
-#define HAL_IRQ_PRIO_MAX     15
-#define HAL_IRQ_PRIO_DEFAULT 1
+#define HAL_IRQ_PRIO_MIN         1
+#define HAL_IRQ_PRIO_MAX         15
+#define HAL_IRQ_PRIO_DEFAULT     1
+#define HAL_IRQ_PRIO_LOW_LATENCY 7
 
 /* Returns 0, or a negative value if the source doesn't exist or the OS has no dispatch. */
 int hal_irq_attach(int irq, hal_irq_handler_t handler, void *arg);
@@ -24,6 +25,8 @@ void hal_irq_enable(int irq);
 void hal_irq_disable(int irq);
 /* HAL_IRQ_PRIO_MIN..MAX; a higher number is served first. Returns 0 or a negative value. */
 int hal_irq_set_prio(int irq, int prio);
+/* The calling thread's id. */
+int hal_os_thread_id(void);
 /* Masks IRQ (not FIQ) on this core and returns the previous state. */
 hal_irqstate_t hal_irq_save(void);
 void hal_irq_restore(hal_irqstate_t state);
@@ -63,10 +66,13 @@ struct hal_os_wake {
 size_t hal_os_wakeups(struct hal_os_wake *out, size_t max, uint32_t *instants, uint64_t *since_us);
 uint32_t hal_os_irq_count(unsigned int irq);
 void hal_os_wakeups_reset(void);
+/* The busiest threads since the last call as "name=percent ...", for a log; empty in a release
+ * build, which doesn't count. */
+void hal_os_threads(char *out, size_t size);
 
 /*
  * Locks with opaque storage. HAL_OS_OPAQUE_SIZE covers the OS's semaphore and mutex types in
- * every configuration S0.1 measured; the OS adapter checks it with static_assert.
+ * every NuttX configuration measured; the OS adapter checks it with static_assert.
  */
 #define HAL_OS_OPAQUE_SIZE  48
 #define HAL_OS_OPAQUE_ALIGN 8
@@ -93,6 +99,26 @@ void hal_sem_wait(hal_sem_t *s);
 bool hal_sem_timedwait(hal_sem_t *s, uint32_t timeout_ms);
 /* Safe in interrupt handlers. */
 void hal_sem_post(hal_sem_t *s);
+
+/* While held, no other thread runs; interrupts do. The holder must not sleep. */
+void hal_sched_hold(bool on);
+/* Give another ready thread at this priority a turn without waiting for a timer tick. */
+void hal_sched_yield(void);
+
+/*
+ * A one-shot timer. fn(arg) runs in interrupt context, so nothing in it may block. Starting one that
+ * runs starts it again; once hal_timer_stop has returned with IRQ masked, fn isn't called. The
+ * bare-metal adapter has no timers and calls fn at once.
+ */
+#define HAL_TIMER_SIZE 64
+
+typedef struct {
+	_Alignas(HAL_OS_OPAQUE_ALIGN) unsigned char opaque[HAL_TIMER_SIZE];
+} hal_timer_t;
+
+void hal_timer_init(hal_timer_t *t, void (*fn)(void *arg), void *arg);
+void hal_timer_start(hal_timer_t *t, uint32_t ms);
+void hal_timer_stop(hal_timer_t *t);
 
 /*
  * Cache and DMA. Before a memory-to-peripheral transfer, clean the buffer (this also drains the

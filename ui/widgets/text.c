@@ -40,14 +40,23 @@ static void place(fw89_screen *s) {
 	}
 }
 
-static void add_parts(lv_obj_t *box, enum ui_type font, const char *text, bool nowrap) {
+/* Headings are parts of their own. */
+static void add_parts(lv_obj_t *box, enum ui_type font, const char *text, bool nowrap, bool headings) {
 	for (const char *end; text; text = end) {
 		size_t n = strlen(text);
-		end = n > PART_BYTES ? strchr(text + PART_BYTES, '\n') : NULL;
+		const bool heading = headings && *text == FW89_TEXT_HEADING[0];
+		end = heading ? strchr(text, '\n') : n > PART_BYTES ? strchr(text + PART_BYTES, '\n') : NULL;
+		if (headings && !heading) {
+			const char *next = strstr(text, "\n" FW89_TEXT_HEADING);
+			if (next && (!end || next < end))
+				end = next;
+		}
 		if (end)
 			n = (size_t)(end++ - text);
-		lv_obj_t *label = ui_label(box, font, UI_C_TEXT2, NULL);
-		lv_label_set_text_fmt(label, "%.*s", (int)n, text);
+		lv_obj_t *label = ui_label(box, font, heading ? UI_C_ACCENT_SECONDARY : UI_C_TEXT2, NULL);
+		lv_label_set_text_fmt(label, "%.*s", (int)n - heading, text + heading);
+		if (heading)
+			lv_obj_set_style_pad_top(label, UI_SPACE_XS, 0);
 		if (nowrap) {
 			lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_CLIP);
 			lv_obj_set_size(label, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -69,14 +78,18 @@ void ui_textview_build(fw89_screen *s, const char *text) {
 	lv_obj_t *area = w->area = ui_box(s->bodyobj);
 	lv_obj_set_size(area, UI_SCREEN_W, ui_body_height(s));
 	lv_obj_add_event_cb(area, on_delete, LV_EVENT_DELETE, w);
-	w->font = s->text_log ? UI_T_SMALL : UI_T_CAPTION;
+	w->font = s->text_small ? UI_T_SMALL : UI_T_CAPTION;
 	w->text = ui_col(area, -OVERHANG);
+	/* Unwrapped parts are as wide as their longest line. */
+	lv_obj_set_flex_align(w->text, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 	lv_obj_set_size(w->text, s->text_nowrap ? LV_SIZE_CONTENT : UI_SCREEN_W, LV_SIZE_CONTENT);
 	lv_obj_set_style_pad_left(w->text, UI_PAD, 0);
-	lv_obj_set_style_pad_right(w->text, UI_PAD + UI_SCROLLBAR + 2, 0);
+	/* fw89_textview_dense(): four 32-bit words and a label fit the 240 px screens. */
+	const bool dense = s->text_small && !s->text_log;
+	lv_obj_set_style_pad_right(w->text, (dense ? UI_SPACE_XS : UI_PAD + 2) + UI_SCROLLBAR, 0);
 	lv_obj_set_style_pad_top(w->text, UI_SPACE_S, 0);
 	lv_obj_set_style_pad_bottom(w->text, UI_SPACE_S - OVERHANG, 0);
-	add_parts(w->text, w->font, text ? text : "", s->text_nowrap);
+	add_parts(w->text, w->font, text ? text : "", s->text_nowrap, dense);
 	lv_obj_update_layout(w->text);
 	for (uint32_t i = 0; i < lv_obj_get_child_count(w->text); i++) {
 		lv_obj_t *label = lv_obj_get_child(w->text, (int32_t)i);
@@ -90,11 +103,11 @@ void ui_textview_build(fw89_screen *s, const char *text) {
 		lv_obj_set_size(bar, UI_SCROLLBAR, ui_body_height(s));
 		lv_obj_align(bar, LV_ALIGN_TOP_RIGHT, -1, 0);
 		lv_obj_set_style_radius(bar, 2, 0);
-		ui_set_bg(bar, UI_C_LINE, LV_OPA_COVER);
+		ui_set_bg(bar, UI_C_SCROLLBAR_TRACK, LV_OPA_COVER);
 		w->thumb = ui_box(bar);
 		lv_obj_set_width(w->thumb, UI_SCROLLBAR);
 		lv_obj_set_style_radius(w->thumb, 2, 0);
-		ui_set_bg(w->thumb, UI_C_TEXT2, LV_OPA_COVER);
+		ui_set_bg(w->thumb, UI_C_SCROLLBAR_THUMB, LV_OPA_COVER);
 	}
 	if (s->text_log)
 		s->text_scroll = w->height;
@@ -159,11 +172,11 @@ bool ui_textview_key(fw89_screen *s, const struct fw89_key *k) {
 }
 
 void ui_empty_build(lv_obj_t *parent, uint16_t icon, const char *line, const char *hint) {
-	lv_obj_t *c = ui_col(parent, UI_SPACE_S);
+	lv_obj_t *c = ui_col(parent, UI_SQUARE ? UI_SPACE_XS : UI_SPACE_S);
 	lv_obj_set_size(c, LV_PCT(100), LV_PCT(100));
-	lv_obj_set_style_pad_hor(c, UI_SPACE_XL, 0);
+	lv_obj_set_style_pad_hor(c, UI_SQUARE ? UI_PAD : UI_SPACE_XL, 0);
 	lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	ui_icon(c, icon, UI_IS_HERO, UI_C_TEXT3);
+	lv_obj_t *i = ui_icon(c, icon, UI_SQUARE ? UI_IS_MENU : UI_IS_HERO, UI_C_TEXT3);
 	lv_obj_t *l = ui_label(c, UI_T_BODY_STRONG, UI_C_TEXT, line);
 	ui_label_wrap(l, 0);
 	lv_obj_set_width(l, LV_PCT(100));
@@ -173,5 +186,10 @@ void ui_empty_build(lv_obj_t *parent, uint16_t icon, const char *line, const cha
 		ui_label_wrap(h, 0);
 		lv_obj_set_width(h, LV_PCT(100));
 		lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
+		lv_obj_update_layout(c);
+		int32_t texts = lv_obj_get_height(l) + UI_SPACE_XS + lv_obj_get_height(h);
+		/* On a square screen a long hint takes the picture's place. */
+		if (UI_SQUARE && texts + UI_SPACE_XS + lv_obj_get_height(i) > lv_obj_get_height(c))
+			lv_obj_set_hidden(i, true);
 	}
 }

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Acceptance runs of /data (sieffs, D67, D68) in the emulator, for one board.
 
-Builds FW89's debug image (unless --no-build) and runs, each from the flash the previous one left:
+Builds FW89's image (unless --no-build) and runs, each from the flash the previous one left:
   preload    a directory made here, written into the data region (tools/fw89.py flash
              --data-dir); the firmware must mount it without formatting and "fw89 fs check"
              every file;
@@ -12,7 +12,8 @@ Builds FW89's debug image (unless --no-build) and runs, each from the flash the 
              tools/fw89.py writes, as a format does: after 100 files of 64 bytes, and after one
              1 MiB file (each on a fresh copy), printed as "overhead: ..." lines;
   rww        "fw89 rww": /data writes with every program and erase held busy longer than a
-             tick while the tick runs from the fw partitions; no tick may be lost;
+             tick while the tick runs from the fw partitions; no tick may be lost. Then "fw89 rww
+             beside": a file is read all the time while blocks of another partition are erased;
   powercut   --runs times: "fw89 fs stress" rewrites 8 files round-robin and, after each, saves
              the version in a lib/settings namespace (all through lib/safefile: a .tmp renamed
              over the file), the VM is stopped at a random moment (QEMU "stop"; the emulator,
@@ -25,11 +26,11 @@ Builds FW89's debug image (unless --no-build) and runs, each from the flash the 
              region (D43) is still erased.
   rate       only with --only: on an empty volume (tools/fw89.py's), "fw89 fs rate" runs the
              stress pattern for --rate-seconds of phone time and prints the updates per second
-             in each 5 s window (doc/hw/nor-flash.md, "metadata_max").
+             in each 5 s window.
 Every instance is stopped. Prints
 "PASS <board>: nor-data" or FAIL lines.
 
-  test/emu/nor_data.py --board el71|s75 [--runs N] [--seed S] [--name N] [--no-build]
+  test/emu/nor_data.py --board el71|e71|s75|s68|c81 [--runs N] [--seed S] [--name N] [--no-build]
                        [--only STEP[,STEP]] [--rate-seconds S]
 """
 import argparse
@@ -88,7 +89,7 @@ class Board:
     def __init__(self, a, base):
         self.a = a
         self.base = base
-        self.out = ROOT / 'build' / f'{a.board}-debug'
+        self.out = ROOT / 'build' / a.board
         self.name = a.name or f'nor-data-{a.board}'
         self.run_dir = ROOT / 'build/run' / self.name
         self.work = ROOT / 'build/run' / f'{self.name}-work'
@@ -158,7 +159,7 @@ class Board:
         /data (tools/fw89.py's default)."""
         self.work.mkdir(parents=True, exist_ok=True)
         out = self.work / ('flash-blank.bin' if blank else 'flash-built.bin')
-        run(FW89 + ['flash', '--board', self.a.board, '--debug', '--base', self.base,
+        run(FW89 + ['flash', '--board', self.a.board, '--base', self.base,
                     '--no-samples', '--out', out] + (['--data-dir', data_dir] if data_dir else []) +
             (['--blank-data'] if blank else []))
         return out
@@ -237,6 +238,11 @@ class Board:
         print(line, flush=True)
         if not line.endswith('OK'):
             raise Failure(line)
+        # A reclaim can choose another partition. The host test forces same-partition erases.
+        for on in (0, 1):
+            self.cmd(f'powerd set erase-suspend {on}', r'powerd: set 0')
+            out = self.cmd('rww beside', r'rww: beside .*(OK|FAIL)', timeout=300)
+            print(re.search(r'rww: beside .*', out).group(0), flush=True)
         return self.stop()
 
     def powercut(self, flash):
@@ -349,12 +355,12 @@ class Board:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: nor-data-<board>)')
     p.add_argument('--runs', type=int, default=20, help='power cuts (default 20)')
     p.add_argument('--seed', type=int, help='seed for the cut times (default: random, printed)')
-    p.add_argument('--no-build', action='store_true', help='use the existing debug image')
+    p.add_argument('--no-build', action='store_true', help='use the existing image')
     p.add_argument('--only', help=f'comma-separated steps of {",".join(STEPS + EXTRA_STEPS)}')
     p.add_argument('--rate-seconds', type=int, default=60,
                    help='phone seconds of the rate step (default 60)')
@@ -371,7 +377,7 @@ def main():
     print(f'nor_data: {a.board} steps {",".join(steps)} seed {a.seed}', flush=True)
 
     if not a.no_build:
-        run(FW89 + ['build', '--board', a.board, '--debug'])
+        run(FW89 + ['build', '--board', a.board])
     b = Board(a, str(Path(base).resolve()))
     flash = None
     try:

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Developer → Logging, the key lines and the keypad lock's screen timer (decisions D143).
 
-The debug flash image with the UI's trace, the serial console on; times are the phone's (the
+The flash image with the UI's trace, the serial console on; times are the phone's (the
 "up=" stamps of dmesg.log):
   keys:   the "ui-stats: key" lines are on the serial console; dmesg.log has only those of keys
           that took 300 ms or more;
@@ -12,7 +12,7 @@ The debug flash image with the UI's trace, the serial console on; times are the 
   on:     switched on again, new lines do.
 The instance is stopped and its run folder kept only on failure.
 
-  test/emu/logging_test.py --board el71|s75|s68 [--name N] [--no-build]
+  test/emu/logging_test.py --board el71|s75|s68|c81 [--name N] [--no-build]
 """
 import argparse
 import os
@@ -120,14 +120,25 @@ class Test:
         if got > slow:
             raise Failed('keys: dmesg.log has the lines of quick keys')
 
+    def lock_times(self, after=None):
+        # Live console output can split a line of cat. Reread the file, without replaying keys.
+        for _ in range(3):
+            text = self.dmesg()
+            locks, presses, screens = LONG.findall(text), PRESS.findall(text), SCREEN_OFF.findall(text)
+            if locks and presses and screens:
+                locked, key, off = float(locks[-1]), float(presses[-1]), float(screens[-1])
+                if after is None or after < locked <= key:
+                    return locked, key, off
+        raise Failed('lock: incomplete timestamps in dmesg.log')
+
     def lock(self):
         p = self.phone
         start = p.size()
         self.raw_key('hash', 1500)
         if not p.wait(re.compile(rb'powerd: screen off'), start, 20):
             raise Failed('lock: the screen stayed on')
-        text = self.dmesg()
-        took = float(SCREEN_OFF.findall(text)[-1]) - float(LONG.findall(text)[-1])
+        locked, _, off = self.lock_times()
+        took = off - locked
         print(f'lock: screen off after {took:.2f} s', flush=True)
         if not DELAY - 0.2 <= took <= DELAY + 1:
             raise Failed('lock: not 3 s')
@@ -137,14 +148,13 @@ class Test:
             self.raw_key('hash', 1500)   # locks
             self.raw_key('down')
             emu.phone_sleep(p.name, DELAY + 2)
-            text = self.dmesg()
-            locked, key = float(LONG.findall(text)[-1]), float(PRESS.findall(text)[-1])
+            locked, key, off = self.lock_times(after=locked)
             if key - locked < DELAY:
                 break
             print(f'lock: the key came after {key - locked:.1f} s, again', flush=True)
         else:
             raise Failed('lock: no key within 3 s of the lock')
-        if float(SCREEN_OFF.findall(text)[-1]) > key:
+        if off > key:
             raise Failed(f'lock: the screen went off though a key came after {key - locked:.1f} s')
         print(f'lock: a key after {key - locked:.1f} s keeps the screen on', flush=True)
         self.raw_key('hash', 1500)
@@ -153,7 +163,7 @@ class Test:
 
     def switch(self):
         p = self.phone
-        for k in ('center', '2', 'up', 'center'):
+        for k in ('center', '2', '3'):
             self.step(p.key(k))
         if p.path != 'developer/developer':
             raise Failed(f'front is {p.path}, expected developer/developer')
@@ -182,7 +192,7 @@ class Test:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance name (default: logging-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -191,16 +201,16 @@ def main():
     if not base:
         print(f'SKIP {a.board}: set FW89_FULLFLASH_{a.board.upper()} or --base')
         sys.exit(77)
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     name = a.name or f'logging-{a.board}'
     data = out / f'{Path(name).name}-data'
     shutil.rmtree(data, ignore_errors=True)
     (data / 'fw89var').mkdir(parents=True)
     (data / 'fw89var' / 'fw89-test.cfg').write_text(CFG)
     flash = out / f'flash-{Path(name).name}.bin'
-    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board, '--debug',
+    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board,
          '--base', str(Path(base).resolve()), '--data-dir', data, '--out', flash])
     rundir = ROOT / 'build/run' / name
     test = Test(Phone(name, a.board))

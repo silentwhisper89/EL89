@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <fw89/system/target.h>
 #include <platform/lagtrace.h>
 
 #include "ui/core.h"
@@ -28,12 +29,6 @@ void ui_changed(void) {
 }
 
 void ui_core_init(void) {
-	ui_theme_restore();
-	ui_style_restore();
-	ui_font_restore();
-	ui_animations_restore();
-	ui_icon_themes_restore();
-	ui_statusbar_settings_restore();
 	lv_obj_t *root = ui_root();
 	lv_obj_remove_style_all(root);
 	lv_obj_set_scrollable(root, false);
@@ -42,7 +37,7 @@ void ui_core_init(void) {
 	ui_appmgr_init();
 	if (ui_power.charge_mode)
 		ui_sysmodal_show(UI_SYS_CHARGING, 0);
-	else if (ui_animations_on() || ui_power.starting)
+	else if (!ui_test.noanim || ui_power.starting || ui_power.alarm_mode)
 		ui_sysmodal_show(UI_SYS_BOOT, 0);
 	else
 		ui_power_pending_alert();
@@ -52,7 +47,7 @@ void ui_core_init(void) {
 void ui_core_started(void) {
 	ui_power.starting = false;
 	ui_sdk_started();
-	if (!ui_animations_on() && ui_sysmodal_get() == UI_SYS_BOOT)
+	if (ui_test.noanim && ui_sysmodal_get() == UI_SYS_BOOT)
 		ui_boot_done();
 }
 
@@ -69,7 +64,9 @@ void ui_core_key(const struct fw89_key *k) {
 
 uint32_t ui_core_tick(void) {
 	ui_history_tick();
-	return ui_appmgr_tick();
+	uint32_t next = ui_appmgr_tick();
+	ui_power_rest();
+	return next;
 }
 
 uint32_t ui_tick_until(uint32_t at) {
@@ -95,8 +92,8 @@ void ui_core_trace(void) {
 	snprintf(printed_path, sizeof(printed_path), "%s", path);
 }
 
-static const char *const commands[] = {"ui-state", "test-cfg", "ui-status", "ui-alert", "ui-bench",
-        "ui-pause", "ui-resume", "wallpaper", "app-start-bench", "app-relink", "ui-cjk"};
+static const char *const commands[] = {"ui-state", "ui-text", "test-cfg", "ui-status", "ui-alert", "ui-bench",
+        "ui-pause", "ui-resume", "wallpaper", "app-open", "app-start-bench", "app-relink", "ui-cjk"};
 
 bool ui_core_paused(void) {
 	return paused;
@@ -175,10 +172,17 @@ static int command(int argc, char *argv[]) {
 		printf("ui-state: %s keys %u\n", path, releases);
 		return 0;
 	}
+	if (!strcmp(cmd, "ui-text")) {
+		const fw89_screen *f = ui_front();
+		printf("ui-text: %s\n", f->def->id);
+		printf("%s\n", f->body == UI_BODY_TEXT && f->text ? f->text : "");
+		printf("ui-text: OK\n");
+		return 0;
+	}
 	if (!strcmp(cmd, "test-cfg")) {
 		if (ui_test_set(argc - 1, argv + 1, &bad) < 0)
 			return fail(cmd, "bad", bad);
-		if (!ui_animations_on() && ui_sysmodal_get() == UI_SYS_BOOT)
+		if (ui_test.noanim && ui_sysmodal_get() == UI_SYS_BOOT)
 			ui_sysmodal_close();
 		ui_rebuild_all();
 		printf("test-cfg: OK\n");
@@ -221,6 +225,7 @@ static int command(int argc, char *argv[]) {
 		        {"boot", UI_SYS_BOOT},
 		        {"shutdown", UI_SYS_SHUTDOWN},
 		        {"charging", UI_SYS_CHARGING},
+		        {"alarm-ask", UI_SYS_ALARM_ASK},
 		        {"none", UI_SYS_NONE},
 		};
 		unsigned i = 0;
@@ -229,7 +234,8 @@ static int command(int argc, char *argv[]) {
 			i++;
 		if (i == sizeof(alerts) / sizeof(alerts[0]))
 			return fail(cmd, "usage",
-			        "low-battery N | battery-empty N | pin | boot | shutdown [1] | restart [1] | charging | "
+			        "low-battery N | battery-empty N | pin | boot | shutdown [1] | restart [1] | "
+			        "charging | alarm-ask | "
 			        "error TEXT | none");
 		if (alerts[i].m == UI_SYS_NONE)
 			ui_sysmodal_close();
@@ -246,6 +252,7 @@ static int command(int argc, char *argv[]) {
 	}
 	if (!strcmp(cmd, "ui-resume")) {
 		paused = false;
+		ui_appmgr_keys_lost();
 		lv_obj_invalidate(lv_layer_top());
 		ui_rebuild_all();
 		printf("ui-resume: OK\n");
@@ -264,6 +271,20 @@ static int command(int argc, char *argv[]) {
 	}
 	if (!strcmp(cmd, "ui-bench")) {
 		ui_bench();
+		return 0;
+	}
+	if (!strcmp(cmd, "app-open")) {
+		if (argc < 2 || argc > 3)
+			return fail(cmd, "usage", "ID [ARG]");
+		const char *id = argv[1], *arg = argc > 2 ? argv[2] : NULL;
+		const struct fw89_settings_page *page = arg ? NULL : ui_moved_app(id);
+		if (page) {
+			id = page->app;
+			arg = page->arg;
+		}
+		if (fw89_app_start(id, arg))
+			return fail(cmd, "can't start", argv[1]);
+		printf("app-open: OK\n");
 		return 0;
 	}
 	if (!strcmp(cmd, "app-start-bench")) {

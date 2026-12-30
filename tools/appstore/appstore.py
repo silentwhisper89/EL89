@@ -4,12 +4,12 @@ would, with lib/appstore itself (tools/appstore/storetool.c, built here with the
 
 The core is read from the image's ELF: its export table (fw89_exports), the console programs'
 stand-ins (program.c's tracked malloc and the like) and the structure versions, so a module is
-linked exactly as the phone links it, and the core id is the phone's (sdk/src/store.c core_id):
-the phone finds the modules current and runs them as they are.
+linked exactly as the phone links it: the phone finds the modules current and runs them as they are.
 
   core_file(elf, out)                      the core description storetool reads
   install(image, base, spans, core, items) installs into IMAGE (bytes from BASE)
 """
+import hashlib
 import io
 import os
 import struct
@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,18 +26,21 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import elf32  # noqa: E402
 
 SOURCES = [ROOT / 'tools/appstore/storetool.c', ROOT / 'lib/appstore/src/appstore.c',
-           ROOT / 'lib/appstore/src/emit.c', ROOT / 'lib/appstore/src/relocs.c',
+           ROOT / 'lib/appstore/src/release.c', ROOT / 'lib/appstore/src/emit.c', ROOT / 'lib/appstore/src/relocs.c',
            ROOT / 'lib/elfload/src/elfload.c']
 HEADERS = [ROOT / 'lib/appstore/include/appstore/appstore.h', ROOT / 'lib/appstore/src/record.h',
-           ROOT / 'lib/appstore/src/relocs.h',
+           ROOT / 'lib/appstore/src/relocs.h', ROOT / 'lib/appstore/include/appstore/release.h',
            ROOT / 'lib/elfload/include/elfload/elfload.h']
 # What modules get for these (sdk/src/program.c module_resolve_core): sdk/src/threads.c.
 THREADS = {'pthread_create': 'module_thread_create', 'pthread_exit': 'module_thread_exit'}
 # program.c's stand-ins for a console program (sdk/src/program.c "tracked").
 TRACKED = {'calloc': 'program_calloc', 'free': 'program_free', 'malloc': 'program_malloc',
            'realloc': 'program_realloc', 'strdup': 'program_strdup', 'strndup': 'program_strndup'}
-# The windows of platform/memprot.h, halved as sdk/src/store.c does.
-WINDOW_START, WINDOW_END = 0x9F000000, 0xA0000000
+CORE_ID = 1  # lib/appstore's APPSTORE_CORE
+# (address, size) of installed packages' variables and hot code, as sdk/src/store.c store_env has
+# them. The rest, up to 0xA0000000, is for the variables of packages in memory.
+DATA_WINDOW = 0x9F000000, 0x800000
+HOT_WINDOW = 0x9F800000, 0x400000
 
 
 def storetool(build_dir=None):
@@ -68,7 +72,7 @@ def _reader(elf):
 
 
 def core_description(elf_path, version):
-    """(text for storetool, core id) of the core ELF."""
+    """The text for storetool of the core ELF."""
     elf = elf32.Elf(Path(elf_path).read_bytes())
     syms = {s.name: s for s in elf.symbols if s.defined and s.name}
     read, cstr = _reader(elf)
@@ -78,8 +82,11 @@ def core_description(elf_path, version):
     for i in range(count):
         name_p, addr, structs = struct.unpack('<IIQ', read(table + 16 * i, 16))
         exports.append((cstr(name_p), addr, structs))
-    threads = {name: syms[fn].value for name, fn in THREADS.items() if fn in syms}
-    tracked = {name: syms[fn].value for name, fn in TRACKED.items() if fn in syms}
+    def standins(table):
+        # In an image with fixed slots, theirs (tools/sdk/slots.py).
+        found = {name: syms.get(f'fw89_slot_{fn}') or syms.get(fn) for name, fn in table.items()}
+        return {name: s.value for name, s in found.items() if s}
+    threads, tracked = standins(THREADS), standins(TRACKED)
     abi_count = struct.unpack('<I', read(syms['fw89_abi_structs_count'].value, 4))[0]
     abi = []
     for i in range(abi_count):
@@ -90,42 +97,41 @@ def core_description(elf_path, version):
     if 'fw89_fw_exports_count' in syms:
         fcount = struct.unpack('<I', read(syms['fw89_fw_exports_count'].value, 4))[0]
         for i in range(fcount):
-            name_p, addr, _ = struct.unpack('<IIQ', read(syms['fw89_fw_exports'].value + 16 * i, 16))
+            name_p, addr, mask = struct.unpack('<IIQ', read(syms['fw89_fw_exports'].value + 16 * i, 16))
             name = cstr(name_p)
-            fw.append((name, threads.get(name, addr)))
-    h = 2166136261
-    for name, addr, _ in exports:
-        console = tracked.get(name, threads.get(name, addr))
-        for b in name.encode() + struct.pack('<II', console, addr):
-            h = ((h ^ b) * 16777619) & 0xFFFFFFFF
-    # sdk/src/store.c core_id: the firmware-only names after the SDK's.
-    for name, addr in fw:
-        for b in name.encode() + struct.pack('<II', addr, addr):
-            h = ((h ^ b) * 16777619) & 0xFFFFFFFF
-    core_id = h or 1
-    half = (WINDOW_END - WINDOW_START) // 2
-    lines = [f'core-version {version}', f'core-id {core_id:#x}',
-             f'data-window {WINDOW_START:#x} {half:#x}',
-             f'hot-window {WINDOW_START + half:#x} {half:#x}']
+            fw.append((name, threads.get(name, addr), mask))
+    lines = [f'core-version {version}', f'core-id {CORE_ID}',
+             'data-window {:#x} {:#x}'.format(*DATA_WINDOW),
+             'hot-window {:#x} {:#x}'.format(*HOT_WINDOW)]
     lines += [f'abi {n} {v} {m}' for n, v, m in abi]
     for name, addr, structs in exports:
         extra = f' {tracked[name]:#x}' if name in tracked else ''
         lines.append(f'export {name} {threads.get(name, addr):#x} {structs}{extra}')
-    lines += [f'fwexport {name} {addr:#x}' for name, addr in fw]
-    return '\n'.join(lines) + '\n', core_id
+    lines += [f'fwexport {name} {addr:#x} {mask}' for name, addr, mask in fw]
+    return '\n'.join(lines) + '\n'
 
 
 def items_of(path):
     """A package file as storetool commands: [("install", elf_bytes, bundle) or
     ("res", bundle, [(name, bytes)])]."""
-    data = Path(path).read_bytes()
+    return items_in(Path(path).read_bytes())
+
+
+def items_in(data):
     if data[:4] != b'PK\x03\x04':
         return [('install', data, None)]
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         man = dict(line.split('=', 1) for line in z.read('manifest').decode().splitlines()
                    if '=' in line)
+        if man.get('fw89-package') != '2':
+            raise ValueError('expected fw89-package=2')
         bundle = man['name']
-        out = [('install', z.read(n), bundle) for n in z.namelist() if n.endswith('.elf')]
+        names = [n for n in z.namelist() if not n.startswith('share/')]
+        inner = [n for n in names if n.endswith('.pkg89')]
+        if inner:
+            return [item for n in inner for item in items_in(z.read(n))]
+        out = [('install', z.read(n), bundle) for n in names if n.endswith(('.elf', '.so'))]
+        out += [('bin', z.read(n), bundle) for n in names if n.startswith('modules/') and n.endswith('.bin')]
         files = [(n[len('share/'):], z.read(n)) for n in z.namelist()
                  if n.startswith('share/') and not n.endswith('/')]
         if files:
@@ -133,9 +139,11 @@ def items_of(path):
     return out
 
 
-def install(image, base, spans, core_text, packages, shift=0, extra=()):
-    """Installs PACKAGES (.elf or .pkg89 paths) into IMAGE (a bytearray of the flash from BASE)
-    in its SPANS ([(start, size, block, readonly)]); returns storetool's output."""
+def install(image, base, spans, core_text, packages, shift=0, extra=(), first=0, managed=False):
+    """Installs PACKAGES (.elf, .so or .pkg89 paths) into IMAGE (a bytearray of the flash from BASE)
+    in its SPANS ([(start, size, block, readonly)]); returns storetool's output. The records get a
+    stamp of the core and the packages: the phone prefers them to copies another file left above it. FIRST: the
+    first record's number, for a file that covers only a part of the area."""
     tool = storetool()
     with tempfile.TemporaryDirectory(prefix='appstore-') as tmp:
         tmp = Path(tmp)
@@ -147,10 +155,15 @@ def install(image, base, spans, core_text, packages, shift=0, extra=()):
             for item in items_of(pkg):
                 if cmds:
                     cmds.append(',')
-                if item[0] == 'install':
+                if managed and item[0] != 'bin':
+                    digest = hashlib.sha256()
+                    for key, body in ([('', item[1])] if item[0] == 'install' else item[2]):
+                        digest.update(key.encode() + b'\0' + hashlib.sha256(body).digest())
+                    cmds += ['receipt', digest.hexdigest()[:32], ',']
+                if item[0] in ('install', 'bin'):
                     f = tmp / f'm{n}.elf'
                     f.write_bytes(item[1])
-                    cmds += ['install', str(f)] + ([item[2]] if item[2] else [])
+                    cmds += [item[0], str(f)] + ([item[2]] if item[2] else [])
                 else:
                     cmds += ['res', item[1]]
                     for name, body in item[2]:
@@ -167,8 +180,14 @@ def install(image, base, spans, core_text, packages, shift=0, extra=()):
                 '--base', hex(base)]
         for start, size, block, ro in spans:
             args += ['--span', f'{start:#x}:{size:#x}:{block:#x}' + (':ro' if ro else '')]
+        if managed:
+            args += ['--managed']
         if shift:
             args += ['--shift', hex(shift)]
+        stamp = zlib.crc32(core_text.encode())
+        for pkg in packages:
+            stamp = zlib.crc32(Path(pkg).read_bytes(), stamp)
+        args += ['--stamp', hex(stamp or 1), '--first', str(first)]
         p = subprocess.run(args + (cmds or ['list']), capture_output=True, text=True)
         if p.returncode:
             raise RuntimeError(f'storetool failed:\n{p.stdout}{p.stderr}')

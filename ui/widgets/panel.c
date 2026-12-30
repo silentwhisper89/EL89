@@ -22,7 +22,7 @@ static const uint8_t colors[FW89_C_COUNT] = {
         [FW89_C_TEXT] = UI_C_TEXT,
         [FW89_C_TEXT2] = UI_C_TEXT2,
         [FW89_C_TEXT3] = UI_C_TEXT3,
-        [FW89_C_ACCENT] = UI_C_ACCENT,
+        [FW89_C_ACCENT] = UI_C_ACCENT_SECONDARY,
         [FW89_C_ON_ACCENT] = UI_C_ON_ACCENT,
         [FW89_C_OK] = UI_C_OK,
         [FW89_C_WARN] = UI_C_WARN,
@@ -56,6 +56,9 @@ static const uint8_t icon_sizes[] = {
 
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 
+/* Text on it stays readable over white. */
+#define GLASS_OPA 176
+
 enum ui_color ui_sdk_color(int c) {
 	return c >= 0 && c < FW89_C_COUNT ? (enum ui_color)colors[c] : UI_C_TEXT;
 }
@@ -66,6 +69,32 @@ static int32_t gap_px(int gap) {
 
 static enum ui_type type_of(int style) {
 	return (enum ui_type)types[style >= 0 && (size_t)style < N(types) ? style : FW89_TEXT_BODY];
+}
+
+bool fw89_text_glyph(int style, uint32_t codepoint, struct fw89_glyph *out) {
+	if (!out || style < FW89_TEXT_CAPTION || style > FW89_TEXT_BODY_STRONG ||
+	        codepoint < 32 || codepoint > 0x10ffff)
+		return false;
+	/* Only the immutable face. The UI can unpin a fallback during a worker's draw.
+	   Tabs have a synthetic double width and no corresponding bitmap. */
+	const lv_font_t *font = ui_builtin_font(type_of(style));
+	const lv_font_fmt_txt_dsc_t *face = font->dsc;
+	lv_font_glyph_dsc_t d;
+	if ((face->bpp != 1 && face->bpp != 4) || face->bitmap_format || face->stride ||
+	        !font->get_glyph_dsc(font, &d, codepoint, 0))
+		return false;
+	*out = (struct fw89_glyph){
+	        .pixels = face->glyph_bitmap + face->glyph_dsc[d.gid.index].bitmap_index,
+	        .x = d.ofs_x,
+	        .y = -d.ofs_y - (int)d.box_h,
+	        .w = d.box_w,
+	        .h = d.box_h,
+	        .advance = d.adv_w,
+	        .ascent = font->line_height - font->base_line,
+	        .line = font->line_height,
+	        .bpp = face->bpp,
+	};
+	return true;
 }
 
 int fw89_text_width(int style, const char *text, size_t len) {
@@ -227,6 +256,14 @@ fw89_el fw89_el_bar(
 	return el;
 }
 
+void fw89_el_place(fw89_screen *s, fw89_el el, int x, int y, int w, int h) {
+	struct ui_el *e = el_get(s, el);
+	if (!e || !el)
+		return;
+	e->placed = true;
+	e->place = (lv_area_t){x, y, w, h};
+}
+
 /* --- Objects -------------------------------------------------------------------------------- */
 
 static int32_t bar_pct(const struct ui_el *e) {
@@ -249,8 +286,8 @@ static void make_box(fw89_screen *s, struct ui_el *e, lv_obj_t *parent, bool roo
 	}
 	lv_obj_set_flex_align(o, main, cross, cross);
 	if (e->flags & FW89_EL_FIELD) {
-		ui_set_bg(o, UI_C_SURFACE, LV_OPA_COVER);
-		lv_obj_set_style_border_color(o, ui_color(UI_C_ACCENT), 0);
+		ui_set_bg(o, UI_C_INPUT_BACKGROUND, LV_OPA_COVER);
+		lv_obj_set_style_border_color(o, ui_color(UI_C_INPUT_FOCUS_BORDER), 0);
 		lv_obj_set_style_border_width(o, 1, 0);
 		lv_obj_set_style_radius(o, UI_RADIUS_S, 0);
 		lv_obj_set_style_pad_all(o, UI_SPACE_S, 0);
@@ -260,8 +297,12 @@ static void make_box(fw89_screen *s, struct ui_el *e, lv_obj_t *parent, bool roo
 		lv_obj_set_style_radius(o, UI_RADIUS_L, 0);
 		lv_obj_set_style_pad_all(o, UI_SPACE_M, 0);
 	}
+	if (e->flags & FW89_EL_GLASS)
+		ui_set_bg(o, UI_C_BG, GLASS_OPA);
 	if (e->flags & FW89_EL_COMPACT) {
-		lv_obj_set_style_pad_hor(o, 0, 0);
+		/* Centred text keeps clear of a card's sides by itself. */
+		bool sides = (e->flags & FW89_EL_CARD) && !(e->flags & FW89_EL_CENTER);
+		lv_obj_set_style_pad_hor(o, sides ? UI_SPACE_S : 0, 0);
 		lv_obj_set_style_pad_ver(o, 1, 0);
 	}
 	if (root) {
@@ -303,8 +344,9 @@ static void make_text(struct ui_el *e, lv_obj_t *parent, bool sized) {
 		        0);
 	}
 	if (e->flags & FW89_EL_COMPACT) {
-		lv_obj_set_style_pad_ver(l, 1, 0);
-		lv_obj_set_height(l, ui_line((enum ui_type)types[e->style]) + 2);
+		int pad = UI_SQUARE ? 0 : 1;
+		lv_obj_set_style_pad_ver(l, pad, 0);
+		lv_obj_set_height(l, ui_line((enum ui_type)types[e->style]) + 2 * pad);
 		if (e->color == FW89_C_ON_ACCENT)
 			tile(l, e->color);
 	}
@@ -374,7 +416,7 @@ static void make_image(struct ui_el *e, lv_obj_t *parent) {
 		/* The cover placeholder: a neutral square with a note (doc/ui/README.md, "Covers"). */
 		lv_obj_t *b = ui_box(parent);
 		lv_obj_set_size(b, e->w, e->h);
-		ui_set_bg(b, UI_C_RAISED, LV_OPA_COVER);
+		ui_set_bg(b, UI_C_MEDIA_ALBUM_PLACEHOLDER, LV_OPA_COVER);
 		lv_obj_set_style_radius(b, UI_RADIUS_M, 0);
 		enum ui_icon_size is =
 		        e->w >= ui_icon_px(UI_IS_HERO) + 2 * UI_SPACE_M ? UI_IS_HERO : UI_IS_LIST;
@@ -399,11 +441,11 @@ static void make_bar(struct ui_el *e, lv_obj_t *parent) {
 	lv_obj_t *track = ui_box(parent);
 	lv_obj_set_size(track, e->width > 0 ? e->width : LV_PCT(100), UI_PROGRESS);
 	lv_obj_set_style_radius(track, 2, 0);
-	ui_set_bg(track, UI_C_LINE, LV_OPA_COVER);
+	ui_set_bg(track, UI_C_PROGRESS_TRACK, LV_OPA_COVER);
 	lv_obj_t *fill = ui_box(track);
 	lv_obj_set_size(fill, LV_PCT(bar_pct(e)), UI_PROGRESS);
 	lv_obj_set_style_radius(fill, 2, 0);
-	ui_set_bg(fill, UI_C_ACCENT, LV_OPA_COVER);
+	ui_set_bg(fill, UI_C_PROGRESS_FILL, LV_OPA_COVER);
 	e->obj = track;
 	e->fill = fill;
 }
@@ -451,6 +493,14 @@ void ui_panel_build(fw89_screen *s) {
 			lv_obj_set_flex_grow(e->obj, 1);
 		if (e->flags & FW89_EL_HIDDEN)
 			lv_obj_set_hidden(e->obj, true);
+		if (e->placed) {
+			lv_obj_set_ignore_layout(e->obj, true);
+			lv_obj_set_pos(e->obj, e->place.x1, e->place.y1);
+			if (e->place.x2 > 0)
+				lv_obj_set_width(e->obj, e->place.x2);
+			if (e->place.y2 > 0)
+				lv_obj_set_height(e->obj, e->place.y2);
+		}
 	}
 	/* Data text scrolls only if it doesn't fit, which is known once laid out. */
 	for (unsigned i = 0; i < p->n; i++) {
@@ -494,6 +544,8 @@ void fw89_el_set_text(fw89_screen *s, fw89_el el, const char *text) {
 		return;
 	ui_strset(&e->text, text ? text : "");
 	if (e->obj) {
+		if (e->flags & FW89_EL_DATA)
+			ui_label_data(e->obj, false); /* the new text starts at its beginning */
 		lv_label_set_text(e->obj, e->text);
 		if (e->flags & FW89_EL_WRAP)
 			ui_label_wrap(e->obj, (int)e->max);
@@ -534,8 +586,9 @@ void fw89_el_set_value(fw89_screen *s, fw89_el el, unsigned value) {
 	struct ui_el *e = el_get(s, el);
 	if (!e || e->kind != UI_EL_BAR || e->value == value)
 		return;
+	int32_t shown = bar_pct(e);
 	e->value = value;
-	if (e->fill) {
+	if (e->fill && bar_pct(e) != shown) {
 		lv_obj_set_width(e->fill, LV_PCT(bar_pct(e)));
 		ui_changed();
 	}
@@ -553,7 +606,6 @@ void fw89_el_set_hidden(fw89_screen *s, fw89_el el, bool hidden) {
 }
 
 #ifdef __NuttX__
-/* Whether o, or something in it, may draw over a. Leaves are taken to draw. */
 static bool overlap(const lv_area_t *a, const lv_area_t *b) {
 	return a->x1 <= b->x2 && b->x1 <= a->x2 && a->y1 <= b->y2 && b->y1 <= a->y2;
 }
@@ -562,6 +614,7 @@ static bool inside(const lv_area_t *a, const lv_area_t *b) {
 	return a->x1 >= b->x1 && a->x2 <= b->x2 && a->y1 >= b->y1 && a->y2 <= b->y2;
 }
 
+/* Whether o, or something in it, may draw over a. Leaves are taken to draw. */
 static bool covers(lv_obj_t *o, const lv_area_t *a) {
 	lv_area_t c;
 	if (lv_obj_is_hidden(o))
@@ -579,13 +632,6 @@ static bool covers(lv_obj_t *o, const lv_area_t *a) {
 	return false;
 }
 
-/*
- * The direct path (the spike's "direct", D88's for the MIDlet's frame): the image goes from its
- * pixels to the panel when it is wholly on the screen in front, unscaled, with nothing drawn
- * after it over the rows sent (no popup, no layer, no other element) and no animation running.
- * Otherwise LVGL draws it. The rows y..y+h of the image are sent whole: they are contiguous in
- * memory.
- */
 /* The display's top and system layers are empty full-screen objects: only their children draw. */
 static bool layer_covers(lv_obj_t *layer, const lv_area_t *a) {
 	uint32_t n = lv_obj_get_child_count(layer);
@@ -595,7 +641,13 @@ static bool layer_covers(lv_obj_t *layer, const lv_area_t *a) {
 	return false;
 }
 
-/* x, y, w, h: the part of the image to send. */
+/*
+ * The direct path (D88 for the MIDlet's frame): the image goes from its pixels to the panel when it
+ * is wholly on the screen in front, unscaled, with nothing drawn after it over the rows sent (no
+ * popup, no layer, no other element) and no animation running. Otherwise LVGL draws it. The rows
+ * y..y+h of the image are sent whole: they are contiguous in memory. x, y, w, h: the part of the
+ * image to send.
+ */
 static const char *direct_fails(
         fw89_screen *s, struct ui_el *e, int x, int y, int w, int h, lv_area_t *a) {
 	char path[64];
@@ -648,7 +700,7 @@ static bool frame_direct(fw89_screen *s, struct ui_el *e, int y, int h) {
 			why = "flush";
 		e->src->release();
 	}
-#if FW89_DEBUG
+#if FW89_DIAGNOSTICS
 	/* Each change between the direct path and LVGL's, once, for the tests and the owner. */
 	static const char *said = "";
 	if (why != said)
@@ -705,7 +757,7 @@ int sdk_ui_frame_refresh(fw89_screen *s, fw89_el el, int x, int y, int w, int h)
 	return 0;
 }
 
-#if defined(__NuttX__) && FW89_DEBUG
+#if defined(__NuttX__) && FW89_DIAGNOSTICS
 static bool direct(fw89_screen *s, struct ui_el *e, int y, int h) {
 	static const char *said;
 	if (!GFX_PROTO(GFX_P_DIRECT))
@@ -742,7 +794,7 @@ static int direct_video(
 		if (r < 0)
 			why = "flush";
 	}
-#if FW89_DEBUG
+#if FW89_DIAGNOSTICS
 	static const char *said[2] = {"unreported", "unreported"};
 	int rgb = path == SDK_VIDEO_RGB;
 	if (why != said[rgb] && (why || px))
@@ -787,7 +839,7 @@ void fw89_el_refresh_area(fw89_screen *s, fw89_el el, int x, int y, int w, int h
 	}
 	if (x < 0 || y < 0 || x + w > e->w || y + h > e->h)
 		return;
-#if defined(__NuttX__) && FW89_DEBUG
+#if defined(__NuttX__) && FW89_DIAGNOSTICS
 	if (direct(s, e, y, h))
 		return;
 #endif

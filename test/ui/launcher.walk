@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 cfg noanim=1 hold=1 clock=14:41 date=2026-12-06 lang=en theme=dark
 key center
-key 1
+key 1                                              # an empty place: this image has no Contacts
+expect menu
 key 4
 expect camera/probe
 key soft_right
@@ -17,7 +18,7 @@ expect developer/developer
 key soft_right
 expect menu
 key 3
-expect browser/probe
+expect agave/probe
 key soft_right
 expect menu
 key 5
@@ -25,11 +26,11 @@ expect messages/probe
 key soft_right
 expect menu
 key 6
-expect terminal/probe
+expect market/probe
 key soft_right
 expect menu
 key 7
-expect j2me/probe
+expect apps/probe
 key soft_right
 expect menu
 key 8
@@ -45,13 +46,97 @@ expect settings/probe
 key soft_right
 expect menu
 key star
-key 2
+key 4
 expect menu
 key 1
 expect about/probe
+key soft_right
+expect menu
+key 3
+expect terminal/probe
 key soft_right
 expect menu
 key soft_right
 expect menu
 key soft_right
 expect home
+# A full-screen body gets every step of # as it happens, as of any key (a MIDlet's game).
+key center
+key 7
+expect apps/probe
+key 5
+expect apps/released
+key soft_right
+key soft_right
+key soft_right
+expect menu
+key soft_right
+expect home
+key center
+key 7
+expect apps/probe
+key hash
+expect apps/released
+key soft_right
+key soft_right
+key soft_right
+expect menu
+key soft_right
+expect home
+key center
+key 7
+expect apps/probe
+key hash:long
+expect apps/let-go
+key soft_right
+key soft_right
+key soft_right
+key soft_right
+expect menu
+key soft_right
+expect home
+# An installed program that takes the place of an app of the image, and can't be loaded.
+ui terminal
+key soft_right
+key soft_right
+expect home
+# Back returns to the app that started this one, also when it was running and shows what it was
+# given on the screen it had.
+key center
+key 3
+expect agave/probe
+key end
+expect home
+key center
+key 0
+expect files/probe
+key 3
+expect agave/probe
+key soft_right
+expect files/probe
+# A start that comes back to an app further down: each is left once, and Back ends.
+key 3
+expect agave/probe
+key 0
+expect files/probe
+key soft_right
+expect agave/probe
+key soft_right
+expect home
+# The same with apps that go on in the background at their first screen.
+key center
+key 0
+key 8
+expect music/probe
+key 9
+expect settings/probe
+key 8
+expect music/probe
+key soft_right
+expect settings/probe
+key soft_right
+expect music/probe
+key soft_right
+expect home
+# The labels of the soft keys use the width that is free.
+ui files

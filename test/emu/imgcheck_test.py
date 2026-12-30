@@ -4,7 +4,7 @@
 writes anything (check a, at the loader's 26 MHz) and again after the clock switch and the DMA
 stop (check b), and on a mismatch reports and stops before its banner.
 
-Cable (default): the debug payload through the bsp's boot.sh in serial-boot mode, as
+Cable (default): the payload through the bsp's boot.sh in serial-boot mode, as
 ramboot_test.py loads it, once per case:
 
 - good: the payload as built; "imgcheck: a ok" and "imgcheck: b ok" with their times, then the
@@ -28,7 +28,7 @@ First, from the ELF: hal_boot_early() and every function the check calls lie in 
 applied, as for sdboot_test.py; not in check.sh): the zeros case from the card's fw89.img, and the
 good case.
 
-Usage: imgcheck_test.py --board el71|s75|s68 [--case good|zeros|copy|dma ...] [--card PATCHED]
+Usage: imgcheck_test.py --board el71|s75|s68|c81 [--case good|zeros|copy|dma ...] [--card PATCHED]
                         [--name PREFIX] [--no-build]
 """
 import argparse
@@ -325,7 +325,7 @@ def check_placement(elf, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 's75', 'c81', 's68', 'c81'))
     p.add_argument('--case', '--part', dest='case', choices=('good', 'zeros', 'copy', 'dma'),
                    action='append', help='repeatable (default: all); --part as check.sh runs '
                    'each case as a job of its own')
@@ -335,10 +335,10 @@ def main():
     p.add_argument('--no-build', action='store_true')
     a = p.parse_args()
     a.name = a.name or f'ck-{a.board}-ic'
-    payload = ROOT / f'build/{a.board}-ram-debug/fw89-{a.board}.bin'
+    payload = ROOT / f'build/{a.board}-ram/fw89-{a.board}.bin'
     elf = payload.with_suffix('.elf')
     if not a.no_build:
-        run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--ram', '--debug'])
+        run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--ram'])
     if not payload.exists():
         sys.exit(f'{payload.relative_to(ROOT)} does not exist (build it, or drop --no-build)')
     failures = []

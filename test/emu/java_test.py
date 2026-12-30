@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""FW89's Java VM in the emulator (doc/java.md), on the debug image.
+"""FW89's Java VM in the emulator (doc/java.md), on the image.
 
-Flashes build/<board>-debug/ (built by scripts/check.sh, or by itself with
-tools/fw89.py build --board BOARD --debug) with test/java's jars, boots it and checks:
+Flashes build/<board>/ (built by scripts/check.sh, or by itself with
+tools/fw89.py build --board BOARD) with test/java's jars, boots it and checks:
   - the CLDC program: "fw89 java run hello-cldc.jar HelloCLDC" prints its lines up to
     "HelloCLDC: exit 0", with the free memory after its collections, and javad reports
     "HelloCLDC exited 0";
@@ -20,7 +20,7 @@ tools/fw89.py build --board BOARD --debug) with test/java's jars, boots it and c
   - Files opens a jar on the card (Games/hello-cldc.jar, its .jad beside it): it runs in
     Java, and Back from its output returns to Files; one whose name is too long to run in place
     is installed with its .jad (a shorter name) into a folder named after its MIDlet-Name in
-    /data/Java when asked, and runs from there;
+    /data/Java when asked, and runs from there; one without a MIDlet shows what the VM said;
   - a MIDlet whose thread never waits (busy.jar) leaves the phone answering: the status and
     the UI answer, and powerd keeps its heartbeat; a stop reaches it (its destroyApp() ends
     the thread: "BusyMIDlet: stopped").
@@ -29,14 +29,22 @@ tools/fw89.py build --board BOARD --debug) with test/java's jars, boots it and c
     GameCanvas(true) (suppress.jar) still gets every key, the Siemens phones' way;
   - what the phones' own MIDlets rely on (stock.jar): a back buffer made by showNotify's
     thread exists at the first paint, the IMEI is 15 digits, Siemens' OptionsMenu sends
-    SELECT_COMMAND, a MIDlet that ends itself gets no second destroyApp, and the Siemens API
-    with -6 and -7 in the code keeps the Siemens key set;
+    SELECT_COMMAND, a MIDlet that ends itself gets no second destroyApp, FW89's own files and
+    the devices are out of its reach in every spelling (JSR-75 and Siemens' File), and the
+    Siemens API with -6 and -7 in the code keeps the Siemens key set;
   - a game for a 132x176 phone that never asks for the size (small.jar) is scaled to fill the
     EL71's screen and fills the S75's and S68's screen (D74, "Scaling"); a key reaches it; with
     "fw89 j2me scale small off" it is centred at its size, black around it; with "fw89 j2me
     centre small 128x128" it is a 128x128 canvas, scaled to 240x240 on the EL71;
   - javad makes no stock folders for games at boot; a suite in a folder of the card's Java
     folder is listed, and a .jad opened runs the jar its MIDlet-Jar-URL names;
+  - a program that draws as fast as it can (flood.jar) leaves the keys their turn: END leaves it
+    and the phone answers; OutOfMemoryError reaches the program that catches it; System.out
+    prints UTF-8;
+  - a suite's own class under a vendor's name that extends one of the jar's is used (vendor.jar),
+    any other of FW89's names is FW89's;
+  - a form opens at its top and a menu (an IMPLICIT list) has no boxes (screens.jar);
+  - the card pulled and put back: the apps list follows;
   - the MIDlet: "fw89 j2me run hello" starts it, its canvas has the screen's size, and the
     phone's screen is test/emu/<board>/goldens/java-hello.png exactly (--update writes it);
     a digit key reaches it (presses 1 on the screen).
@@ -56,6 +64,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,25 +72,36 @@ PY = sys.executable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from key_log import QEMU_KEYS, qemu_keys  # noqa: E402
-from uidemo import boot_screen_gone, wait_registered  # noqa: E402
+from uidemo import boot_screen_gone, emu_golden, wait_registered  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/emu'))
 import emu  # noqa: E402
 
 GOLDENS = ROOT / 'test/emu'
 LONG_JAR = 'a-program-whose-name-is-too-long-for-java'  # 45 bytes with ".jar"
-# Installed as FW89_JAVA_NAME_MAX (39) less ".jar" and fop_unique's " (999)" (apps/files/ops.c).
-INSTALLED_BASE = 39 - 4 - 6
-SIZES = {'el71': (240, 320), 's75': (132, 176), 's68': (132, 176)}
+# find_place (apps/files/jarinst.c) only reserves a numbered suffix on a collision.
+INSTALLED_BASE = 39 - 4
+SIZES = {'el71': (240, 320), 's75': (132, 176), 's68': (132, 176), 'c81': (132, 176)}
 NO_CARD = ('s68',)
 # microedition.platform with the "Phone name" option on Siemens, and com.siemens.OSVersion
 # (services/java/src/stock_version.h).
-SIEMENS_PLATFORM = {'el71': 'SIE-EL71/45', 's75': 'SIE-S75/52', 's68': 'SIE-S68/52'}
+SIEMENS_PLATFORM = {'el71': 'SIE-EL71/45', 's75': 'SIE-S75/52', 's68': 'SIE-S68/52', 'c81': 'SIE-C81/51'}
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
 CLDC_LINES = ['HelloCLDC: start', 'HelloCLDC: configuration CLDC-1.1', 'HelloCLDC: platform '
               'FW89 (phoneME CLDC HotSpot)', 'HelloCLDC: sqrt 2 = 1.4142135623730951',
               'HelloCLDC: STRING', 'HelloCLDC: utf-8 12 true', 'HelloCLDC: append ok',
               'HelloCLDC: io ok', 'HelloCLDC: resources ok', 'HelloCLDC: digests ok',
-              'HelloCLDC: exit 0']
+              'HelloCLDC: receivers ok', 'HelloCLDC: exit 0']
+# The SGOLD2 emulator's hardware bytecodes (H) and software handlers (S).
+JAZELLE_SCAN = (
+    'HHHHHHHHHHHHHHHSHHSSSHHHHHHHHHHH',
+    'HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH',
+    'HHHHHHHHHHHHHHHHHHHSHHHHHHHHHHHH',
+    'HHSSHHSSHHSSSSSSSSSSHHHSHSHSHSHH',
+    'HHHHHHSSHSSSSSSSSHHHHSSSSHHHHHHH',
+    'HHHHHHHHHHSSSSSSSSSSSSSSSSSSSSHS',
+    'SSSSSSHHSSSSSSSSSSSSSSSSSSSSSSSS',
+    'SSSSSSSSSSSSSSSSSSSSSSSSSSSSSS--',
+)
 
 
 def lines(path, start):
@@ -98,7 +118,7 @@ def main():
     p.add_argument('--nojit', action='store_true', help='the interpreter only (/data/fw89var/java/nojit)')
     a = p.parse_args()
     board, name = a.board, a.name or f'java-{a.board}'
-    # The test's own files (check.sh's parallel tests must not write build/<board>-debug's).
+    # The test's own files (check.sh's parallel tests must not write build/<board>'s).
     work = ROOT / 'build/check' / name
     flash_bin = work / 'flash.bin'
     failures = []
@@ -124,7 +144,7 @@ def main():
     if not a.no_build:
         env = dict(os.environ, FW89_FULLFLASH_EL71=os.environ.get('FW89_FULLFLASH_EL71', ''),
                    FW89_FULLFLASH_S75=os.environ.get('FW89_FULLFLASH_S75', ''))
-        if run([PY, 'tools/fw89.py', 'build', '--board', board, '--debug'],
+        if run([PY, 'tools/fw89.py', 'build', '--board', board],
                env=env).returncode != 0:
             sys.exit(f'FAIL {board}: java: the build failed')
     data = Path(tempfile.mkdtemp(prefix='java-data-'))
@@ -134,9 +154,17 @@ def main():
         (card / 'Games').mkdir()
         for f in ('hello-cldc.jar', 'hello-cldc.jad'):
             shutil.copyfile(ROOT / 'test/java' / f, card / 'Games' / f)
-            # A name too long to run in place: Files offers to install it.
-            shutil.copyfile(ROOT / 'test/java' / f,
-                            card / 'Games' / f'{LONG_JAR}{Path(f).suffix}')
+        # Give the long-name suite its own identity. The installed hello-cldc.jar has
+        # the original name and vendor, so an unchanged copy would test replacement.
+        shutil.copyfile(ROOT / 'test/java/hello-cldc.jar', card / 'Games' / f'{LONG_JAR}.jar')
+        long_jad = (ROOT / 'test/java/hello-cldc.jad').read_bytes()
+        long_jad = long_jad.replace(b'FW89 HelloCLDC', b'FW89 Long Name')
+        long_jad = long_jad.replace(b'hello-cldc.jar', f'{LONG_JAR}.jar'.encode())
+        (card / 'Games' / f'{LONG_JAR}.jad').write_bytes(long_jad)
+        # A jar without a MIDlet: it ends before it draws.
+        (card / 'Nothing').mkdir()
+        with zipfile.ZipFile(card / 'Nothing/no-midlet.jar', 'w') as z:
+            z.writestr('empty.txt', '')
         # A suite in a folder of its own in the card's "java" (spelt so that FAT keeps a long
         # name, matched exactly by NuttX: the list matches it ignoring case), and a .jad of
         # another name whose MIDlet-Jar-URL is a download's: opening it runs that jar.
@@ -156,6 +184,12 @@ def main():
         for f in (ROOT / 'test/java').iterdir():
             if f.suffix in ('.jar', '.jad'):
                 shutil.copyfile(f, data / 'Java' / f.name)
+        # Leave the bytecode intact but hide its CLDC StackMap attribute.
+        # HelloCLDC.main has branches that require maps.
+        with zipfile.ZipFile(data / 'Java/hello-cldc.jar') as src, \
+                zipfile.ZipFile(data / 'Java/badmap.jar', 'w') as dst:
+            code = src.read('HelloCLDC.class')
+            dst.writestr('HelloCLDC.class', code.replace(b'\0\x08StackMap', b'\0\x08OtherMap'))
         # The stock firmware's place for a suite: a folder of its own under /data/Games.
         stock = data / 'Games' / 'StockCLDC'
         stock.mkdir(parents=True)
@@ -166,7 +200,7 @@ def main():
         cyrillic.mkdir()
         shutil.copyfile(ROOT / 'test/java/wake.jar', cyrillic / 'unicode.jar')
         flash_bin.parent.mkdir(parents=True, exist_ok=True)
-        flash = run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug',
+        flash = run([PY, 'tools/fw89.py', 'flash', '--board', board,
                      '--data-dir', data, '--no-samples', '--out', flash_bin])
         if flash.returncode != 0:
             sys.exit(f'FAIL {board}: java: the flash failed (is FW89_FULLFLASH_'
@@ -179,15 +213,15 @@ def main():
             serial('--send', r'fw89 test-cfg hold=1 noanim=1\n', '--timeout', '3')
             check(boot_screen_gone(name), 'java: boot screen gone, no "Battery low"')
 
-            def program(main, want_exit):
+            def program(main, jar='hello-cldc.jar'):
                 start = mark()
-                got = serial('--send', f'fw89 java run hello-cldc.jar {main}' + r'\n',
+                got = serial('--send', f'fw89 java run {jar} {main}' + r'\n',
                              '--expect', r'javad: .* (exited|failed) -?\d+ in \d+ ms',
                              '--timeout', '60')
                 log = lines(ROOT / 'build/run' / name / 'serial.log', start)
                 return got and log, log
 
-            ok, log = program('HelloCLDC', False)
+            ok, log = program('HelloCLDC')
             # What the VM said is on the console; how the run ended is in its output.
             start = mark()
             got = serial('--send', r'fw89 java output' + r'\n',
@@ -198,25 +232,26 @@ def main():
                   any('ShouldNotReachHere()' in l for l in log) and
                   any('VM fatal error: breakpoint' in l for l in log),
                   'java: a fatal error of the VM ends the run')
-            ok, log = program('HelloCLDC', True)
+            ok, log = program('HelloCLDC')
             check(ok and all(line in log for line in CLDC_LINES) and
                   any(re.fullmatch(r'HelloCLDC: free \d+ after gc, kept 299', l) for l in log) and
                   any('HelloCLDC exited 0 in ' in l for l in log), 'java: CLDC program')
             version = SIEMENS_PLATFORM[board].split('/')[1]
             check(f'HelloCLDC: encoding ISO8859_1 locale en-US OSVersion {version}' in log,
                   f'java: encoding ISO8859_1, locale en-US, com.siemens.OSVersion {version} (D68)')
-            ok, log = program('NoSuch', False)
+            ok, log = program('HelloCLDC', 'badmap.jar')
+            check(ok and any('Inconsistent or missing stackmap at target' in l for l in log)
+                  and any('badmap.jar HelloCLDC exited 1 in ' in l for l in log)
+                  and 'HelloCLDC: start' not in log,
+                  'java: missing stack maps rejected before main')
+            ok, log = program('NoSuch')
             check(ok and any('NoSuch failed' in l for l in log) and
                   any('NoClassDefFoundError' in l for l in log), 'java: a failed run is reported')
-            ok, log = program('HelloCLDC', True)
+            ok, log = program('HelloCLDC')
             check(ok and 'HelloCLDC: exit 0' in log and any('HelloCLDC exited 0 in' in l
                                                            for l in log),
                   'java: the run after a failed one')
 
-            # Jazelle (doc/java.md "Jazelle"): the emulator has none (BXJ is BX), so the
-            # handlers' self-test checks their ways out without it, every opcode of the scan
-            # falls back, and a run with the switch on goes through the back end's
-            # start, preempt, resume and stop in software.
             def console(cmd, timeout=20):
                 start = mark()
                 got = serial('--send', cmd + r'\n', '--expect', r'java: (OK|FAIL)',
@@ -225,43 +260,45 @@ def main():
 
             got, log = console('fw89 java jazelle selftest')
             passed = [l for l in log if re.match(r'jazelle: selftest \S+ +ok:', l)]
-            check(got and 'java: OK' in log and len(passed) == 8 and
-                  any(re.match(r'jazelle: selftest spill +ok: exit fatal r0 00000005', l)
-                      for l in log) and
-                  any('selftest config   skipped' in l for l in log),
+            check(got and 'java: OK' in log and len(passed) == 9 and
+                  any(re.match(r'jazelle: selftest spill +ok: exit table ', l) for l in log) and
+                  any(re.match(r'jazelle: selftest config +ok: exit fatal r0 00000001 ', l)
+                      for l in log),
                   'java: the Jazelle handlers entered directly')
             got, log = console('fw89 java jazelle tests', 60)
-            # The emulator never executes iaload. Check that both probes push
-            # a null reference AND an index before the load, even under cache pressure.
             null_load = '01 03 2e fe'
             check(got and 'java: OK' in log and
                   f'jazelle: null code {null_load}' in log and
                   f'jazelle: cached code 04 05 06 07 08 {null_load}' in log and
-                  any(re.match(r'jazelle: fast +exit F ', l) for l in log),
+                  any(re.match(r'jazelle: null +exit N op 2e off 2 ', l) for l in log) and
+                  any(re.match(r'jazelle: cached +exit N op 2e off 7 ', l) for l in log) and
+                  any(re.match(r'jazelle: fast +exit H op cb off 1 ', l) for l in log),
                   'java: Jazelle null array operands and completion of the probe suite')
             got, log = console('fw89 java jazelle scan', 60)
-            rows = [l.split()[-1] for l in log if re.match(r'jazelle: scan [0-9a-f]{2}-', l)]
-            check(got and len(rows) == 8 and ''.join(rows) == 'F' * 254 + '-F',
-                  'java: the Jazelle scan falls back for every opcode')
+            rows = [l for l in log if re.match(r'jazelle: scan [0-9a-f]{2}-', l)]
+            expected = [f'jazelle: scan {32 * i:02x}-{32 * i + 31:02x} {row}'
+                        for i, row in enumerate(JAZELLE_SCAN)]
+            check(got and 'java: OK' in log and rows == expected, 'java: the Jazelle opcode scan')
             got, _ = console('fw89 java jazelle on')
-            ok, log = program('HelloCLDC', True)
+            ok, log = program('HelloCLDC')
             got2, _ = console('fw89 java jazelle off')
             check(got and got2 and ok and all(line in log for line in CLDC_LINES) and
-                  'javad: Jazelle on (no Jazelle: BXJ is BX)' in log and
-                  any(l.startswith('javad: Jazelle off: ') for l in log) and
+                  'javad: Jazelle on' in log and
+                  any(re.match(r'javad: Jazelle off: \d+ preempts, [1-9]\d* configurations, ', l)
+                      for l in log) and
                   any('HelloCLDC exited 0 in ' in l for l in log),
-                  'java: a run with Jazelle on (BXJ is BX here)')
+                  'java: a run with Jazelle on')
 
             # The Files steps open jars on the card (S68: no slot, D69).
             if board in NO_CARD:
                 print('SKIP java: Files and the card steps, the phone has no card slot (D69)',
                       flush=True)
             else:
-                # Files (the idle screen's right soft key): the card, Games, hello-cldc.jar (after
+                # Files (the idle screen's right soft key): the card (the last drive), Games, hello-cldc.jar (after
                 # the long name's two files and its .jad); Back returns to Files.
                 roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
                 keys = qemu_keys(board, roles)
-                for k in ('soft_right', 'down', 'center', 'center', 'down', 'down', 'down', 'center'):
+                for k in ('soft_right', 'up', 'center', 'center', 'down', 'down', 'down', 'center'):
                     run([PY, 'tools/emu/emu.py', 'key', name, keys[k]])
                     emu.phone_sleep(name, 1)
                 got = serial('--expect', r'javad: /card/Games/hello-cldc.jar HelloCLDC exited 0 in ',
@@ -279,7 +316,7 @@ def main():
                 for k in ('up', 'up', 'center', 'soft_left'):
                     run([PY, 'tools/emu/emu.py', 'key', name, keys[k]])
                     emu.phone_sleep(name, 1)
-                got = serial('--expect', rf'javad: /data/Java/FW89 HelloCLDC/{LONG_JAR[:INSTALLED_BASE]}\.jar HelloCLDC exited 0 in ',
+                got = serial('--expect', rf'javad: /data/Java/FW89 Long Name/{LONG_JAR[:INSTALLED_BASE]}\.jar HelloCLDC exited 0 in ',
                              '--timeout', '60')
                 run([PY, 'tools/emu/emu.py', 'key', name, keys['soft_right']])
                 emu.phone_sleep(name, 1)
@@ -312,6 +349,19 @@ def main():
                 run([PY, 'tools/emu/emu.py', 'key', name, keys['soft_right']])
                 emu.phone_sleep(name, 1)
                 check(got, 'java: another jar asks to stop the running MIDlet, then runs')
+
+                got = serial('--send', r'fw89 files open /card/Nothing/no-midlet.jar\n',
+                             '--expect', r'no MIDlet-1', '--timeout', '60')
+                emu.phone_sleep(name, 2)
+                got = got and serial('--send', r'fw89 ui-state\n',
+                                     '--expect', r'ui-state: j2me/run\b', '--timeout', '10')
+                run([PY, 'tools/emu/emu.py', 'key', name, keys['soft_right']])
+                emu.phone_sleep(name, 1)
+                got = got and serial('--send', r'fw89 ui-state\n',
+                                     '--expect', r'ui-state: files/folder\b', '--timeout', '10')
+                check(got, 'java: a jar without a MIDlet opened in Files says why, Back returns there')
+                run([PY, 'tools/emu/emu.py', 'key', name, keys['end']])
+                emu.phone_sleep(name, 1)
 
             def suite(jar):
                 """Starts a MIDlet suite after a stop, waits for its end: the console
@@ -369,13 +419,13 @@ def main():
                 shutil.copyfile(actual, golden_dir / 'java-hello.png')
                 print(f'wrote {golden_dir / "java-hello.png"}')
             check(run([PY, 'tools/emu/emu.py', 'compare', actual,
-                       golden_dir / 'java-hello.png']).returncode == 0,
+                       emu_golden(board, 'java-hello.png')]).returncode == 0,
                   'java: the MIDlet screen is golden/java-hello.png')
             run([PY, 'tools/emu/emu.py', 'key', name, '5'])
             emu.phone_sleep(name, 1)
             check(shot(tmp / 'hello-key.png'), 'java: screenshot after the key')
             check(run([PY, 'tools/emu/emu.py', 'compare', tmp / 'hello-key.png',
-                       golden_dir / 'java-hello.png']).returncode != 0,
+                       emu_golden(board, 'java-hello.png')]).returncode != 0,
                   'java: the key changed the screen')
             # A stop returns once the MIDlet has ended, not after javad's whole wait
             # (JAVA_MIDLET_STOP_MS, 2 s).
@@ -406,7 +456,7 @@ def main():
             check(ok and any('missing.jar MIDlet  exited 1 in ' in l for l in log) and
                   any('NoSuchMethodError' in l for l in log),
                   'java: a method that is in no class of the jar')
-            ok, log = program('HelloCLDC', True)
+            ok, log = program('HelloCLDC')
             check(ok and 'HelloCLDC: exit 0' in log, 'java: the phone goes on after it')
 
             def keyed(jar, ready, keys, end):
@@ -450,12 +500,15 @@ def main():
             # What the phones' own MIDlets rely on (doc/java.md, "The phones' own MIDlets").
             ok, log = keyed('stock', 'StockMIDlet: menu', ['kp_enter'], 'f2')
             want = ['MIDP: keys siemens', 'StockMIDlet: imei 15 digits',
+                    f'StockMIDlet: properties true {SIEMENS_PLATFORM[board][-2:]} en HH:mm null',
+                    'StockMIDlet: files own user',
                     'StockMIDlet: painted the buffer', 'StockMIDlet: chose 1',
                     'StockMIDlet: destroyApp 1', 'stock.jar MIDlet  exited 0 in ']
-            bad = ['StockMIDlet: destroyApp 2', 'callback threw', 'destroyApp threw']
+            bad = ['StockMIDlet: files own user ', 'StockMIDlet: destroyApp 2', 'callback threw', 'destroyApp threw']
             check(ok and all(any(w in l for l in log) for w in want) and
                   not any(b in l for b in bad for l in log),
-                  "java: the stock MIDlets' needs: first paint, IMEI, OptionsMenu, one destroyApp")
+                  "java: the stock MIDlets' needs: first paint, IMEI, OptionsMenu, one destroyApp, "
+                  "properties in any case, files; FW89's own files are refused")
 
             # D74: a game for a 132x176 phone that never asks for the size (small.jar) is
             # centred at that size on a larger screen, and fills a screen of its size; its
@@ -574,6 +627,95 @@ def main():
             log = lines(ROOT / 'build/run' / name / 'serial.log', start)
             check(got and any('BusyMIDlet: stopped' in l for l in log),
                   'java: a MIDlet that never waits is stopped')
+
+            # A game that draws, prints and lights the screen as fast as it can (flood.jar): the
+            # messages it makes leave the keys their turn, and END leaves it.
+            start = mark()
+            got = serial('--send', r'fw89 j2me run flood' + r'\n', '--expect',
+                         r'FloodMIDlet: frame [1-9]\d*', '--timeout', '60')
+            emu.phone_sleep(name, 11)
+            serial('--send', r'fw89 gfx-stats reset' + r'\n', '--timeout', '1')
+            emu.phone_sleep(name, 2)
+            serial('--send', r'fw89 gfx-stats' + r'\n', '--expect', 'gfx-stats: done',
+                   '--timeout', '5')
+            rate = [float(m[1]) for l in lines(ROOT / 'build/run' / name / 'serial.log', start)
+                    if (m := re.search(r'gfx-stats: window .*\((\d+\.\d+)/s\)', l))]
+            check(bool(rate) and 15 <= rate[-1] <= 36,
+                  f'java: at most a frame every 30 ms goes to the screen ({rate[-1:]}/s)')
+            got = got and serial('--send', r'fw89 ui-state' + r'\n',
+                                 '--expect', r'ui-state: j2me/run\b', '--timeout', '5')
+            run([PY, 'tools/emu/emu.py', 'key', name, 'f4'])
+            emu.phone_sleep(name, 2)
+            got = got and serial('--send', r'fw89 ui-state' + r'\n',
+                                 '--expect', r'ui-state: home', '--timeout', '5')
+            got = got and serial('--send', r'fw89 java stop' + r'\n',
+                                 '--expect', r'java: stop \d+ ms', '--timeout', '10')
+            log = lines(ROOT / 'build/run' / name / 'serial.log', start)
+            check(got and not any('missed its heartbeat' in l for l in log),
+                  'java: END leaves a MIDlet that draws as fast as it can')
+            check(any('FloodMIDlet: caught OutOfMemoryError' in l for l in log),
+                  'java: a MIDlet catches its OutOfMemoryError and goes on')
+            check(any('FloodMIDlet: \u043f\u043e-\u0440\u0443\u0441\u0441\u043a\u0438' in l for l in log),
+                  'java: what a program prints is UTF-8')
+
+            # A suite's own class of a vendor's name that extends a class of its jar is used, a
+            # copy of FW89's is not (vendor.jar; doc/java-vendor-api.md).
+            start = mark()
+            got = serial('--send', r'fw89 j2me run vendor' + r'\n', '--expect',
+                         'VendorMIDlet: painted', '--timeout', '60')
+            log = lines(ROOT / 'build/run' / name / 'serial.log', start)
+            check(got and any("VendorMIDlet: canvas the jar's" in l for l in log) and
+                  any("VendorMIDlet: sound FW89's" in l for l in log),
+                  "java: a suite's own vendor class that FW89's can't stand in for")
+            serial('--send', r'fw89 java stop' + r'\n', '--timeout', '5')
+
+            # A form opens at its top, though its field is further down; a menu has no boxes.
+            from PIL import Image
+            got = serial('--send', r'fw89 j2me run screens' + r'\n', '--expect',
+                         'ScreensMIDlet: form', '--timeout', '60')
+            # The form switches to the list after five phone seconds. Capture directly
+            # so starting another Python interpreter cannot use up the remaining time.
+            emu.phone_sleep(name, 1)
+            if got:
+                emu.shot(name, tmp / 'form.png')
+            check(got and (255, 0, 0) in set(Image.open(tmp / 'form.png').convert('RGB').getdata()),
+                  'java: a form opens at its top')
+            got = serial('--expect', 'ScreensMIDlet: list', '--timeout', '30')
+            emu.phone_sleep(name, 2)
+            got = got and shot(tmp / 'list.png')
+            rows = Image.open(tmp / 'list.png').convert('RGB').crop((0, h // 4, w - 4, h * 3 // 4))
+            check(got and (0, 0, 0) not in set(rows.getdata()), 'java: a menu has no tick boxes')
+            serial('--send', r'fw89 java stop' + r'\n', '--timeout', '5')
+
+            if board not in NO_CARD:
+                # Apps with the card's jars, the card out, and in again.
+                got = serial('--send', r'fw89 j2me open /card/jAvA/Renamed/CLDC240.jad' + r'\n',
+                             '--expect', r'HelloCLDC exited 0 in ', '--timeout', '60')
+                emu.phone_sleep(name, 2)
+                run([PY, 'tools/emu/emu.py', 'key', name, 'f2'])
+                emu.phone_sleep(name, 2)
+                got = got and serial('--send', r'fw89 apps dir /card/jAvA' + r'\n', '--expect',
+                             'apps: OK dir', '--timeout', '10')
+
+                def jars_shown(what):
+                    emu.phone_sleep(name, 4)
+                    if not shot(work / f'{what}.png'):
+                        return None
+                    im = Image.open(work / f'{what}.png').convert('RGB')
+                    return im.crop((0, im.height // 8, im.width, im.height * 7 // 8)).tobytes()
+
+                def card_slot(inserted):
+                    run([PY, 'tools/emu/emu.py', 'mon', name, 'qom-set',
+                         '/machine/peripheral/SD_SLOT', 'inserted', inserted])
+                    emu.phone_sleep(name, 4)
+
+                before = jars_shown('card-in')
+                card_slot('false')
+                without = jars_shown('card-out')
+                card_slot('true')
+                again = jars_shown('card-again')
+                check(got and before and before == again and before != without,
+                      "java: the open list follows the card")
 
         finally:
             run([PY, 'tools/emu/emu.py', 'stop', name])

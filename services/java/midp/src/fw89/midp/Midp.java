@@ -17,7 +17,7 @@ import javax.microedition.midlet.MIDletStateChangeException;
  * same way whichever phone it is (Canvas).
  */
 public final class Midp {
-	private static final int EV_EXIT = 4;
+	private static final int EV_EXIT = 4, EV_FRONT = 5;
 	private static MIDlet midlet;
 	private static Manifest manifest;
 	private static boolean destroyed;
@@ -43,7 +43,7 @@ public final class Midp {
 			if (siemensPlatform(o[4], manifest.get("FW89-Platform")))
 				Native.siemensPlatform();
 			System.out.println("MIDP: platform " + System.getProperty("microedition.platform"));
-			centre(args[0], scan);
+			centre(o, scan);
 			String cls = midletClass(manifest.get("MIDlet-1"));
 			if (cls == null)
 				throw new IOException("no MIDlet-1");
@@ -73,8 +73,7 @@ public final class Midp {
 
 	/* Where the suite's canvases go (D74, Centre): its "Centre on screen" option; automatic
 	   centring only for a suite that never asks for the size (or whose scan failed). */
-	static void centre(String suite, int scan) {
-		int[] o = Centre.parse(readText(Centre.OPTIONS_DIR + suite));
+	static void centre(int[] o, int scan) {
 		int mode = o[0];
 		if (mode == Centre.AUTO && (scan < 0 || (scan & Native.SCAN_SCREEN_SIZE) != 0))
 			mode = Centre.OFF;
@@ -98,8 +97,6 @@ public final class Midp {
 		return new String(b, 0, n);
 	}
 
-	/* "name, icon, class" of a MIDlet-n property: the class. Some suites name it as a path
-	   ("pkg/Main"); that is the class pkg.Main. */
 	/* The suite's platform string (D68): its "Phone name" option, else its FW89-Platform
 	   property ("siemens" or "fw89"), else FW89's own. */
 	static boolean siemensPlatform(int option, String property) {
@@ -108,6 +105,8 @@ public final class Midp {
 		return property != null && property.trim().equalsIgnoreCase("siemens");
 	}
 
+	/* "name, icon, class" of a MIDlet-n property: the class. Some suites name it as a path
+	   ("pkg/Main"); that is the class pkg.Main. */
 	static String midletClass(String property) {
 		if (property == null)
 			return null;
@@ -140,20 +139,29 @@ public final class Midp {
 		}
 	}
 
-	private static void step(Display d) {
-		int wait;
-		if (d.hasWork()) {
-			/* A runnable that queues itself again keeps the work coming: its keys and an
-			   exit must still get in. */
-			d.runWork();
-			wait = 0;
-		} else {
+	private static boolean failed; /* the last pass's work threw */
+
+	static void step(Display d) {
+		int wait = 0;
+		/* Work that queues itself again, or throws each time, keeps the work coming: the keys
+		   and an exit must still get in. */
+		if (!d.hasWork()) {
 			wait = d.waitTime();
+		} else if (failed) {
+			failed = false;
+		} else {
+			failed = true;
+			d.runWork();
+			failed = false;
 		}
 		if (Native.getEvent(ev, wait) == 0)
 			return;
 		if (ev[0] == EV_EXIT) {
 			exitRequested = true;
+			return;
+		}
+		if (ev[0] == EV_FRONT) {
+			d.front(ev[1] != 0);
 			return;
 		}
 		int key = key(ev[1], ev[2], ev[3]);

@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""A minimized MIDlet lets the phone idle at 6.5 MHz (D70), on the debug image.
+"""A minimized MIDlet lets the phone idle at 6.5 MHz (D70), on the image.
 
-Flashes build/<board>-debug/ with test/java's tick.jar (a MIDlet whose own thread ticks every
+Flashes build/<board>/ with test/java's tick.jar (a MIDlet whose own thread ticks every
 100 ms and prints every 20 ticks how long they took by the phone's clock), boots it and, once
 the phone has registered on the emulator's cell (layer 1 holds 52 MHz until then), checks:
   - shown: "fw89 j2me run tick"; cpu-info shows javad's request java=52 and no wait at 6.5 MHz
     over SHOWN_MS of the phone's time;
-  - minimized (END: the idle screen): javad logs "hidden", the request is gone (java=-),
+  - the open switcher in front of it: the MIDlet's canvas gets hideNotify(), and showNotify()
+    when it is closed;
+  - minimized (END: the idle screen): the canvas is told, javad logs "hidden", the request is gone (java=-),
     the waits are at 6.5 MHz now (at least HIDDEN_PCT % of HIDDEN_MS, more than at 52 MHz; the
     rest is the emulated VM running), and the MIDlet's ticks go on: every 20 of them took
     TICKS_MS to TICKS_MAX_MS;
-  - back (the switcher's key, then its centre key on Java): javad logs "shown", java=52 again,
+  - back (the switcher's key, then its centre key on Java): the canvas is told, javad logs "shown", java=52 again,
     frames are drawn again (two screenshots a second apart differ) and a key reaches the
     MIDlet ("TickMIDlet: key 53") and changes its screen;
   - after "fw89 java stop" the request is gone.
 The instance is always stopped; the serial log is build/run/<name>/serial.log.
 
-  test/emu/java_hidden_test.py --board el71|s75|s68 [--name NAME] [--no-build]
+  test/emu/java_hidden_test.py --board el71|s75|s68|c81 [--name NAME] [--no-build]
 """
 
 import argparse
@@ -48,7 +50,7 @@ TICKS = re.compile(r'TickMIDlet: ticks \d+ in (\d+) ms')
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 's75', 'c81', 's68', 'c81'))
     p.add_argument('--name', help='emulator instance (default: java-hidden-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
     a = p.parse_args()
@@ -102,7 +104,7 @@ def main():
             run([PY, 'tools/emu/emu.py', 'compare', x, y]).returncode != 0
 
     if not a.no_build:
-        if run([PY, 'tools/fw89.py', 'build', '--board', board, '--debug']).returncode != 0:
+        if run([PY, 'tools/fw89.py', 'build', '--board', board]).returncode != 0:
             sys.exit(f'FAIL {board}: java-hidden: the build failed')
     roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
     keys = qemu_keys(board, roles)
@@ -112,7 +114,7 @@ def main():
     for f in ('tick.jar', 'tick.jad'):
         shutil.copyfile(ROOT / 'test/java' / f, data / 'Java' / f)
     flash = out / 'flash.bin'
-    if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+    if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
             '--no-samples', '--out', flash]).returncode != 0:
         sys.exit(f'FAIL {board}: java-hidden: the flash failed (is FW89_FULLFLASH_'
                  f'{board.upper()} set?)')
@@ -134,8 +136,16 @@ def main():
               'java-hidden: shown, javad holds 52 MHz: no wait at 6.5 MHz')
 
         start = mark()
+        emu('key', name, keys['app_switcher'])
+        ok = wait(r'TickMIDlet: covered', start, 10)
+        emu('key', name, keys['soft_right'])
+        ok = ok and wait(r'TickMIDlet: seen', start, 10)
+        ok = ok and not any('javad: hidden' in line for line in since(start))
+        check(ok, 'java-hidden: the MIDlet hears of the switcher in front of it, and of its end')
+
+        start = mark()
         emu('key', name, keys['end'])
-        ok = wait(r'javad: hidden', start, 10)
+        ok = wait(r'javad: hidden', start, 10) and wait(r'TickMIDlet: covered', start, 10)
         ok = ok and send('fw89 ui-state', r'ui-state: home', 5)
         check(ok, 'java-hidden: END leaves the MIDlet running in the background')
         start = mark()
@@ -154,8 +164,8 @@ def main():
         emu('key', name, keys['app_switcher'])
         phone_sleep(name, 1)
         emu('key', name, keys['center'])
-        ok = wait(r'javad: shown', start, 10)
-        ok = ok and send('fw89 ui-state', r'ui-state: j2me/midlet', 5)
+        ok = wait(r'javad: shown', start, 10) and wait(r'TickMIDlet: seen', start, 10)
+        ok = ok and send('fw89 ui-state', r'ui-state: j2me/run', 5)
         i = c.info()
         if i:
             show('java-hidden: back', i)

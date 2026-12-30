@@ -89,7 +89,7 @@ class Mkram(unittest.TestCase):
         code = bytes(0x100) + b'\x01\x02\x03\x04' * 4
         data = b'\xAA' * 8
         p = mkram.make_payload(elf([(0xA8000000, code), (0xA8000200, data)]), 's75',
-                               debug=True, git_id=0x12345678)
+                               git_id=0x12345678)
         self.assertEqual(len(p), 0x208 + imgcrc.COPIES * imgcrc.table_size(0x208))
         self.assertEqual(struct.unpack_from('<I', p, 0)[0], 0xEA00003E)  # b 0x100
         # The bsp host's header (third_party/bsp/host/src/header.ts): offset 4, no CJKT at 0x3C.
@@ -100,7 +100,7 @@ class Mkram(unittest.TestCase):
         self.assertNotEqual(p[0x3C:0x40], b'CJKT')
         self.assertEqual(p[0x40:0x44], b'FW89')
         self.assertEqual(struct.unpack_from('<I', p, 0x4C)[0], 0x12345678)
-        self.assertEqual(struct.unpack_from('<H', p, 0x50)[0], mkram.FLAG_RAM | mkram.FLAG_DEBUG)
+        self.assertEqual(struct.unpack_from('<H', p, 0x50)[0], mkram.FLAG_RAM)
         self.assertEqual(p[0x54:0x5C].rstrip(b'\0'), b's75')
         self.assertEqual(struct.unpack_from('<I', p, 0x5C)[0], len(p))
         zeroed = bytearray(p)
@@ -226,6 +226,25 @@ class FlashWrites(unittest.TestCase):
     def guard(self, lines):
         return check.check_guard(check.functions('\n'.join(lines)), self.ADDR)
 
+    def test_interworking_literals(self):
+        symbols = (' 1: 0008943d 180 FUNC GLOBAL DEFAULT 5 hal_cfi_writable\n'
+                   ' 2: 0008aec0 368 FUNC GLOBAL DEFAULT 5 hal_cfi_put\n'
+                   ' 3: 00000000 0 NOTYPE GLOBAL DEFAULT UND hal_panic\n')
+        with patch.object(check.subprocess, 'run') as run:
+            run.return_value.stdout = symbols
+            addresses = check.addresses_of('image.elf', check.GUARD)
+        self.assertEqual(addresses, {'hal_cfi_writable': 0x8943d, 'hal_cfi_put': 0x8aec0})
+        for name, line, pool in (
+                ('hal_cfi_writable', '8af78:\tldr\tr3, [pc, #192]\t@ 8b040 <hal_cfi_put+0x180>', '8b040'),
+                ('hal_cfi_put', '88e78:\tldr\tr3, [pc]\t@ 88e80 <amd_suspend+0x14>', '88e80'),
+                ('hal_cfi_put', '89dec:\tldr\tr3, [pc, #32]\t@ (89e10 <intel_program_fill+0x44>)', '89e10')):
+            target = name, addresses[name]
+            code = [line, '89df0:\tblx\tr3']
+            literal = f'{pool}:\t.word\t0x{target[1]:08x}'
+            self.assertEqual(check.references(code + [literal], target), [0])
+            self.assertFalse(check.references(code + [literal], (name, target[1] ^ 1)))
+            self.assertFalse(check.references([literal], target))
+
     def test_guard(self):
         self.assertEqual(self.guard(self.PUT), [])
 
@@ -328,14 +347,24 @@ class FlashWrites(unittest.TestCase):
         early = [apps[0], apps[2], apps[1]] + apps[3:]
         self.assertIn('sends commands before cfi_amd_apps_sector',
                       ' '.join(self.amd(self.AMD_PUT + early)))
+        names = {'hal_cfi_apps_dyb': 'hal_cfi_disk_dyb', 'cfi_amd_apps_sector': 'cfi_amd_disk_sector',
+                 'cfi_apps_opened': 'cfi_disk_opened'}
+        disk = '\n'.join(apps)
+        for old, new in names.items():
+            disk = disk.replace(old, new)
+        disk = disk.split('\n')
+        self.assertEqual(self.amd(self.AMD_PUT + disk), [])
+        for i, target in ((1, 'cfi_amd_disk_sector'), (3, 'cfi_amd_protected'), (6, 'cfi_disk_opened')):
+            self.assertIn(f'does not call {target}',
+                          ' '.join(self.amd(self.AMD_PUT + disk[:i] + disk[i + 1:])))
         unchecked = [l for l in self.AMD_PUT if not l.startswith('a0000300:')]
         self.assertIn('cfi_amd_allowed: does not call hal_cfi_writable',
                       ' '.join(self.amd(unchecked)))
-        store = self.AMD_PUT + ['a0000500 <cfi_amd_erase_start>:',
+        store = self.AMD_PUT + ['a0000500 <amd_erase_start>:',
                                 'a0000500:\tstrh\tr1, [r0, #170]']
-        errors = self.amd(store, [n for n in check.AMD_SENDERS if n != 'cfi_amd_erase_start'])
-        self.assertIn('cfi_amd_erase_start: stores a halfword', ' '.join(errors))
-        self.assertIn('cfi_amd_erase_start: sends commands without', ' '.join(errors))
+        errors = self.amd(store, [n for n in check.AMD_SENDERS if n != 'amd_erase_start'])
+        self.assertIn('amd_erase_start: stores a halfword', ' '.join(errors))
+        self.assertIn('amd_erase_start: sends commands without', ' '.join(errors))
         missing = self.amd(self.AMD_PUT, check.AMD_SENDERS[1:])
         self.assertIn('missing', ' '.join(missing))
 
@@ -345,7 +374,7 @@ PROBE_SRC = ROOT / 'hal/src/boot/flash_id.S'
 
 @unittest.skipUnless(shutil.which('arm-none-eabi-gcc'), 'no ARM toolchain')
 class FlashIdProbe(unittest.TestCase):
-    """check_flash_writes.py's ID-probe routine (D38 amended 2026-12-10): the real one passes
+    """check_flash_writes.py's ID-probe routine (D38): the real one passes
     with exactly CFI Query, Read Identifier and Read Array; any other command, any store it can't
     prove to be one of them, a call or a branch out fails, also inside that routine."""
 
@@ -440,7 +469,7 @@ OTP_SRC = ROOT / 'hal/src/boot/flash_otp.S'
 
 @unittest.skipUnless(shutil.which('arm-none-eabi-gcc'), 'no ARM toolchain')
 class FlashOtpRead(unittest.TestCase):
-    """check_flash_writes.py's IMEI OTP read (D38 amended 2026-12-11, the IMEI): the real one
+    """check_flash_writes.py's IMEI OTP read (D38, the IMEI): the real one
     passes with CFI Query, Read Array and AMD's Secured Silicon entry and exit; a protection
     program, any other command, or the entry or exit commands outside their sequences fail."""
 
@@ -532,6 +561,23 @@ def held_off(t=1.0, gpio_0_15=0x02080000):
     return lines + w2182_read(t, 0x41C, gpio_0_15) + w2182_read(t, 0x420, 0x00060000)
 
 
+class StockVolumeFill(unittest.TestCase):
+    def test_ballast(self):
+        for board, start, block, count in (
+                ('el71', 0x2840000, 0x40000, 71), ('e71', 0x2840000, 0x40000, 71),
+                ('c81', 0x2800000, 0x40000, 71), ('s68', 0x21c0000, 0x40000, 107),
+                ('s75', 0x1c00000, 0x20000, 222)):
+            with self.subTest(board=board):
+                args = ramboot_test.fill_args(board, 2048)
+                self.assertEqual([int(x, 0) for x in args[:3]], [start, block, count])
+                self.assertEqual(args[3:5], ['SGOLD2' if board == 's75' else 'ELKA', 'FFS_0'])
+                self.assertEqual(args[6:9], ['32' if board == 's75' else '0', '0', '2048'])
+
+    def test_fill(self):
+        self.assertEqual(ramboot_test.fill_args('el71', None)[5:9], ['0xc400', '0', '20000', '300'])
+        self.assertEqual(ramboot_test.fill_args('s75', None)[5:9], ['0xfffa', '32', '45200', '300'])
+
+
 class PoweroffTrace(unittest.TestCase):
     POWER = '[ 123.45] [PMIC] WRITE[1] 0E: 14 (PMIC_POWER)\n'
 
@@ -601,7 +647,7 @@ class AmdFlashTrace(unittest.TestCase):
         self.assertEqual(self.run_check([], 'bare'), [])
 
     def test_otp_read(self):
-        """CS0's one Secured Silicon entry is the IMEI read (D38 amended 2026-12-11, the IMEI);
+        """CS0's one Secured Silicon entry is the IMEI read (D38, the IMEI);
         another one, or one on CS2, fails."""
         self.assertEqual(self.run_check([]), [])
         for kind in ('fw89', 'bare'):
@@ -686,7 +732,7 @@ class BoostGate(unittest.TestCase):
 
 class PmicAllowList(unittest.TestCase):
     def run_allow(self, board, body, held_off=False):
-        """held_off: what the stub hal_w2182_flash_held_off() answers (D46's boost gate)."""
+        """held_off: what the stub hal_w2182_boost_safe() answers (D46's boost gate)."""
         out = TMP / f'{board}-{int(held_off)}'
         if out.exists():
             shutil.rmtree(out)
@@ -697,7 +743,7 @@ class PmicAllowList(unittest.TestCase):
         main.write_text('#include <stdbool.h>\n#include <stdint.h>\n#include <stdio.h>\n'
                         '#include <hal/w2182.h>\n'
                         'bool hal_pmic_allowed(uint8_t id, uint8_t reg, uint8_t value);\n'
-                        'bool hal_w2182_flash_held_off(void) {\n'
+                        'bool hal_w2182_boost_safe(void) {\n'
                         f'\treturn {"true" if held_off else "false"};\n}}\n'
                         f'int main(void) {{\n{body}\treturn 0;\n}}\n')
         exe = out / 'allow'
@@ -717,6 +763,9 @@ class PmicAllowList(unittest.TestCase):
 
     # doc/hw/pmic.md facts 25, 28, 35, 36: the registers whose stock values depend on the type.
     TYPE_REGS = (0x06, 0x09, 0x0B, 0x14)
+    # Fact 25: what only these identifications' start values add on the EL71 (types 0, 1 and 4).
+    EL71_START = {0x84: {(0x07, 0x01), (0x08, 0x00)}, 0x04: {(0x07, 0x01), (0x08, 0x00)},
+                  0x86: {(r, 0x00) for r in range(0x15, 0x1A)}}
     # One identification per type (fact 16): 0x25 is the owner's S75 (type 3), 0x85 the emulator's.
     IDS = (0x84, 0x04, 0x85, 0x25, 0x86, 0x06, 0x00, 0xFF)
 
@@ -724,12 +773,14 @@ class PmicAllowList(unittest.TestCase):
         # Fact 35: the stock runs with every identification, so every one has a list; apart from
         # the type-dependent registers (test/host/hal/test_pmic_types.c checks their values) it is
         # the traced type 2's.
-        for board in ('el71', 's75', 's68'):
+        for board in ('el71', 's75', 's68', 'c81'):
             type2 = {p for p in self.allowed_pairs(board) if p[0] not in self.TYPE_REGS}
             for pmic_id in self.IDS:
                 with self.subTest(board=board, id=hex(pmic_id)):
                     pairs = set(self.allowed_pairs(board, pmic_id=pmic_id))
-                    self.assertEqual({p for p in pairs if p[0] not in self.TYPE_REGS}, type2)
+                    start = self.EL71_START.get(pmic_id, set()) if board == 'el71' else set()
+                    self.assertEqual({p for p in pairs if p[0] not in self.TYPE_REGS},
+                                     type2 | start)
                     if board != 'el71' or pmic_id & 0x87 in (0x85, 0x05):
                         self.assertEqual(pairs, set(self.allowed_pairs(board)))
 
@@ -745,7 +796,8 @@ class PmicAllowList(unittest.TestCase):
 
     def test_only_stock_writes(self):
         # The traced part is the emulator's 0x85 (type 2); 0x25 (type 3) gets the same list.
-        for board, held_off in (('el71', False), ('s75', False), ('s75', True), ('s68', False)):
+        for board, held_off in (('el71', False), ('s75', False), ('s75', True), ('s68', False),
+                                ('c81', False), ('c81', True)):
             for pmic_id in (0x85, 0x25):
                 with self.subTest(board=board, held_off=held_off, id=hex(pmic_id)):
                     stock = ramboot_test.stock_writes(board)
@@ -782,6 +834,13 @@ class PmicAllowList(unittest.TestCase):
         self.assertIn((0x14, 0x3E), el71)
         self.assertIn((0x0C, 0x05), el71)
         self.assertEqual(el71, set(self.allowed_pairs('el71', held_off=True)))
+
+    def test_c81(self):
+        # The S75's list (doc/hw/board-c81.md facts 11, 14, 31) with the W2182's gate, and its supply
+        # start in the start list, as on the S68.
+        for held_off in (False, True):
+            self.assertEqual(set(self.allowed_pairs('c81', held_off=held_off)),
+                             set(self.allowed_pairs('s75', held_off=held_off)))
 
     def test_s68(self):
         # The stock S68 (pmic-stock-writes.md, S-S68): its own loudspeaker steps, the boost values

@@ -15,8 +15,6 @@
 
 #include "stream.h"
 
-#include "stream.h"
-
 #define PMIC_GAIN_0 0x40u
 #define PMIC_MONO   0x42u
 
@@ -76,6 +74,11 @@ int audio_route_srt_gain_set(uint8_t gain) {
 
 int audio_route_srt_mono_set(uint8_t mono) {
 	return out_mono_set(NULL, mono);
+}
+
+int audio_route_srt_level(unsigned int step, uint8_t *gain) {
+	*gain = audio_route_gain(AUDIO_SPEAKER, step);
+	return 0;
 }
 
 int audio_route_srt_ringer(unsigned int note) {

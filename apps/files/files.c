@@ -7,9 +7,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+#include <fw89/system/jars.h>
 #include <fw89/system/store.h>
 
-#include "files.h"
+#include "install.h"
 
 struct files *files_of(fw89_screen *s) {
 	return fw89_app_data(fw89_screen_app(s));
@@ -27,10 +28,16 @@ void files_screen_gone(fw89_screen *s) {
 
 /* --- Drives and paths ----------------------------------------------------------------------- */
 
-static const char *const roots[DRIVE_COUNT] = {
-        FW89_DIR_DATA, FW89_DIR_CARD, FW89_DIR_CACHE, FW89_DIR_CONFIG, "/app"};
-static const char *const names[DRIVE_COUNT] = {
-        "files.phone", "files.card", "files.cache", "files.config", "files.apps"};
+static const char *const roots[DRIVE_COUNT] = {[DRIVE_PHONE] = FW89_DIR_DATA,
+        [DRIVE_CACHE] = FW89_DIR_CACHE,
+        [DRIVE_CONFIG] = FW89_DIR_CONFIG,
+        [DRIVE_APPS] = "/app",
+        [DRIVE_CARD] = FW89_DIR_CARD};
+static const char *const names[DRIVE_COUNT] = {[DRIVE_PHONE] = "files.phone",
+        [DRIVE_CACHE] = "files.cache",
+        [DRIVE_CONFIG] = "files.config",
+        [DRIVE_APPS] = "files.apps",
+        [DRIVE_CARD] = "files.card"};
 
 int files_drive_of(const char *path) {
 	for (int d = 0; d < DRIVE_COUNT; d++)
@@ -44,14 +51,12 @@ const char *files_drive_root(int drive) {
 }
 
 const char *files_drive_name(int drive) {
-	if (FW89_DATA_VOLATILE && drive == DRIVE_PHONE)
-		return fw89_tr("files.ram");
 	return fw89_tr(names[drive > DRIVE_NONE && drive < DRIVE_COUNT ? drive : DRIVE_PHONE]);
 }
 
 bool files_drive_ready(int drive) {
 	if (drive == DRIVE_APPS)
-		return fw89_store_available();
+		return fw89_store_available() || fw89_store_count() > 0;
 	if (drive == DRIVE_CACHE || drive == DRIVE_CONFIG) {
 		struct stat st;
 		return stat(roots[drive], &st) == 0 && S_ISDIR(st.st_mode);
@@ -74,11 +79,8 @@ bool files_drive_readonly(int drive) {
 
 unsigned files_drives(int out[DRIVE_COUNT]) {
 	unsigned n = 0;
-	out[n++] = DRIVE_PHONE;
-	if (fw89_has_card_slot())
-		out[n++] = DRIVE_CARD;
-	for (int d = DRIVE_CACHE; d < DRIVE_COUNT; d++)
-		if (files_drive_ready(d))
+	for (int d = 0; d < DRIVE_COUNT; d++)
+		if (d == DRIVE_CARD ? fw89_has_card_slot() : files_drive_ready(d))
 			out[n++] = d;
 	return n;
 }
@@ -99,8 +101,6 @@ size_t files_name_max(int drive) {
 }
 
 bool files_space(int drive, uint64_t *avail, uint64_t *total, uint64_t *bsize) {
-	if (FW89_DATA_VOLATILE && drive == DRIVE_PHONE)
-		return false;
 	return files_drive_ready(drive) && fw89_fs_space(files_drive_root(drive), avail, total, bsize);
 }
 
@@ -133,10 +133,14 @@ const char *files_error_text(char *buf, size_t len, int err, int drive) {
 	switch (err) {
 		case -ENOSPC:
 			return fw89_tr(drive == DRIVE_CARD ? "files.err_card_full" : "files.err_phone_full");
+		case -EACCES:
+			return fw89_tr("files.err_protected");
+		case -EBUSY:
+			return fw89_tr("files.err_busy");
 		case -EROFS:
 			return fw89_tr(files_drive_readonly(drive) ? "files.read_only" : "files.err_readonly");
 		case -ENAMETOOLONG:
-			return fw89_tr("files.err_long");
+			return fw89_tr("files.err_path");
 		case -EEXIST:
 			return fw89_tr("files.name_taken");
 		case -ENOENT:
@@ -145,6 +149,8 @@ const char *files_error_text(char *buf, size_t len, int err, int drive) {
 			return fw89_tr("files.err_io");
 		case -EINVAL:
 			return fw89_tr("files.name_bad");
+		case -ELOOP:
+			return fw89_tr("files.err_deep");
 		default:
 			snprintf(n, sizeof(n), "%d", -err);
 			return files_subst(buf, len, "files.err_other", "n", n);
@@ -179,8 +185,13 @@ bool files_is_program(const char *name) {
 	return !strcasecmp(fw89_path_ext(name), "elf");
 }
 
+bool files_is_library(const char *name) {
+	return !strcasecmp(fw89_path_ext(name), "so");
+}
+
 bool files_is_package(const char *name) {
-	return files_is_program(name) || !strcasecmp(fw89_path_ext(name), "pkg89");
+	return files_is_program(name) || files_is_library(name) ||
+	       !strcasecmp(fw89_path_ext(name), "pkg89") || !strcasecmp(fw89_path_ext(name), "zip");
 }
 
 bool files_jar_runs_here(const char *path) {
@@ -202,13 +213,16 @@ uint16_t files_icon(const char *name, bool dir) {
 		return FW89_ICON_CARDS;
 	if (files_is_program(name))
 		return FW89_ICON_CARET_RIGHT;
+	if (files_is_library(name))
+		return FW89_ICON_CARDS;
 	if (!strcasecmp(fw89_path_ext(name), "pkg89"))
 		return FW89_ICON_SQUARES_FOUR;
 	if (!strcasecmp(fw89_path_ext(name), "upd89"))
 		return FW89_ICON_DEVICE_MOBILE;
-	if (!strcasecmp(fw89_path_ext(name), "7cicons") ||
-	        !strcasecmp(fw89_path_ext(name), "el89icons"))
-		return FW89_ICON_FILE_IMAGE;
+	if (!strcasecmp(fw89_path_ext(name), "ttf"))
+		return FW89_ICON_FILE_TEXT;
+	if (!strcasecmp(fw89_path_ext(name), "7cscheme") || !strcasecmp(fw89_path_ext(name), "7cicons"))
+		return FW89_ICON_IMAGES;
 	if (kind == FW89_FILE_DOCUMENT)
 		return !strcasecmp(fw89_path_ext(name), "pdf") ? FW89_ICON_FILE_PDF : FW89_ICON_FILE_ZIP;
 	if (kind == FW89_FILE_PICTURE)
@@ -234,8 +248,10 @@ static void rescan(void *ctx) {
 }
 
 void files_media_changed(struct files *f, const char *path) {
+	jars_changed(path);
 	if (!fw89_path_within(path, FW89_DIR_CARD) && !fw89_path_within(path, "/data/music") &&
-	        !fw89_path_within("/data/music", path))
+	        !fw89_path_within("/data/music", path) && !fw89_path_within(path, "/data/Sounds") &&
+	        !fw89_path_within("/data/Sounds", path))
 		return;
 	fw89_timer_stop(f->rescan);
 	f->rescan = NULL;
@@ -247,6 +263,10 @@ void files_media_changed(struct files *f, const char *path) {
 
 static void on_event(const struct fw89_event *ev, void *ctx) {
 	struct files *f = ctx;
+	/* An external write (including an ADB push) triggers a library scan
+	 * without a card change. Refresh a folder already open in Files. */
+	if (ev->type == FW89_EV_MEDIA && ev->u.media.library && !files_busy(f))
+		files_refresh(f);
 	if (ev->type != FW89_EV_CARD || ev->u.card.state == f->card)
 		return;
 	f->card = ev->u.card.state;
@@ -260,12 +280,53 @@ static int files_create(fw89_app *app) {
 	struct fw89_status st;
 	fw89_status_get(&st);
 	f->app = app;
+	files_prefs_load(f);
 	f->card = st.card;
 	fw89_app_set_data(app, f);
-	f->sub = fw89_subscribe(app, FW89_EV_MASK(FW89_EV_CARD), on_event, f);
+	f->sub = fw89_subscribe(
+	        app, FW89_EV_MASK(FW89_EV_CARD) | FW89_EV_MASK(FW89_EV_MEDIA), on_event, f);
 	if (!fw89_screen_push(app, &files_drives_def, NULL))
 		return -ENOMEM;
+	struct panel *v = f->prefs.panels + f->prefs.active;
+	if (f->prefs.restore && v->path[0] && files_drive_ready(files_drive_of(v->path))) {
+		struct stat st;
+		while (*v->path && (stat(v->path, &st) || !S_ISDIR(st.st_mode)))
+			v->path[fw89_path_parent_len(v->path)] = 0;
+		if (v->path[0]) {
+			files_push_folder(app, v->path);
+			if (f->folders) {
+				snprintf(f->folders->focus_name, 256, "%s", v->name);
+				fw89_screen_rebuild(f->folders->screen);
+			}
+		}
+	}
 	return 0;
+}
+
+/* Another app shows PATH: a drive, or a file or folder, focused in the folder it is in. */
+static void files_open(fw89_app *app, const char *path) {
+	struct files *f = fw89_app_data(app);
+	char dir[FOP_PATH_MAX];
+	bool tags = !strncmp(path, "tags:", 5);
+	if (tags)
+		path += 5;
+	int drive = files_drive_of(path);
+	if (files_busy(f) || drive == DRIVE_NONE || !files_drive_ready(drive))
+		return;
+	bool root = !strcmp(path, files_drive_root(drive));
+	snprintf(dir, sizeof(dir), "%.*s", (int)(root ? strlen(path) : fw89_path_parent_len(path)),
+	        path);
+	struct files_folder *before = f->folders;
+	files_push_folder(app, dir);
+	struct files_folder *d = f->folders;
+	if (d != before)
+		d->external = true;
+	if (root || d == before)
+		return;
+	snprintf(d->focus_name, sizeof(d->focus_name), "%s", fw89_path_name(path));
+	fw89_screen_rebuild(d->screen);
+	if (tags)
+		files_tags(d->screen, path);
 }
 
 static void files_resume(fw89_app *app) {
@@ -273,6 +334,10 @@ static void files_resume(fw89_app *app) {
 	struct fw89_status st;
 	fw89_status_get(&st);
 	f->card = st.card;
+	if (f->other)
+		f->other->stale = true;
+	for (struct files_folder *d = f->folders; d; d = d->next)
+		d->pending = 0;
 	/* Other apps may have changed files meanwhile (a saved playlist). */
 	for (struct files_folder *d = f->folders; d; d = d->next)
 		d->stale = true;
@@ -280,13 +345,27 @@ static void files_resume(fw89_app *app) {
 
 static void files_destroy(fw89_app *app) {
 	struct files *f = fw89_app_data(app);
+	if (!f)
+		return;
 	/* Not joined: removing a partial copy can take long, and this is the UI thread. */
 	if (f->op.op)
 		fop_drop(f->op.op);
+	fop_list_put(f->op.list);
+	fop_list_put(f->dialog_list);
+	jarinst_put(f->jars);
+	files_prefs_save(f);
+	for (unsigned i = 0; i < 2; i++)
+		for (unsigned j = 0; j < DRIVE_COUNT; j++)
+			free(f->location[i][j]);
+	files_clip_free(f);
+	free(f->archive_arg);
+	fop_list_put(f->zip);
+	files_release(f->other);
+	free(f->tags);
 	free(f);
 }
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 /* "fw89 files open PATH": opens PATH's folder and the file in it, as Centre on it would.
    "fw89 files option PATH KEY": in PATH's folder, the option KEY (a string key) on PATH. */
 static int files_command(fw89_app *app, int argc, char *argv[]) {
@@ -320,7 +399,7 @@ static int files_command(fw89_app *app, int argc, char *argv[]) {
 			printf("files: FAIL no %s\n", argv[1]);
 			return -1;
 		}
-		fw89_list_set_focus(f->front, i);
+		files_go(f->front, i);
 		if (files_option(f->front, argv[2])) {
 			printf("files: FAIL no option %s\n", argv[2]);
 			return -1;
@@ -341,8 +420,9 @@ const struct fw89_app_def fw89_app_files = {
         .icon = FW89_ICON_FOLDER_SIMPLE,
         .create = files_create,
         .resume = files_resume,
+        .open = files_open,
         .destroy = files_destroy,
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
         .command = files_command,
 #endif
 };

@@ -56,35 +56,43 @@ static int watchdog_thread(int argc, char *argv[]) {
 			next = now; /* a stall: no burst of checks to catch up */
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
 	}
-	platform_log_last_words();
+	/* A switch-off as asked has flushed the log, and the flash takes no more writes. */
+	if (!watchdog_shut_down())
+		platform_log_last_words();
 	return 0;
 }
 #endif
 
-int pmb887x_power_initialize(void) {
-	int ret = 0;
-
+void pmb887x_watchdog_start(void) {
 #ifdef CONFIG_FW89_WATCHDOG
-	ret = kthread_create("watchdog", THREAD_PRIO, THREAD_STACK, watchdog_thread, NULL);
+	int ret = kthread_create("watchdog", THREAD_PRIO, THREAD_STACK, watchdog_thread, NULL);
 	if (ret < 0)
 		syslog(LOG_ERR, "wdt: thread failed: %d\n", ret);
 #endif
+}
+
+int pmb887x_power_initialize(void) {
 #ifndef CONFIG_PMB887X_SGOLD_FULL
 	pmic_init();
 	if (power_charger_init() == 0) {
 		int r = kthread_create("charger", CHARGER_PRIO, CHARGER_STACK, charger_thread, NULL);
-		if (r < 0)
+		if (r < 0) {
+			power_charger_unserviced(r);
 			syslog(LOG_ERR, "charger: thread failed: %d\n", r);
+		}
 	}
 	if (power_init() < 0)
 		syslog(LOG_ERR, "power: ADC failed\n");
 #elif !defined(CONFIG_FW89_RAMBOOT)
+	pmic_init();
 	/* SGOLD: the PMIC's charger on the boards that charge (doc/hw/sgold-s66-charging.md). */
 	if (power_charge_supported() && power_charger_init() == 0) {
 		int r = kthread_create("charger", CHARGER_PRIO, CHARGER_STACK, charger_thread, NULL);
-		if (r < 0)
+		if (r < 0) {
+			power_charger_unserviced(r);
 			syslog(LOG_ERR, "charger: thread failed: %d\n", r);
+		}
 	}
 #endif
-	return ret < 0 ? ret : 0;
+	return 0;
 }

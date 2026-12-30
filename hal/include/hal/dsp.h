@@ -18,7 +18,7 @@
 #define HAL_DSP_SHARED_WORDS 0xC00u
 #define HAL_DSP_SHARED_DSP   0xD000u
 
-/* Boot pipe record types (doc/research/dsp.md, "Boot"; mask ROM P:2040-2086). */
+/* Boot pipe record types (doc/hw/dsp-boot.md, "Boot records and commands"; mask ROM P:2040-2086). */
 enum hal_dsp_boot {
 	HAL_DSP_PLOAD = 0,
 	HAL_DSP_DLOAD = 1,
@@ -43,7 +43,7 @@ int hal_dsp_start(uint16_t *mask);
 
 /*
  * Resets a running DSP back into the mask ROM's boot loop (SCU_RST_REQ, as the bsp's validated
- * tests do) and returns the mask ID. Needed to boot again or to wake up after PW_DOWN.
+ * tests do) and returns the mask ID. Needed to boot again.
  */
 int hal_dsp_reset(uint16_t *mask);
 
@@ -59,7 +59,8 @@ void hal_dsp_i2s_pins(void);
  */
 void hal_dsp_i2s_park(void);
 
-/* Clock gating between jobs (dsp-boot.md fact 13): on = PHASE1, off = DSP_CLKSEL disabled. */
+/* Clock gating between jobs (dsp-boot.md fact 13): on = PHASE1, on SGOLD the PLL,
+ * off = DSP_CLKSEL disabled. */
 void hal_dsp_clock(bool on);
 /* The DSP core is running (not idle in a wait for an interrupt). */
 bool hal_dsp_active(void);
@@ -73,8 +74,6 @@ int hal_dsp_boot_write(enum hal_dsp_boot type, uint16_t address, const uint16_t 
 int hal_dsp_boot_read(enum hal_dsp_boot type, uint16_t address, uint16_t *words, size_t n);
 /* BRANCH to address: the loaded code runs. */
 int hal_dsp_boot_branch(uint16_t address);
-/* FAST: restore the state PW_DOWN saved (bsp rom/dsp/0801.md, boot record 5). */
-int hal_dsp_boot_fast(void);
 
 /* Shared RAM by word index (16-bit accesses only). */
 uint16_t hal_dsp_shared_get(unsigned int word);
@@ -83,9 +82,6 @@ void hal_dsp_shared_read(unsigned int word, uint16_t *dst, size_t n);
 /* Copy one channel directly into interleaved output, stride in words. */
 void hal_dsp_shared_read_stride(unsigned int word, uint16_t *dst, size_t n, unsigned int stride);
 void hal_dsp_shared_write(unsigned int word, const uint16_t *src, size_t n);
-/* Write six most-recent-first rows of 32 signed 32-bit values. src points
- * at the newest in column zero. stride is the source column pitch. */
-void hal_dsp_shared_transpose6(unsigned word, const int32_t *src, unsigned stride);
 /* Split n signed 32-bit samples into low then high words. */
 void hal_dsp_shared_write_s32(unsigned int word, const int32_t *src, size_t n);
 /* Pack unaligned bytes into big-endian words, padding a final odd byte with zero. */

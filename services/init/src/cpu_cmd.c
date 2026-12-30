@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * fw89 cpu-info [reset]: the CPU clock governor's counts since boot or the last reset (D70).
+ * fw89 cpu-info [reset|threads]: the CPU clock governor's counts since boot or the last reset (D70).
  * fw89 governor on|off: the governor's runtime switch, for the owner's battery A/B test.
  * fw89 cpu max [208|104|52]: the running clock's cap (D65), until the next start; Settings >
  * Processor keeps one. Without a value, prints it.
@@ -10,18 +10,28 @@
  *   cpu-info: level=<6.5|52|104|208> mhz=<f> waits=<n> ms=<waiting> pct=<of the time>
  *             down_us=<worst> up_us=<worst>
  *   cpu-info: level=sccu sleeps=<n> early=<n> frames=<n> ms=<asleep> pct=<of the time>
- *             (the SCCU sleep, D86; not on the SGOLD)
+ *             (the SCCU sleep, D86)
  *   cpu-info: running ms=<not waiting> pct=<n> mhz=<the running clock: the cap, or the SIM's lift>
  *   cpu-info: clock cap=<208|104|52> run=<208|104|52> cpu_mhz=<n> ahb_mhz=<n> fpi1_mhz=<n>
- *             (the CGU's clocks as they are now)
+ *             pll_lost=<n>  (the CGU's clocks as they are now; the PLL's losses of lock)
+ *   cpu-info: flash load_irq_off_us=<longest since the start> load_restarts=<n>
+ *             (interrupts off while a flash buffer is loaded, doc/hw/nor-flash.md fact 39)
  *   cpu-info: request audio=<level|-> l1=... java=... sim=...   (each client's floor for the
  *             waits; sim's lifts the running clock too)
  *   cpu-info: reset
+ *   cpu-info: threads <name>=<percent> ...   (`cpu-info threads`: the busiest since the last call or
+ *             audiod's last report)
  *   governor: <on|off>
+ *   cpu-hold: <n> x <n> ms at <priority>   (`cpu-hold MS [EVERY_MS [COUNT]]`, when it is over: a
+ *             thread above audiod's keeps the CPU that long, as a slow driver would)
  *   cpu: max=<208|104|52> cpu_mhz=<n> ahb_mhz=<n>
  */
+#include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include <platform/cpu.h>
 
@@ -43,6 +53,12 @@ int cpu_info_cmd(int argc, char *argv[]) {
 	if (argc == 2 && strcmp(argv[1], "reset") == 0) {
 		cpu_stats_reset();
 		printf("cpu-info: reset\n");
+		return 0;
+	}
+	if (argc == 2 && strcmp(argv[1], "threads") == 0) {
+		char threads[160];
+		cpu_threads(threads, sizeof(threads));
+		printf("cpu-info: threads %s\n", threads);
 		return 0;
 	}
 	cpu_stats(&s);
@@ -80,9 +96,11 @@ int cpu_info_cmd(int argc, char *argv[]) {
 	        pct(running, total), (unsigned long)(cpu_level_hz((enum cpu_level)s.max) / 1000000));
 	struct cpu_clocks c;
 	cpu_clocks(&c);
-	printf("cpu-info: clock cap=%s run=%s cpu_mhz=%lu ahb_mhz=%lu fpi1_mhz=%lu\n",
+	printf("cpu-info: clock cap=%s run=%s cpu_mhz=%lu ahb_mhz=%lu fpi1_mhz=%lu pll_lost=%lu\n",
 	        cpu_level_name((enum cpu_level)s.cap), cpu_level_name((enum cpu_level)s.max),
-	        mhz(c.cpu_hz), mhz(c.ahb_hz), mhz(c.fpi1_hz));
+	        mhz(c.cpu_hz), mhz(c.ahb_hz), mhz(c.fpi1_hz), (unsigned long)c.pll_lost);
+	printf("cpu-info: flash load_irq_off_us=%lu load_restarts=%lu\n", (unsigned long)c.flash_load_us,
+	        (unsigned long)c.flash_load_restarts);
 	printf("cpu-info: request");
 	for (int i = 0; i < CPU_CLIENTS; i++)
 		printf(" %s=%s", cpu_client_name((enum cpu_client)i),
@@ -92,10 +110,11 @@ int cpu_info_cmd(int argc, char *argv[]) {
 }
 
 int cpu_cmd(int argc, char *argv[]) {
-	static const enum cpu_level caps[] = {CPU_LEVEL_208M, CPU_LEVEL_104M, CPU_LEVEL_52M};
+	static const enum cpu_level caps[] = {CPU_LEVEL_208M, CPU_LEVEL_104M, CPU_LEVEL_52M,
+	        CPU_LEVEL_6M5}; /* 26 MHz on SGOLD; cpu_max_set() refuses it elsewhere */
 
 	if (argc < 2 || strcmp(argv[1], "max") != 0 || argc > 3) {
-		printf("cpu: usage cpu max [208|104|52]\n");
+		printf("cpu: usage cpu max [208|104|52] (SGOLD: also 26)\n");
 		return -1;
 	}
 	if (argc == 3) {
@@ -103,7 +122,7 @@ int cpu_cmd(int argc, char *argv[]) {
 		while (i < sizeof(caps) / sizeof(caps[0]) && strcmp(argv[2], cpu_level_name(caps[i])))
 			i++;
 		if (i == sizeof(caps) / sizeof(caps[0]) || cpu_max_set(caps[i]) < 0) {
-			printf("cpu: usage cpu max [208|104|52]\n");
+			printf("cpu: usage cpu max [208|104|52] (SGOLD: also 26)\n");
 			return -1;
 		}
 	}
@@ -122,6 +141,54 @@ int governor_cmd(int argc, char *argv[]) {
 		return -1;
 	}
 	printf("governor: %s\n", cpu_governor_on() ? "on" : "off");
+	return 0;
+}
+
+#define HOLD_PRIORITY 205 /* above audiod, input and the charger, below the pager and power */
+
+static struct {
+	unsigned int ms, every, count;
+} hold;
+
+static void *hold_main(void *arg) {
+	(void)arg;
+	for (unsigned int i = 0; i < hold.count; i++) {
+		struct timespec a, b;
+
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		do
+			clock_gettime(CLOCK_MONOTONIC, &b);
+		while ((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < (long)hold.ms);
+		usleep((hold.every - hold.ms) * 1000);
+	}
+	return NULL;
+}
+
+int cpu_hold_cmd(int argc, char *argv[]) {
+	hold.ms = argc > 1 ? (unsigned int)atoi(argv[1]) : 0;
+	hold.every = argc > 2 ? (unsigned int)atoi(argv[2]) : 1000;
+	hold.count = argc > 3 ? (unsigned int)atoi(argv[3]) : 1;
+	if (!hold.ms || hold.ms >= hold.every || hold.ms > 1000) {
+		printf("cpu-hold: usage cpu-hold MS [EVERY_MS [COUNT]]\n");
+		return -1;
+	}
+	struct sched_param prio = {.sched_priority = HOLD_PRIORITY};
+	pthread_attr_t attr;
+	pthread_t thread;
+
+	pthread_attr_init(&attr);
+	pthread_attr_setschedpolicy(&attr, SCHED_FIFO);
+	pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+	pthread_attr_setschedparam(&attr, &prio);
+	int err = pthread_create(&thread, &attr, hold_main, NULL);
+
+	pthread_attr_destroy(&attr);
+	if (err) {
+		printf("cpu-hold: FAIL %d\n", err);
+		return -1;
+	}
+	pthread_join(thread, NULL);
+	printf("cpu-hold: %u x %u ms at %d\n", hold.count, hold.ms, HOLD_PRIORITY);
 	return 0;
 }
 

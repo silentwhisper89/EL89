@@ -5,14 +5,15 @@
 FW89 is installed on a copy of the board's fullflash, and the format of the stock /cache volume is
 then cut as a power loss would leave it:
   el71, s75: FFS_1's first blocks formatted and empty, the next one's header written part way
-             (state FC), the rest erased (doc/hw/nor-flash.md, "Formats a cut stopped");
+             (state FC), the rest erased (doc/storage.md, "A format that was cut");
   s66:       every FFS_B block erased and its header written part way (state FC).
 sieffs mounts such a volume empty and read-only. Two starts:
   1. found:   "storage: /cache: its last format was interrupted", then once the UI is up the
-              question (golden cut-format-found); Not now leaves it read-only ("ui: /cache: the
-              user chose not to format it now"); Settings > Storage then has a "Finish
-              format" row, which asks again; Format formats it ("storage: /cache:
-              formatted on the user's yes, read-write"; golden cut-format-done);
+              question (golden cut-format-found); END is Not now, which
+              leaves it read-only ("ui: /cache: the user chose not to format it now") and stays
+              on the idle screen; Settings > Storage then has a "Finish format" row, which asks
+              again, after another Not now too; Format formats it ("storage: /cache: formatted on
+              the user's yes, read-write"; golden cut-format-done);
   2. again:   after a system reset /cache mounts as a formatted volume, and nothing asks.
 Goldens: test/emu/<board>/goldens/cut-format-{found,done}.png. The instance is always stopped.
 
@@ -62,7 +63,7 @@ def header(name, count, state):
 def cut_newsgold(board, flash):
     """FFS_1 (/cache): three blocks formatted and empty, the fourth's header at FC, the rest
     erased: a format a cut of power stopped on its fifth block's way."""
-    m = json.loads((ROOT / 'build' / f'{board}-debug' / 'gen/flashmap.json').read_bytes())
+    m = json.loads((ROOT / 'build' / board / 'gen/flashmap.json').read_bytes())
     v = next(v for v in m['stock_ffs'] if v['mount'] == '/cache')
     block, start = m['flash']['block'], v['start'] - m['flash']['base']
     elka = board == 'el71'
@@ -116,7 +117,7 @@ class Keys:
     """Presses by role: the board's keymap (el71, s75) or the S66's monitor key codes."""
 
     S66 = {'soft_left': 'f1', 'soft_right': 'f2', 'center': 'kp_enter', 'down': 'down',
-           'hash': 'kp_divide'}
+           'end': 'f4', 'hash': 'kp_divide'}
 
     def __init__(self, name, board):
         self.name, self.board = name, board
@@ -133,9 +134,9 @@ class Keys:
         emu.phone_sleep(self.name, pause)
 
 
-def settings_path(board):
+def settings_path():
     """Home > Menu > Settings > Storage > the row after Erase drives, Finish format: the last."""
-    return full_path(board)
+    return full_path()
 
 
 def first_start(name, board, log, press, a, out):
@@ -145,15 +146,22 @@ def first_start(name, board, log, press, a, out):
         need(log, rb"data: /data /cache /config the phone's FFS", 0, 'the stock FFS did not mount', 5)
     need(log, ASKED, 0, 'the UI did not ask about /cache', 90)
     shot(name, board, 'found', a.update_goldens, out)
+    if b'input: END held at start' in log():
+        need(log, rb'input: END released', 0, 'the startup END hold did not release', 20)
     at = len(log())
-    press('soft_right')
-    need(log, LATER, at, 'Not now was not logged', 20)
-    print('found: asked about /cache once the UI was up; Not now leaves it read-only', flush=True)
+    press('end')
+    need(log, LATER, at, 'END (Not now) was not logged', 20)
+    print('found: asked about /cache once the UI was up; END leaves it read-only', flush=True)
     if board != 's66' and not boot_screen_gone(name):
         raise Failed('the boot screen or "Battery low" stayed up')
     emu.phone_sleep(name, 3)
+    # END's release after the question is no END of its own: no Phone menu (the S66, without a
+    # console, would switch off at the next key, the centre).
+    if board != 's66' and not emu_ok('serial', name, '--send', r'fw89 ui-state\r', '--expect',
+                                     r'ui-state: home keys \d+', '--timeout', 10):
+        raise Failed('END at the question did more than answer it')
     at = len(log())
-    keys = settings_path(board)
+    keys = settings_path()
     for key in keys[:-1]:
         press(key)
     # Not a golden: the row's neighbours show the phone's free space and the clock.
@@ -162,6 +170,12 @@ def first_start(name, board, log, press, a, out):
     need(log, ASKED, at, 'Settings > Storage > Finish format did not ask', 30)
     if re.search(CHOSE, log()[:at]):
         raise Failed('formatted before the user chose to')
+    at = len(log())
+    press('soft_right')
+    need(log, LATER, at, 'Not now in Settings was not logged', 20)
+    at = len(log())
+    press('center')
+    need(log, ASKED, at, 'Finish format did not ask again after Not now', 30)
     press('soft_left')
     need(log, CHOSE, at, 'Format was not logged', 20)
     need(log, FORMATTED, at, 'the format did not finish read-write', 180)
@@ -188,7 +202,7 @@ def second_start(name, board, log):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's66'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's66'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance name (default: cut-format-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -200,10 +214,9 @@ def main():
         sys.exit(f'cut_format_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
     if not a.no_build:
         if a.board == 's66':
-            run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', 'sgold-132x176'])
+            run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', 'sgold'])
         else:
-            run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board,
-                 '--debug'])
+            run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     name = a.name or f'cut-format-{a.board}'
     out = Path(a.shots)
     out.mkdir(parents=True, exist_ok=True)
@@ -219,7 +232,7 @@ def main():
             sys.path.insert(0, str(ROOT))
             from tools.sgold.full import package
             flash = Path(tmp) / 'flash.bin'
-            image = (ROOT / 'build/sgold-132x176/fw89-sgold-132x176.img').read_bytes()
+            image = (ROOT / 'build/sgold/fw89-sgold.img').read_bytes()
             package('s66', Path(base).read_bytes(), image, flash)
             cut_s66(flash)
             args = ['--rw', '--sim', 'none']

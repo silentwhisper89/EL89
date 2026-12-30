@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Run FW89's bare-metal HAL tests (test/hal/) in the emulator (doc/tasks/T2.3-hal-test-harness.md).
+"""Run FW89's bare-metal HAL tests (test/hal/) in the emulator (doc/testing.md).
 
 For one board: builds a test image with the selected suites (os/bare/build.sh haltest, as
 build/<board>/<name>.img), writes it into a copy of the user's fullflash with fw89img, boots it
@@ -11,7 +11,8 @@ trace, waits for the TAP result and stops the instance. The run fails, naming th
     line within --timeout seconds;
   - a plan or result line that doesn't match the tests seen, or the bsp's tap-result.awk
     disagreeing with the verdict;
-  - an interval between PM_WADOG toggles in the GPIO trace outside the window of hal/wdt.h;
+  - an interval between PM_WADOG toggles in the GPIO trace outside the window of hal/wdt.h, or
+    none at all in a run of all the suites (a run of a few may be too short for one);
   - a skipped test that is neither in ALLOWED_SKIPS for the board nor named by --allow-skip.
 With --expect-fail, the run passes only if exactly the named tests fail and nothing else does.
 
@@ -57,17 +58,17 @@ END = r'(# result: [A-Z]+ \(\d+ failed\)\n|PANIC [^\n]*\n)'
 
 # The skips the suites make by design, per board. Any other skip fails the run, so that, say,
 # test/hal/suites/cfi.c skipping every write test on a data block that isn't blank is seen.
-DIF_NO_READ = ('s75', 's68')  # the emulator's SSD1286 and L2F50333T have no read
+DIF_NO_READ = ('s75', 's68', 'c81')  # the emulator's SSD1286, L2F50333T and PCF8882 have no read
 ALLOWED_SKIPS = {
     'gpio: driven levels and edges': ('el71',),
-    'mmci: SD card': ('el71', 's75', 's68'),  # no card in the slot (not with --sdcard)
+    'mmci: SD card': ('el71', 's75', 's68', 'c81'),  # no card in the slot (not with --sdcard)
     'dif: panel device code': DIF_NO_READ,
     'dif: GRAM read-back': DIF_NO_READ,
     'dif: argb GRAM read-back': DIF_NO_READ,
     'dif: vuy GRAM read-back': DIF_NO_READ,
-    'w2182: GPIO set-up read-back': ('s75',),  # the emulator has no W2182
-    'w2182_diag: W2182 diagnosis': ('el71', 's68'),  # S75 only
-    'w2182_panel: w2182_panel': ('el71', 's75', 's68'),  # S75 only, and no W2182 in the emulator
+    'w2182: GPIO set-up read-back': ('s75', 'c81'),  # the emulator has no W2182
+    'w2182_diag: W2182 diagnosis': ('el71', 's68'),  # phones with the W2182 only
+    'w2182_panel: w2182_panel': ('el71', 's75', 's68', 'c81'),  # the emulator has no W2182
 }
 
 
@@ -201,7 +202,7 @@ def unexpected_skips(board, tap, allow_skip=(), card=False):
             if reason is not None and name not in allowed]
 
 
-def check(board, log, trace, expect_fail, allow_skip=(), card=False):
+def check(board, log, trace, expect_fail, allow_skip=(), card=False, all_suites=False):
     tap = parse_tap(log)
     failures = problems(tap)
     failures += unexpected_skips(board, tap, allow_skip, card)
@@ -222,7 +223,9 @@ def check(board, log, trace, expect_fail, allow_skip=(), card=False):
 
     intervals = wadog_intervals(trace)
     if not intervals:
-        print('PM_WADOG: fewer than two toggles in the GPIO trace (a short run)', flush=True)
+        print('PM_WADOG: fewer than two toggles in the GPIO trace', flush=True)
+        if all_suites:  # they run for many watchdog periods
+            failures.append('no PM_WADOG interval in the GPIO trace')
     else:
         lo, hi = min(intervals), max(intervals)
         print(f'PM_WADOG: {len(intervals)} toggles, interval min {lo * 1000:.1f} ms, '
@@ -237,7 +240,7 @@ def check(board, log, trace, expect_fail, allow_skip=(), card=False):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 's68', 'c81'])
     p.add_argument('--suite', action='append', help='suite name or .c file (repeatable)')
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: haltest-<board>)')
@@ -262,7 +265,8 @@ def main():
                          a.name or f'haltest-{a.board}', a.timeout, not a.no_build, a.sdcard,
                          a.pmic)
     print(log.replace('\0', ''), end='' if log.endswith('\n') else '\n')
-    failures, summary = check(a.board, log, trace, a.expect_fail, a.allow_skip, bool(a.sdcard))
+    failures, summary = check(a.board, log, trace, a.expect_fail, a.allow_skip, bool(a.sdcard),
+                              not a.suite)
     for f in failures:
         print(f'FAIL {a.board}: {f}')
     verdict = 'PASS' if not failures else 'FAIL'

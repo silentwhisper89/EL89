@@ -26,10 +26,10 @@ def sleeping(name):
 def check(a):
     name = a.name or f'sccu-off-{a.board}'
     base = os.environ[f'FW89_FULLFLASH_{a.board.upper()}']
-    flash = ROOT / 'build' / f'{a.board}-debug' / f'{name}.bin'
+    flash = ROOT / 'build' / a.board / f'{name}.bin'
     if not a.no_build:
-        run(FW89 + ['build', '--board', a.board, '--debug'])
-    run(FW89 + ['flash', '--board', a.board, '--debug', '--base', base, '--no-samples', '--out', flash])
+        run(FW89 + ['build', '--board', a.board])
+    run(FW89 + ['flash', '--board', a.board, '--base', base, '--no-samples', '--out', flash])
     run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', flash, '--serial',
                '--accessory', 'none', '--trace-io', 'SCCU,TPU,GPIO', '--trace-time'])
     c = Console(name)
@@ -89,10 +89,15 @@ def check(a):
             if not emu_ok('wait', name, '--serial', pattern.decode(), '--timeout', 30) or \
                     pattern not in c.log.read_bytes()[start:]:
                 return f'{event} wake'
-            events, _ = trace_lines(trace, mark)
-            stopped = any(r == 'WRITE' and addr == 'F460001C' and val & 8
-                          for _, _, r, addr, val in events)
-            if not stopped:
+            # The serial line can reach the host before QEMU flushes the matching trace.
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                events, mark = trace_lines(trace, mark)
+                if any(r == 'WRITE' and addr == 'F460001C' and val & 8
+                       for _, _, r, addr, val in events):
+                    break
+                time.sleep(0.05)
+            else:
                 return f'{event} did not interrupt sleep'
             print(f'off: {event} wake, SLPSTP=1')
             if event == 'key':

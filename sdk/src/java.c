@@ -5,10 +5,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <fw89/input.h>
 #include <fw89/java.h>
+#include <fw89/settings.h>
+#include <fw89/system/jars.h>
+#include <fw89/ui.h>
 #include <safefile/safefile.h>
 
 #include "bus/bus.h"
@@ -36,6 +41,13 @@ static int call(uint16_t type, const struct java_req *req, struct java_status *o
 	return reply.h.status;
 }
 
+#ifdef __NuttX__
+static bool heap_there(void *ctx) {
+	(void)ctx;
+	return java_midp_heap_bytes() != 0;
+}
+#endif
+
 /* An empty main class means a MIDlet suite (java/java.h). */
 int fw89_java_run(const char *jar, const char *main_class) {
 	struct java_req req;
@@ -46,17 +58,27 @@ int fw89_java_run(const char *jar, const char *main_class) {
 	memset(&req, 0, sizeof(req));
 	if (jar[0] == '/') {
 		/* A jar anywhere: the path is longer than a bus message, javad takes it staged. */
-		int ret = java_run_path_set(jar);
+		int ret = java_run_path_set(jar, &req);
 		if (ret < 0)
 			return ret;
-		strcpy(req.path, JAVA_REQ_PATH);
 	} else {
 		if (strlen(jar) > FW89_JAVA_NAME_MAX || strchr(jar, '/'))
 			return -EINVAL;
 		strcpy(req.path, jar);
 	}
 	strcpy(req.main, main_class);
-	return call(JAVA_REQ_RUN, &req, NULL);
+	int32_t language = 0, h24 = 1;
+	(void)fw89_sys_get(FW89_SYS_LANGUAGE, &language);
+	(void)fw89_sys_get(FW89_SYS_CLOCK_24H, &h24);
+	java_locale_set((struct java_locale){.russian = language != 0, .h12 = !h24});
+#ifdef __NuttX__
+	if (!java_midp_heap_bytes())
+		sdk_store_make_room("j2me", heap_there, NULL);
+#endif
+	int ret = call(JAVA_REQ_RUN, &req, NULL);
+	if (req.path[0] == '/')
+		java_run_path_clear(req.path);
+	return ret;
 }
 
 int fw89_java_run_midlet(const char *jar) {
@@ -115,6 +137,14 @@ int fw89_java_shown(bool shown) {
 	return bus_send(bus, BUS_EP_JAVA, JAVA_REQ_SHOWN, &s, sizeof(s));
 }
 
+void sdk_java_front(bool front) {
+	struct bus *bus = sdk_port_bus();
+	struct java_shown s = {.shown = front};
+
+	if (bus)
+		bus_send(bus, BUS_EP_JAVA, JAVA_REQ_FRONT, &s, sizeof(s));
+}
+
 int fw89_java_frame_size(int *w, int *h) {
 	return java_frame_size(w, h);
 }
@@ -128,6 +158,11 @@ fw89_el fw89_java_frame_el(fw89_screen *s, fw89_el parent, unsigned flags) {
 	if (!px)
 		return -1;
 	return sdk_ui_frame(s, parent, flags, px, w, h, &frame_src);
+}
+
+void sdk_java_event(uint16_t type) {
+	if (type == JAVA_EVT_FRAME)
+		java_frame_announced();
 }
 
 int fw89_java_frame_show(fw89_screen *s, fw89_el el) {
@@ -158,9 +193,7 @@ static int options_path(const char *jar, char *path, size_t len) {
 	if (!jar)
 		return -EINVAL;
 	const char *base = strrchr(jar, '/') ? strrchr(jar, '/') + 1 : jar;
-	size_t n = strlen(base);
-	if (n > 4 && strcmp(base + n - 4, ".jar") == 0)
-		n -= 4;
+	size_t n = java_suite_len(base);
 	if (n == 0 || n > FW89_JAVA_NAME_MAX || memchr(base, '\n', n))
 		return -EINVAL;
 	snprintf(path, len, "%s/%.*s", JAVA_OPTIONS_DIR, (int)n, base);
@@ -185,8 +218,9 @@ int fw89_java_options_get(const char *jar, struct fw89_java_options *out) {
 	if (ret != 0 || !out)
 		return -EINVAL;
 	out->centre = FW89_JAVA_CENTRE_AUTO;
-	out->w = 132;
-	out->h = 176;
+	bool holds = fw89_ui_size(FW89_SIZE_SCREEN_W) >= 132 && fw89_ui_size(FW89_SIZE_SCREEN_H) >= 176;
+	out->w = holds ? 132 : 128;
+	out->h = holds ? 176 : 128;
 	out->scale = FW89_JAVA_SCALE_FIT;
 	out->platform = FW89_JAVA_PLATFORM_AUTO;
 	(void)safefile_recover(path, options_valid, NULL);
@@ -229,4 +263,42 @@ int fw89_java_options_set(const char *jar, const struct fw89_java_options *o) {
 	        platforms[o->platform]);
 	safefile_mkdirs(JAVA_OPTIONS_DIR);
 	return safefile_replace(path, text, (size_t)n);
+}
+
+int java_data_path(const char *path, unsigned i, char *out, size_t len) {
+	const char *file = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+	int n = (int)java_suite_len(file);
+	/* midp_set_suite() still uses the folder of an ending in capitals ("GAME.JAR"). */
+	bool old = file[n] && strcmp(file + n, ".jar") != 0;
+	if (n == 0 || file[0] == '.') /* "..jar" would name the folder of all programs' data */
+		return -ENOENT;
+	if (i == 0)
+		snprintf(out, len, "%s/%.*s", JAVA_RMS_DIR, n, file);
+	else if (i == 1)
+		snprintf(out, len, "%s/%.*s", JAVA_OPTIONS_DIR, n, file);
+	else if (i == 2)
+		snprintf(out, len, "%s/%.*s.tmp", JAVA_OPTIONS_DIR, n, file); /* safefile's */
+	else if (i == 3 && old)
+		snprintf(out, len, "%s/%s", JAVA_RMS_DIR, file);
+	else
+		return -ENOENT;
+	return 0;
+}
+
+bool java_running(char *path, size_t len) {
+	return java_run_jar_get(path, len);
+}
+
+void java_close(void) {
+	sdk_ui_close_module("j2me");
+}
+
+int java_end(const char *path) {
+	char runs[JAVA_PATH_MAX + 1];
+	for (unsigned ms = 0; java_running(runs, sizeof(runs)) && !strcasecmp(runs, path); ms += 50) {
+		if (ms >= 5000 || fw89_java_stop() == -ETIMEDOUT)
+			return -ETIMEDOUT;
+		usleep(50 * 1000);
+	}
+	return 0;
 }

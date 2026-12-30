@@ -47,6 +47,27 @@ int fw89_sms_named(uint32_t id);
 int fw89_sms_get(unsigned index, struct fw89_sms *out); /* -ENOENT after last */
 int fw89_sms_read(uint32_t id); /* mark read */
 int fw89_sms_delete(uint32_t id);
+/* A message was refused since the phone started, because there was no room for it, and nothing
+   was deleted since. The network keeps it and sends it again once there is room. FW89_EV_SMS with
+   the id 0 tells of a change. (SDK 0.73) */
+bool fw89_sms_held(void);
+
+/* What waits in the network's mailboxes. */
+enum fw89_sms_waiting {
+	FW89_SMS_WAITING_VOICE,
+	FW89_SMS_WAITING_FAX,
+	FW89_SMS_WAITING_EMAIL,
+	FW89_SMS_WAITING_OTHER,
+	FW89_SMS_WAITING_KINDS,
+};
+/* Fills in how many per kind, 0xff for some. Returns how often the network has told since the
+   phone started: 0 while it is what the SIM kept, or nothing is known. FW89_EV_SMS with the id 0
+   tells of a change. (SDK 0.79) */
+unsigned fw89_sms_waiting(uint8_t count[FW89_SMS_WAITING_KINDS]);
+/* The last message that is only to be shown (class 0), which FW89 shows itself. It is in no list
+   and gone after a restart; its id counts them from 1 on. -ENOENT without one. FW89_EV_SMS with
+   the id 0 tells of a new one. (SDK 0.79) */
+int fw89_sms_flash(struct fw89_sms *out);
 
 /* Read one absolute EF-SMS record (1..254) without changing the card.
  * Poll until the result differs from -EAGAIN. Empty slots return -ENOENT.

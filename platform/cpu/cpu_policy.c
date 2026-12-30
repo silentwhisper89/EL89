@@ -6,10 +6,20 @@
 static void update(struct cpu_policy *p) {
 	uint8_t level = CPU_LEVEL_6M5;
 
-	for (int i = 0; i < CPU_CLIENTS; i++)
+	for (int i = 0; i < CPU_CLIENTS; i++) {
+#ifdef CPU_SGOLD_DIVIDER
+		/* The radio needs the running clock only: the stocks wait at 26 MHz in a call too. */
+		if (i == CPU_CLIENT_RADIO)
+			continue;
+#endif
 		if (p->request[i] > level)
 			level = p->request[i];
+	}
 	p->run = p->max;
+#ifdef CPU_SGOLD_DIVIDER
+	if (p->dark && p->run > CPU_LEVEL_104M && level <= CPU_LEVEL_104M)
+		p->run = CPU_LEVEL_104M;
+#endif
 	if (p->request[CPU_CLIENT_SIM] > p->run)
 		p->run = p->request[CPU_CLIENT_SIM];
 	if (p->request[CPU_CLIENT_RADIO] > p->run)
@@ -38,6 +48,11 @@ bool cpu_policy_request(struct cpu_policy *p, enum cpu_client client, enum cpu_l
 
 void cpu_policy_set_on(struct cpu_policy *p, bool on) {
 	p->on = on;
+	update(p);
+}
+
+void cpu_policy_set_dark(struct cpu_policy *p, bool dark) {
+	p->dark = dark;
 	update(p);
 }
 
@@ -79,7 +94,7 @@ void cpu_policy_account(struct cpu_policy *p, enum cpu_level used, uint32_t down
 }
 
 void cpu_policy_reset(struct cpu_policy *p, uint64_t now_us) {
-	/* By hand: os/bare, which links platform/sim with this, has no libc. */
+	/* By hand: os/bare, which links SieGSM's platform/sim with this, has no libc. */
 	unsigned char *b = (unsigned char *)&p->stats;
 	for (size_t i = 0; i < sizeof(p->stats); i++)
 		b[i] = 0;
@@ -135,7 +150,7 @@ const char *cpu_level_name(enum cpu_level level) {
 
 const char *cpu_client_name(enum cpu_client client) {
 	static const char *const names[CPU_CLIENTS] = {
-	        "audio", "l1", "java", "sim", "radio", "video", "camera"};
+	        "audio", "l1", "java", "sim", "radio", "video", "camera", "serial"};
 
 	return (unsigned)client < CPU_CLIENTS ? names[client] : "?";
 }

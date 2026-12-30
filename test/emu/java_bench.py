@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Java speed in the emulator (doc/java.md, "Speed"), on the debug image.
+"""Java speed in the emulator (doc/java.md, "Speed"), on the image.
 
-  test/emu/java_bench.py --board B [--name N] [--no-build] [--timing default|memory|icount]
+  test/emu/java_bench.py --board B [--name N] [--no-build] [--timing default|memory]
                          [--jar PATH --shot-after S] [--profile N] [--profile-after S] [--flag-file NAME]
                          [--profile-from REGEX] [--profile-until REGEX] [--settle S] [--pcs FILE]
 
@@ -15,9 +15,8 @@ up to --shot-after seconds into build/run/<name>/ (bench-NNN.png): a benchmark t
 results on the screen is read from the last one; one that prints "Bench: total" (the format of
 bench.jar) ends there.
 
---timing: "default" (the emulator counts ARM9E cycles at the CPU's clock), "memory" (adds the
-emulator's memory cost model, PMB887X_MEMORY_TIMING=1: the closer to the phone) or "icount"
-(one instruction every 8 ns). Compare builds in the same mode; none is the phone's speed.
+--timing: "default" (the emulator counts ARM9E cycles at the CPU's clock) or "memory" (adds
+the emulator's memory cost model, PMB887X_MEMORY_TIMING=1: the closer to the phone). Compare builds in the same mode; neither is the phone's speed.
 
 --profile N: while the benchmark runs, samples the CPU's PC N times through the QEMU monitor
 (every 5 ms of wall time, until --profile-until matches the console) and prints the hottest
@@ -109,11 +108,11 @@ class Monitor:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 's75', 'c81', 's68', 'c81'))
     p.add_argument('--name')
     p.add_argument('--no-build', action='store_true')
     p.add_argument('--pcs', type=Path, help='write every sampled PC and its count to this file')
-    p.add_argument('--timing', choices=('default', 'memory', 'icount'), default='default')
+    p.add_argument('--timing', choices=('default', 'memory'), default='default')
     p.add_argument('--jar', type=Path)
     p.add_argument('--shot-after', type=int, default=240)
     p.add_argument('--profile', type=int, default=0, metavar='N')
@@ -139,7 +138,7 @@ def main():
         print('+', ' '.join(str(c) for c in cmd), flush=True)
         return subprocess.run([str(c) for c in cmd], cwd=ROOT, **kw)
 
-    if not a.no_build and run([PY, 'tools/fw89.py', 'build', '--board', board, '--debug']).returncode:
+    if not a.no_build and run([PY, 'tools/fw89.py', 'build', '--board', board]).returncode:
         sys.exit(f'FAIL {board}: java-bench: the build failed')
     flash_bin = ROOT / 'build/check' / name / 'flash.bin'
     flash_bin.parent.mkdir(parents=True, exist_ok=True)
@@ -154,21 +153,18 @@ def main():
             shutil.copyfile(f, data / 'Java' / f.name)
         for flag in a.flag_file:
             (data / 'fw89var' / 'java' / flag).write_bytes(b'')
-        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
                 '--no-samples', '--out', flash_bin]).returncode:
             sys.exit(f'FAIL {board}: java-bench: the flash failed')
     finally:
         shutil.rmtree(data, ignore_errors=True)
 
     env = dict(os.environ)
-    extra = []
     if a.timing == 'memory':
         env['PMB887X_MEMORY_TIMING'] = '1'
-    elif a.timing == 'icount':
-        extra = ['--icount', 'shift=3,sleep=off']
     log = ROOT / 'build/run' / name / 'serial.log'
     run([PY, 'tools/emu/emu.py', 'start', name, '--device', f'siemens-{board}', '--flash',
-         flash_bin, '--serial'] + extra, env=env)
+         flash_bin, '--serial'], env=env)
     samples = collections.Counter()
     mon = None
     try:
@@ -229,7 +225,7 @@ def main():
     if samples and a.pcs:
         a.pcs.write_text(''.join(f'{pc:08x} {c}\n' for pc, c in sorted(samples.items())))
     if samples:
-        elf = ROOT / f'build/{board}-debug/fw89-{board}.elf'
+        elf = ROOT / f'build/{board}/fw89-{board}.elf'
         addrs, names = symbols(elf)
         by = collections.Counter()
         for pc, c in samples.items():

@@ -11,6 +11,7 @@
 #include <sys/statfs.h>
 #include <unistd.h>
 #include <platform/usb.h>
+#include <usb/device.h>
 #include "usb_disk.h"
 #define DIR FAT_DIR
 #include <ff.h>
@@ -19,13 +20,62 @@
 static bool busy, owned;
 static uint8_t command[31], status[13], data[512];
 static unsigned received, blocks = 45056, polls, poll_limit = -1u;
+static unsigned refusals; /* one write in this many is refused */
+static unsigned any(unsigned n);
+static uint64_t quota; /* bytes the volume holds, 0 for any */
+static bool refuse_deletes;
+
+static uint64_t used(const char *name) {
+	uint64_t n = 0;
+	DIR *d = opendir(name);
+	struct dirent *e;
+	assert(d);
+	while ((e = readdir(d))) {
+		struct stat st;
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || fstatat(dirfd(d), e->d_name, &st, 0))
+			continue;
+		char sub[300];
+		snprintf(sub, sizeof(sub), "%s/%s", name, e->d_name);
+		n += S_ISDIR(st.st_mode) ? used(sub) : (uint64_t)st.st_size;
+	}
+	closedir(d);
+	return n;
+}
 
 int __wrap_statfs(const char *name, struct statfs *st) {
 	(void)name;
 	st->f_bsize = 1024;
 	st->f_blocks = blocks;
 	st->f_bfree = blocks / 2;
+	if (quota) {
+		uint64_t n = used("data");
+		st->f_bfree = n < quota ? (quota - n) / 1024 : 0;
+	}
 	return 0;
+}
+
+/* Refused as a write is: the file system still had some of the data. */
+int __wrap_fsync(int fd) {
+	(void)fd;
+	if (!refusals || any(refusals))
+		return 0;
+	errno = ENOSPC;
+	return -1;
+}
+
+ssize_t __real_write(int fd, const void *p, size_t n);
+ssize_t __wrap_write(int fd, const void *p, size_t n) {
+	struct stat st;
+	if (refusals && !any(refusals)) {
+		errno = ENOSPC;
+		return -1;
+	}
+	assert(!fstat(fd, &st));
+	if (quota && lseek(fd, 0, SEEK_CUR) >= st.st_size && used("data") + n > quota) {
+		errno = ENOSPC;
+		return -1;
+	}
+	return __real_write(fd, p, n);
 }
 
 /* As sieffs: no new name over one that differs only in case, but a file can change its own. */
@@ -55,6 +105,85 @@ int usb_volume_claim(const char *name, bool claim) {
 	assert(owned != claim);
 	owned = claim;
 	return 0;
+}
+
+static struct {
+	int fd;
+	DIR *dir;
+} folders[40];
+
+static void forget_folders(void) {
+	for (unsigned i = 0; i < 40; i++) {
+		if (folders[i].dir)
+			closedir(folders[i].dir);
+		folders[i].dir = NULL;
+	}
+}
+
+int usb_volume_entry(int fd, struct dirent *entry, uint32_t *size, bool *is_protected) {
+	struct stat st;
+	*is_protected = false;
+	unsigned i = 0;
+	while (i < 40 && (!folders[i].dir || folders[i].fd != fd))
+		i++;
+	if (i == 40) {
+		for (i = 0; folders[i].dir; i++)
+			assert(i < 39);
+		folders[i].fd = fd;
+		folders[i].dir = fdopendir(dup(fd));
+		assert(folders[i].dir);
+	}
+	struct dirent *de;
+	do {
+		de = readdir(folders[i].dir);
+	} while (de && (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")));
+	if (!de) {
+		closedir(folders[i].dir);
+		folders[i].dir = NULL;
+		return 0;
+	}
+	*entry = *de;
+	if (fstatat(fd, de->d_name, &st, 0) < 0)
+		entry->d_type = DT_UNKNOWN;
+	else
+		*size = st.st_size;
+	return 1;
+}
+
+static int refused(int r) {
+	return r < 0 ? -errno : 0;
+}
+
+/* Without the phone's part, which test_usb_both.c has. */
+int usb_volume_apply(const char *mount, enum usb_change change, unsigned flags, const char *from, const char *name) {
+	assert(!(flags & (USB_PROTECTED | USB_UNPROTECTED)));
+	char path[300];
+	assert(owned && !strcmp(mount, "data"));
+	if (refuse_deletes && change == USB_REMOVE &&
+	        (!strcmp(name, "data/removed/child") || !strcmp(name, "data/swap-file") ||
+	         !strcmp(name, "data/swap-folder/child")))
+		return -EIO;
+	snprintf(path, sizeof(path), "%s", name);
+	for (char *p = strchr(path, '/') + 1; (change == USB_MAKE_DIR || change == USB_PUT_PHONE_WINS) && (p = strchr(p, '/')); p++) {
+		*p = 0;
+		if (mkdir(path, 0777) < 0 && errno != EEXIST)
+			return -errno;
+		*p = '/';
+	}
+	switch (change) {
+		case USB_MAKE_DIR:
+			return mkdir(name, 0777) < 0 && errno != EEXIST ? -errno : 0;
+		case USB_RECASE:
+			return refused(rename(from, name));
+		case USB_REMOVE:
+			return unlink(name) < 0 && errno != ENOENT ? -errno : 0;
+		case USB_REMOVE_DIR:
+			return rmdir(name) < 0 && errno != ENOENT ? -errno : 0;
+		default:
+			if (unlink(name) < 0 && errno != ENOENT)
+				return -errno;
+			return refused(rename(from, name));
+	}
 }
 
 int usb_command(void *p, unsigned capacity) {
@@ -148,6 +277,7 @@ static void many_files(void) {
 	poll_limit = polls + 100;
 	usb_files_open(&disk, "data", poll, &disk);
 	assert(!disk.sectors && !owned && polls == poll_limit + 1);
+	forget_folders();
 	poll_limit = -1u;
 	for (unsigned i = 0; i < 9000; i++) {
 		snprintf(name, sizeof(name), "data/many/a long name %u", i);
@@ -155,6 +285,236 @@ static void many_files(void) {
 	}
 	assert(!rmdir("data/many") && !rmdir("data"));
 }
+
+static void fill(const char *name, unsigned seed, unsigned size, bool taken) {
+	FIL f;
+	UINT n;
+	uint8_t chunk[4096];
+	assert(f_open(&f, name, FA_CREATE_NEW | FA_WRITE) == FR_OK);
+	/* As a PC, the name and size don't wait for the data to be taken. */
+	assert(f_lseek(&f, size) == FR_OK && f_sync(&f) == FR_OK && f_lseek(&f, 0) == FR_OK);
+	bool ok = true;
+	for (unsigned at = 0; at < size; at += sizeof(chunk)) {
+		for (unsigned i = 0; i < sizeof(chunk); i++)
+			chunk[i] = seed + at / 4096 * 7 + i;
+		if (f_write(&f, chunk, size - at < sizeof(chunk) ? size - at : sizeof(chunk), &n) != FR_OK) {
+			/* A PC goes on with the rest, whatever becomes of it. */
+			ok = false;
+			for (unsigned k = 0; k < sizeof(chunk) && at + k < size; k += 512) {
+				f_close(&f);
+				assert(f_open(&f, name, FA_WRITE) == FR_OK && f_lseek(&f, at + k) == FR_OK);
+				f_write(&f, chunk + k, 512, &n);
+				f_sync(&f);
+			}
+			f_close(&f);
+			assert(f_open(&f, name, FA_WRITE) == FR_OK && f_lseek(&f, at + sizeof(chunk)) == FR_OK);
+		}
+	}
+	assert(ok == taken);
+	assert(f_close(&f) == FR_OK || !taken);
+}
+
+/* FatFs writes below the SCSI commands, which note that there is something to save. */
+static bool save(struct usb_disk *disk) {
+	assert(f_mount(NULL, "", 0) == FR_OK && request(disk, 0x28, true, 512) && request(disk, 0x2a, false, 512));
+	return request(disk, 0x35, false, 0);
+}
+
+static void filled(const char *name, unsigned seed, unsigned size) {
+	FILE *f = fopen(name, "rb");
+	assert(f);
+	for (unsigned at = 0; at < size; at++)
+		assert(fgetc(f) == (uint8_t)(seed + at / 4096 * 7 + at % 4096));
+	assert(fgetc(f) == EOF && !fclose(f));
+}
+
+static struct usb_disk *saved;
+static unsigned steps, idle_steps; /* at the end of the progress already */
+static uint32_t progress;
+
+/* In the background: progress only goes up, and the PC can't start a second save meanwhile. */
+static void step(void) {
+	assert(usb_work.done >= progress && usb_work.done <= usb_work.total);
+	if (usb_work.done == usb_work.total)
+		idle_steps++;
+	progress = usb_work.done;
+	if (steps++ % 16)
+		return;
+	command[19] = 0;
+	assert(!request(saved, 0x35, false, 0) && saved->sense == 0x020401);
+}
+
+static void background_save(void) {
+	assert(!mkdir("data", 0700));
+	put("data/deleted.txt", "x");
+	blocks = 45056;
+	struct usb_disk disk = {.label = "data"};
+	usb_files_open(&disk, "data", poll, &disk);
+	FATFS host;
+	assert(f_mount(&host, "", 1) == FR_OK && f_unlink("deleted.txt") == FR_OK);
+	for (unsigned i = 0; i < 20; i++) {
+		char name[16];
+		snprintf(name, sizeof(name), "small%u", i);
+		fill(name, i, 700, true);
+	}
+	fill("first.bin", 1, 300000, true);
+	fill("second.bin", 2, 100, true);
+	assert(f_mount(NULL, "", 0) == FR_OK && request(&disk, 0x28, true, 512) && request(&disk, 0x2a, false, 512));
+	assert(disk.dirty(disk.ctx));
+	saved = &disk;
+	usb_work.step = step;
+	assert(disk.sync(disk.ctx));
+	usb_work.step = NULL;
+	assert(steps > 600 && idle_steps < 60 && usb_work.total && usb_work.done == usb_work.total && !disk.dirty(disk.ctx));
+	disk.release(disk.ctx);
+	filled("data/first.bin", 1, 300000);
+	filled("data/second.bin", 2, 100);
+	assert(access("data/deleted.txt", F_OK));
+	for (unsigned i = 0; i < 20; i++) {
+		char name[24];
+		snprintf(name, sizeof(name), "data/small%u", i);
+		filled(name, i, 700);
+		assert(!unlink(name));
+	}
+	assert(!unlink("data/first.bin") && !unlink("data/second.bin") && !rmdir("data"));
+}
+
+static void retry_deletions(void) {
+	assert(!mkdir("data", 0700) && !mkdir("data/removed", 0700) && !mkdir("data/hidden", 0700));
+	assert(!mkdir("data/swap-folder", 0700));
+	put("data/removed/child", "remove");
+	put("data/hidden/invalid:name", "keep");
+	put("data/swap-file", "old file");
+	put("data/swap-folder/child", "old child");
+	struct usb_disk disk = {.label = "data"};
+	usb_files_open(&disk, "data", poll, &disk);
+	FATFS host;
+	assert(f_mount(&host, "", 1) == FR_OK);
+	assert(f_unlink("removed/child") == FR_OK && f_unlink("removed") == FR_OK);
+	assert(f_unlink("hidden") == FR_OK);
+	assert(f_unlink("swap-file") == FR_OK && f_mkdir("swap-file") == FR_OK);
+	fill("swap-file/new", 1, 5, true);
+	assert(f_unlink("swap-folder/child") == FR_OK && f_unlink("swap-folder") == FR_OK);
+	fill("swap-folder", 2, 5, true);
+	fill("other", 3, 5, true);
+	refuse_deletes = true;
+	assert(!save(&disk) && disk.dirty(disk.ctx));
+	check("data/removed/child", "remove");
+	check("data/swap-file", "old file");
+	check("data/swap-folder/child", "old child");
+	filled("data/other", 3, 5);
+	refuse_deletes = false;
+	assert(request(&disk, 0x35, false, 0) && !disk.dirty(disk.ctx));
+	assert(access("data/removed", F_OK) < 0 && errno == ENOENT);
+	check("data/hidden/invalid:name", "keep");
+	filled("data/swap-file/new", 1, 5);
+	filled("data/swap-folder", 2, 5);
+	disk.release(disk.ctx);
+	assert(!unlink("data/swap-file/new") && !rmdir("data/swap-file"));
+	assert(!unlink("data/swap-folder") && !unlink("data/other"));
+	assert(!unlink("data/hidden/invalid:name") && !rmdir("data/hidden") && !rmdir("data"));
+}
+
+/* A blocked replacement must not cost a file moved into it, even on unplug. */
+static void blocked_move(bool folder) {
+	assert(!mkdir("data", 0700));
+	const char *source = folder ? "data/source" : "data/swap-folder/source";
+	const char *old = folder ? "data/swap-file" : "data/swap-folder/child";
+	if (!folder)
+		assert(!mkdir("data/swap-folder", 0700));
+	put(old, "old");
+	put(source, "moved");
+	for (unsigned attempt = 0; attempt < 2; attempt++) {
+		struct usb_disk disk = {.label = "data"};
+		usb_files_open(&disk, "data", poll, &disk);
+		FATFS host;
+		assert(f_mount(&host, "", 1) == FR_OK);
+		if (folder) {
+			assert(f_unlink("swap-file") == FR_OK && f_mkdir("swap-file") == FR_OK);
+			assert(f_rename("source", "swap-file/new") == FR_OK);
+		} else {
+			assert(f_rename("swap-folder/source", "source") == FR_OK);
+			assert(f_unlink("swap-folder/child") == FR_OK && f_unlink("swap-folder") == FR_OK);
+			assert(f_rename("source", "swap-folder") == FR_OK);
+		}
+		refuse_deletes = true;
+		assert(!save(&disk) && disk.dirty(disk.ctx));
+		check(source, "moved");
+		if (attempt) {
+			refuse_deletes = false;
+			assert(request(&disk, 0x35, false, 0) && !disk.dirty(disk.ctx));
+		}
+		disk.release(disk.ctx);
+		if (!attempt) {
+			check(source, "moved");
+			check(old, "old");
+		}
+	}
+	if (folder)
+		assert(access(source, F_OK) < 0 && errno == ENOENT);
+	const char *dest = folder ? "data/swap-file/new" : "data/swap-folder";
+	check(dest, "moved");
+	assert(!unlink(dest));
+	if (folder)
+		assert(!rmdir("data/swap-file"));
+	assert(!rmdir("data"));
+}
+
+/* A phone with 27 MB: two files of 10 MB can't be on it twice, nor one of them. */
+static void large_files(void) {
+	enum { MB = 1024 * 1024 };
+	blocks = 27 * 1024;
+	quota = 21 * MB;
+	assert(!mkdir("data", 0700));
+	put("data/kept.txt", "kept");
+	put("data/.fw89-1a2b.usb", "of a session that lost power");
+	put("data/.fw89-3c.t", "too");
+	put("data/.fw89-4d.t", "new");
+	put("data/.fw89-4d.b", "old");
+	struct usb_disk disk = {.label = "data"};
+	usb_files_open(&disk, "data", poll, &disk);
+	assert(access("data/.fw89-1a2b.usb", F_OK) && access("data/.fw89-3c.t", F_OK));
+	assert(!unlink("data/.fw89-4d.t") && !unlink("data/.fw89-4d.b"));
+	disk.release(disk.ctx);
+	disk = (struct usb_disk){.label = "data"};
+	usb_files_open(&disk, "data", poll, &disk);
+	FATFS host;
+	assert(f_mount(&host, "", 1) == FR_OK);
+	/* Whole clusters: nothing on the disk tells one file from the next. */
+	fill("one.bin", 1, 10 * MB, true);
+	fill("two.bin", 2, 10 * MB, true);
+	assert(save(&disk));
+	filled("data/one.bin", 1, 10 * MB);
+	filled("data/two.bin", 2, 10 * MB);
+	assert(used("data") == 20 * MB + 4);
+	/* The host sees room for this one, as it deleted another first. The volume has none yet. What
+	 * is saved is told apart from what isn't, and the original stays. */
+	assert(f_mount(&host, "", 1) == FR_OK && f_unlink("two.bin") == FR_OK);
+	FIL f;
+	UINT n;
+	assert(f_open(&f, "small.txt", FA_CREATE_NEW | FA_WRITE) == FR_OK);
+	assert(f_write(&f, "small", 5, &n) == FR_OK && f_close(&f) == FR_OK);
+	assert(f_unlink("one.bin") == FR_OK);
+	fill("one.bin", 3, 8 * MB, false);
+	assert(!save(&disk));
+	check("data/small.txt", "small");
+	check("data/kept.txt", "kept");
+	filled("data/one.bin", 1, 10 * MB);
+	assert(access("data/two.bin", F_OK));
+	/* Now it has. */
+	assert(f_mount(&host, "", 1) == FR_OK && f_unlink("one.bin") == FR_OK);
+	assert(save(&disk));
+	assert(f_mount(&host, "", 1) == FR_OK);
+	fill("one.bin", 4, 9 * MB + 123, true);
+	assert(save(&disk));
+	filled("data/one.bin", 4, 9 * MB + 123);
+	disk.release(disk.ctx);
+	assert(!unlink("data/one.bin") && !unlink("data/small.txt") && !unlink("data/kept.txt"));
+	assert(!rmdir("data"));
+	quota = 0;
+}
+
+#include "random.h"
 
 int main(void) {
 	char dir[] = "usb-XXXXXX";
@@ -242,8 +602,11 @@ int main(void) {
 	assert(fgetc(large) == EOF && !fclose(large));
 	assert(access("data/gone", F_OK) && access("data/old.txt", F_OK));
 	command[19] = 2;
-	assert(request(&disk, 0x1b, false, 0) && !owned && disk.ejected);
+	assert(request(&disk, 0x1b, false, 0) && disk.ejected && disk.flush);
 	assert(!request(&disk, 0, false, 0));
+	assert(disk.sync(disk.ctx) && !disk.dirty(disk.ctx));
+	disk.release(disk.ctx);
+	assert(!owned && !usb_work.unsaved);
 
 	busy = true;
 	disk = (struct usb_disk){.label = "data"};
@@ -259,6 +622,14 @@ int main(void) {
 	assert(!rmdir("data/Music") && !rmdir("data"));
 	busy = false;
 	many_files();
+	large_files();
+	quota = 0;
+	background_save();
+	retry_deletions();
+	blocked_move(true);
+	blocked_move(false);
+	random_files(30, 0);
+	random_files(150, 500);
 	assert(!chdir("..") && !rmdir(dir));
 	return 0;
 }

@@ -14,13 +14,36 @@
 #include <fw89/settings.h>
 
 #include "ui/core.h"
-#include "ui/t9.h"
+#include "ui/t9word.h"
+
+enum input {
+	PLAIN,
+	PROSE,
+	SECRET,
+	LATIN, /* like PLAIN, for text of the GSM alphabet */
+	PHONE,
+	NAME
+};
 
 struct prediction {
-	struct t9_choices matches;
-	char digits[T9_LENGTH + 1], previous[T9_BYTES];
-	unsigned start, suggested, candidate;
-	bool typed, spelling, space_down, next, available;
+	struct t9_word w;
+	bool available;
+	bool next;             /* words that may follow the text are in w.c */
+	unsigned suggestion;   /* the one of them that Right takes */
+	char before[T9_BYTES]; /* what they follow (t9w_before), "" when it must be looked up again */
+	uint8_t lang;          /* enum mt_lang */
+};
+
+/* Options in the stock's order, so its number keys choose the same; then FW89's own. */
+enum option {
+	MARK,
+	COPY,
+	PASTE,
+	LANGUAGE,
+	ALL,
+	CUT,
+	NEWLINE,
+	OPTION_COUNT
 };
 
 struct ui_editor {
@@ -28,11 +51,11 @@ struct ui_editor {
 	struct prediction *t9;
 	bool (*done)(fw89_screen *s, const char *text, const char **why);
 	int (*count)(const char *, unsigned *, unsigned *);
-	char *title, *ext;
-	unsigned ext_len;
-	bool prose, selecting, secret, multiline, private_text;
+	char *title;
+	bool prose, selecting, secret, saved_t9;
+	bool private_text;
 	void (*closed)(fw89_screen *s);
-	void (*options)(fw89_screen *s);
+	void (*more)(fw89_screen *s);
 	void (*submit)(fw89_screen *s);
 	void (*edited)(fw89_screen *s, const char *text);
 	void (*counter)(const char *text, char *out, size_t cap);
@@ -41,7 +64,13 @@ struct ui_editor {
 	struct ui_mtfield f; /* the field */
 	/* objects while in front */
 	int8_t star_down; /* * is down and no hold has come: its release opens the sheet */
-	lv_obj_t *field, *meta_l, *meta_r, *below;
+	struct mt before; /* the text before the press of Left, Right or Clear that may be a hold */
+	int pressed;      /* the code + 1 of the last key pressed here */
+	unsigned press;   /* its ui_appmgr_presses() */
+	uint8_t held;     /* the role of a held Left, Right or Clear, and its repeats since */
+	unsigned repeats;
+	uint8_t options[OPTION_COUNT];
+	lv_obj_t *field, *meta_l, *meta_r, *choices, *below;
 };
 
 static struct ui_editor *ed_of(fw89_screen *s) {
@@ -56,106 +85,147 @@ static struct ui_editor *ed_of(fw89_screen *s) {
 #define HAS_T9 true
 #endif
 
+/* NULL where there is no T9, so its code and tables are not linked. */
+static struct prediction *prediction(const struct ui_editor *e) {
+	return HAS_T9 ? e->t9 : NULL;
+}
+
 static bool enabled(int id) {
 	int32_t value;
 	return fw89_sys_get(id, &value) == 0 && value;
 }
 
+/* The input language picked for the editors, or -1: the interface's. */
+static int8_t input_language = -1;
+
+static enum mt_lang language(void) {
+	return input_language >= 0           ? (enum mt_lang)input_language
+	       : ui_lang_get() == UI_LANG_RU ? MT_RU
+	                                     : MT_EN;
+}
+
 /* Store callbacks can run off the UI thread. Only the editor changes its
  * own state, and it keeps the visible word if a dictionary disappears. */
 static bool sync_dictionary(struct ui_editor *e) {
-	if (!HAS_T9 || !e->t9)
+	if (!HAS_T9 || !prediction(e))
 		return false;
 	bool present = t9_available(e->m.lang == MT_RU);
-	if (e->t9->available == present)
+	if (prediction(e)->available == present)
 		return false;
 	mt_commit(&e->m);
-	*e->t9 = (struct prediction){.available = present};
+	t9w_close(&prediction(e)->w, &e->m, false);
+	*e->t9 = (struct prediction){.available = present, .w.learn = prediction(e)->w.learn};
 	return true;
 }
 
+static bool available(const struct ui_editor *e) {
+	return prediction(e) && prediction(e)->available;
+}
+
 static bool predicting(const struct ui_editor *e) {
-	return e->t9 && e->t9->available && e->m.mode != MT_DIGITS;
+	return available(e) && e->m.t9 && e->m.mode != MT_DIGITS;
 }
 
-static const char *mode(struct ui_editor *e, char *buf, size_t size) {
-	if (!predicting(e) || e->t9->spelling)
-		return mt_mode_label(&e->m);
-	snprintf(buf, size, "T9%s", mt_mode_label(&e->m));
-	return buf;
+static bool word_open(const struct ui_editor *e) {
+	return prediction(e) && prediction(e)->w.open;
 }
 
-/* In a prose editor # turns prediction on and off and hold # lists the input modes (D139). */
-static bool hash_toggles(const struct ui_editor *e) {
-	return HAS_T9 && e->prose;
+static void drop_next(struct prediction *t) {
+	t->next = false;
+	t->before[0] = 0;
 }
 
-static void legend(struct ui_editor *e) {
-	if (hash_toggles(e))
-		ui_mtstrip_update(e->below, &e->m, ui_tr(e->t9 ? "t9.off" : "t9.on"), ui_tr("edit.modes"));
-	else
-		ui_mtstrip_update(e->below, &e->m, NULL, NULL);
+static void close_word(struct ui_editor *e, bool learn) {
+	if (!prediction(e))
+		return;
+	drop_next(prediction(e));
+	t9w_close(&prediction(e)->w, &e->m, learn);
 }
 
+static void mode(const struct ui_editor *e, const struct mt *m, char *buf, size_t size) {
+	bool t9 = available(e) && m->t9 && m->mode != MT_DIGITS;
+	snprintf(buf, size, "%s%s", t9 ? "T9" : "", mt_mode_label(m));
+}
+
+/* A next word is offered at the end of the text, where Down and Right do nothing in the stock:
+ * after a blank, and in an empty text. A 1 that still cycles is a blank until it is the digit. */
+static void suggest_next(struct ui_editor *e) {
+	struct prediction *t = prediction(e);
+	const struct mt *m = &e->m;
+	if (!t)
+		return;
+	if (!predicting(e) || t->w.open || e->selecting || m->cur != m->len || m->len >= m->max ||
+	        m->pend > 1 || m->pend == 0 || (m->len && !mt_blank(mt_char(m, m->len - 1)))) {
+		drop_next(t);
+		return;
+	}
+	char before[T9_BYTES];
+	t9w_before(m, m->cur, before);
+	if (t->lang == m->lang && !strcmp(t->before, before))
+		return;
+	strcpy(t->before, before);
+	t->lang = m->lang;
+	t9_next(before, m->lang == MT_RU, &t->w.c);
+	t->suggestion = 0;
+	t->next = t->w.c.count != 0;
+}
+
+/* The hints stay under a T9 word and a next word: they tell the mode. */
 static void strip(struct ui_editor *e) {
-	struct prediction *t = e->t9;
-	struct mt *m = &e->m;
-	if (e->multiline && m->pend < 0 && !predicting(e)) {
-		lv_obj_clean(e->below);
+	struct prediction *t = prediction(e);
+	bool next = t && t->next;
+	bool choices = next || (e->m.pend < 0 && word_open(e) && t->w.c.count);
+	char now[16];
+	mode(e, &e->m, now, sizeof(now));
+	if (choices || e->m.pend < 0)
+		ui_mtstrip_hints(e->below, &e->m, now, choices && UI_SCREEN_W < 240);
+	else
+		ui_mtstrip_letters(e->below, &e->m);
+	/* The square screen has room for one of the two lines. */
+	if (UI_SQUARE)
+		lv_obj_set_hidden(lv_obj_get_parent(e->meta_l), choices || e->m.pend >= 0);
+	lv_obj_set_hidden(e->choices, !choices);
+	if (!choices)
 		return;
-	}
-	if (!predicting(e) || m->pend >= 0 || (!t->matches.count && !t->spelling)) {
-		legend(e);
-		return;
-	}
-	lv_obj_clean(e->below);
-	lv_obj_set_flex_flow(e->below, LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_column(e->below, UI_SPACE_S, 0);
+	const struct t9_choices *c = &t->w.c;
+	unsigned choice = next ? t->suggestion : t->w.choice;
+	lv_obj_clean(e->choices);
 	char label[64];
-	if (!t->matches.count) {
-		snprintf(label, sizeof(label), "%s  %s", mt_mode_label(m), ui_tr("t9.resume"));
-		lv_obj_t *hint = ui_label(e->below, UI_T_CAPTION, UI_C_TEXT_SECONDARY, label);
-		lv_obj_set_width(hint, LV_PCT(100));
-		return;
-	}
-	snprintf(label, sizeof(label), "%s%u/%u", t->next ? "> " : "", t->candidate + 1,
-	        t->matches.count);
-	ui_label(e->below, UI_T_CAPTION, UI_C_TEXT_SECONDARY, label);
+	if (choice < c->count)
+		snprintf(label, sizeof(label), "%s%u/%u", next && c->count > 1 ? "↓ " : "", choice + 1,
+		        c->count);
+	else
+		snprintf(label, sizeof(label), "–/%u", c->count);
+	ui_label(e->choices, UI_T_CAPTION, UI_C_TEXT2, label);
 	lv_point_t size;
 	lv_text_get_size(&size, label, ui_font(UI_T_CAPTION), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
 	int room = UI_SCREEN_W - 2 * UI_PAD - size.x - UI_SPACE_S;
-	for (unsigned i = 0; i < t->matches.count && i < 3; i++) {
-		unsigned index = (t->candidate + i) % t->matches.count;
-		snprintf(label, sizeof(label), "%s%s", t->matches.word[index],
-		        index < t->matches.exact ? "" : "…");
+	for (unsigned i = 0; choice + i < c->count && i < 3; i++) {
+		unsigned index = choice + i;
+		snprintf(label, sizeof(label), "%s%s", c->word[index],
+		        next && !i         ? " →"
+		        : index < c->exact ? ""
+		                           : "…");
 		lv_text_get_size(
 		        &size, label, ui_font(UI_T_CAPTION), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
 		if (i && size.x > room)
 			break;
-		lv_obj_t *word = ui_label(e->below, UI_T_CAPTION, i ? UI_C_TEXT_SECONDARY : UI_C_ACCENT_SECONDARY, label);
+		lv_obj_t *word =
+		        ui_label(e->choices, UI_T_CAPTION, i ? UI_C_TEXT2 : UI_C_ACCENT_SECONDARY, label);
 		if (size.x > room)
 			lv_obj_set_width(word, room);
 		room -= size.x + UI_SPACE_S;
 	}
 }
 
-/* The left softkey in a predictive editor, as in the stock's T9 editor (doc/ui/stock-t9.md). */
-enum left {
-	LEFT_DONE,
-	LEFT_NEXT,  /* the next candidate word */
-	LEFT_SPELL, /* the typed keys have no other word: spell it by multi-tap */
-	LEFT_SAVE   /* the spelled word goes to My dictionary */
-};
+/* With the cursor at the start the right softkey leaves the editor. Prose stays: a held Clear
+ * must not drop a message with text after the cursor. */
+static bool nothing_to_clear(const struct ui_editor *e) {
+	return e->m.len == 0 || (e->m.cur == 0 && !e->prose);
+}
 
-static enum left left_action(const struct ui_editor *e) {
-	const struct prediction *t = e->t9;
-	if (!predicting(e))
-		return LEFT_DONE;
-	if (t->spelling)
-		return t->typed && e->m.cur > t->start ? LEFT_SAVE : LEFT_DONE;
-	if (t->matches.count > 1)
-		return LEFT_NEXT;
-	return *t->digits ? LEFT_SPELL : LEFT_DONE;
+static const char *right_key(const struct ui_editor *e) {
+	return !nothing_to_clear(e) ? "ui.clear" : e->m.len ? "ui.cancel" : "ui.back";
 }
 
 /* A password as the field shows it: a star for each character but the one being chosen. */
@@ -174,7 +244,7 @@ static void draw_secret(struct ui_editor *e) {
 		}
 	}
 	*q = '\0';
-	ui_mtfield_draw(&e->f, &shown, NULL, UI_C_INPUT_FOREGROUND, NULL);
+	ui_mtfield_draw(&e->f, &shown, NULL, UI_C_TEXT);
 }
 
 static void redraw(fw89_screen *s) {
@@ -184,12 +254,13 @@ static void redraw(fw89_screen *s) {
 		return;
 	if (e->edited && !e->secret && !e->private_text)
 		e->edited(s, m->text);
+	suggest_next(e);
 	if (e->prose)
 		lv_label_set_recolor(e->f.label, !e->selecting);
 	if (e->secret)
 		draw_secret(e);
 	else
-		ui_mtfield_draw(&e->f, m, NULL, UI_C_INPUT_FOREGROUND, e->ext);
+		ui_mtfield_draw(&e->f, m, NULL, UI_C_TEXT);
 	if (e->prose) {
 		lv_obj_t *label = e->f.label;
 		lv_label_set_text_selection_start(
@@ -205,7 +276,7 @@ static void redraw(fw89_screen *s) {
 		ui_label_update(e->meta_r, n);
 	} else {
 		char n[24];
-		unsigned used = m->len + e->ext_len, limit = m->max + e->ext_len;
+		unsigned used = m->len, limit = m->max;
 		if (e->count)
 			e->count(m->text, &used, &limit);
 		snprintf(n, sizeof(n), "%u/%u", used, limit);
@@ -214,60 +285,80 @@ static void redraw(fw89_screen *s) {
 	strip(e);
 
 	char pill[16];
-	ui_strset(&s->pill, mode(e, pill, sizeof(pill)));
+	mode(e, m, pill, sizeof(pill));
+	ui_strset(&s->pill, pill);
 	if (s->header)
 		ui_label_update(lv_obj_get_child(s->header, -1), s->pill);
-	static const char *const keys[] = {
-	        [LEFT_NEXT] = "t9.cycle", [LEFT_SPELL] = "t9.spell", [LEFT_SAVE] = "t9.save"};
-	enum left left = left_action(e);
 	bool cancel = e->opened_empty && m->len == 0;
-	ui_strset(&s->sk_left, ui_tr(e->options ? "ui.options"
-	                               : left != LEFT_DONE ? keys[left]
-	                               : cancel             ? "ui.cancel"
-	                                                    : "ui.done"));
-	s->sk_icon = cancel && !e->options ? FW89_ICON_X : FW89_ICON_CHECK;
-	ui_strset(&s->sk_right, ui_tr(m->len ? "ui.clear" : "ui.back"));
+	if (e->more) {
+		ui_strset(&s->sk_left, ui_tr("ui.options"));
+		s->sk_icon = FW89_ICON_CHECK;
+	} else {
+		ui_strset(&s->sk_left,
+		        ui_tr(word_open(e) ? "t9.cycle" : cancel ? "ui.cancel" : "ui.done"));
+		s->sk_icon = cancel ? FW89_ICON_X : FW89_ICON_CHECK;
+	}
+	ui_strset(&s->sk_right,
+	        ui_tr(prediction(e) && t9w_blank(&prediction(e)->w) ? "t9.spell" : right_key(e)));
 	ui_screen_refresh_softkeys(s);
 	ui_changed();
 }
 
 void ui_editor_build(fw89_screen *s) {
 	struct ui_editor *e = ed_of(s);
-	lv_obj_t *col = ui_col(s->bodyobj, UI_SPACE_S);
+	lv_obj_t *col = ui_col(s->bodyobj, UI_SQUARE ? UI_SPACE_XS : UI_SPACE_S);
 	lv_obj_set_size(col, UI_SCREEN_W, ui_body_height(s));
-	lv_obj_set_style_pad_top(col, UI_SPACE_M, 0);
-	lv_obj_set_style_pad_bottom(col, UI_SPACE_S, 0);
+	lv_obj_set_style_pad_top(col, UI_SQUARE ? UI_SPACE_XS : UI_SPACE_M, 0);
+	lv_obj_set_style_pad_bottom(col, UI_SQUARE ? 0 : UI_SPACE_S, 0);
 	lv_obj_set_style_pad_hor(col, UI_PAD, 0);
 	lv_obj_set_style_flex_cross_place(col, LV_FLEX_ALIGN_START, 0);
 
 	e->field = ui_box(col);
-	lv_obj_set_size(e->field, LV_PCT(100), 3 * UI_TYPE_BODY_LINE + 2 * UI_SPACE_S + 2);
+	int32_t pad = UI_SQUARE ? 1 : UI_SPACE_S;
+	lv_obj_set_size(e->field, LV_PCT(100), 3 * UI_TYPE_BODY_LINE + 2 * pad + 2);
 	ui_set_bg(e->field, UI_C_INPUT_BACKGROUND, LV_OPA_COVER);
 	lv_obj_set_style_border_width(e->field, 1, 0);
 	lv_obj_set_style_border_color(e->field, ui_color(UI_C_INPUT_FOCUS_BORDER), 0);
 	lv_obj_set_style_radius(e->field, UI_RADIUS_M, 0);
-	lv_obj_set_style_pad_ver(e->field, UI_SPACE_S, 0);
+	lv_obj_set_style_pad_ver(e->field, pad, 0);
 	lv_obj_set_style_pad_hor(e->field, UI_SPACE_M, 0);
-	ui_mtfield_init(&e->f, e->field, e->multiline ? 0 : 3);
+	ui_mtfield_init(&e->f, e->field, e->m.multiline ? 0 : 3);
+	e->pressed = e->star_down = 0;
 	if (e->prose) {
-		lv_obj_set_style_bg_color(e->f.label, ui_color(UI_C_ACCENT_PRIMARY), LV_PART_SELECTED);
-		lv_obj_set_style_text_color(e->f.label, ui_color(UI_C_ACCENT_FOREGROUND), LV_PART_SELECTED);
+		lv_obj_set_style_bg_color(e->f.label, ui_color(UI_C_ACCENT), LV_PART_SELECTED);
+		lv_obj_set_style_text_color(e->f.label, ui_color(UI_C_ON_ACCENT), LV_PART_SELECTED);
 	}
 
 	lv_obj_t *meta = ui_row(col, UI_SPACE_S);
 	lv_obj_set_width(meta, LV_PCT(100));
 	lv_obj_set_flex_align(
 	        meta, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	e->meta_l = ui_label(meta, UI_T_CAPTION, UI_C_TEXT_TERTIARY, "");
-	e->meta_r = ui_label(meta, UI_T_CAPTION, UI_C_TEXT_TERTIARY, "");
+	e->meta_l = ui_label(meta, UI_T_CAPTION, UI_C_TEXT3, "");
+	e->meta_r = ui_label(meta, UI_T_CAPTION, UI_C_TEXT3, "");
 
+	e->choices = ui_mtstrip_create(col);
+	lv_obj_set_style_pad_column(e->choices, UI_SPACE_S, 0);
 	e->below = ui_mtstrip_create(col);
-	if (e->multiline) {
+	if (e->m.multiline) {
 		lv_obj_move_to_index(meta, 0);
 		lv_obj_set_flex_grow(e->field, 1);
 		lv_obj_update_layout(col);
 	}
 	redraw(s);
+}
+
+/* The method last used is the one later editors start with, as in the stock. */
+static void remember_method(struct ui_editor *e) {
+	if (!available(e) || e->m.mode == MT_DIGITS || e->m.t9 == e->saved_t9)
+		return;
+	e->saved_t9 = e->m.t9;
+	if (fw89_sys_set(FW89_SYS_T9, e->m.t9))
+		ui_error_show(ui_tr("t9.failed"));
+}
+
+void ui_editor_keep_words(fw89_screen *s) {
+	if (HAS_T9 && s && s->editor && prediction(ed_of(s)))
+		t9_flush();
 }
 
 void ui_editor_free(fw89_screen *s) {
@@ -276,30 +367,20 @@ void ui_editor_free(fw89_screen *s) {
 		return;
 	if (e->closed)
 		e->closed(s);
-	if (HAS_T9 && e->t9) {
-		t9_flush();
-		lv_free(e->t9);
-	}
+	remember_method(e);
+	if (HAS_T9 && prediction(e))
+		lv_free(prediction(e));
 	lv_free(e->title);
-	lv_free(e->ext);
 	lv_free(e);
 	s->editor = NULL;
 }
 
-static void reset(struct prediction *t) {
-	t->digits[0] = 0;
-	t->matches.count = t->suggested = t->candidate = 0;
-	t->typed = t->next = t->space_down = t->spelling = false;
-}
-
-void ui_editor_insert(fw89_screen *s, const char *sym) {
+bool ui_editor_insert(fw89_screen *s, const char *sym) {
 	struct ui_editor *e = ed_of(s);
-	if (e && e->t9) {
-		reset(e->t9);
-		e->t9->previous[0] = 0;
-	}
-	if (e && mt_insert(&e->m, sym))
-		redraw(s);
+	if (!e || !mt_insert(&e->m, sym))
+		return false;
+	redraw(s);
+	return true;
 }
 
 void fw89_editor_insert(fw89_screen *s, const char *text) {
@@ -309,6 +390,10 @@ void fw89_editor_insert(fw89_screen *s, const char *text) {
 const struct mt *ui_editor_mt(fw89_screen *s) {
 	struct ui_editor *e = ed_of(s);
 	return e ? &e->m : NULL;
+}
+
+bool ui_editor_secret(fw89_screen *s) {
+	return s && s->editor && s->editor->secret;
 }
 
 bool ui_editor_prose(fw89_screen *s) {
@@ -326,12 +411,13 @@ static void save(fw89_screen *s, bool soft) {
 	struct ui_editor *e = ed_of(s);
 	char text[MT_TEXT_MAX + 64];
 	const char *why = NULL;
+	close_word(e, true);
 	mt_commit(&e->m);
 	if (soft && e->opened_empty && e->m.len == 0) {
 		fw89_screen_pop(s);
 		return;
 	}
-	snprintf(text, sizeof(text), "%s%s", e->m.text, e->ext ? e->ext : "");
+	snprintf(text, sizeof(text), "%s", e->m.text);
 	if (!e->done || e->done(s, text, &why)) {
 		fw89_screen_pop(s);
 		return;
@@ -341,164 +427,169 @@ static void save(fw89_screen *s, bool soft) {
 		ui_error_show(why);
 }
 
-/* Learn only a complete span entered here, never text from the initial draft. */
-static void finish(struct ui_editor *e, bool space) {
-	struct mt *m = &e->m;
-	struct prediction *t = e->t9;
-	char current[T9_BYTES] = {0};
-	if (t->typed && m->cur > t->start && m->cur - t->start <= T9_LENGTH) {
-		size_t a = mt_offset(m, t->start), b = mt_offset(m, m->cur);
-		const char *sep = " \t\n.,?!:;()";
-		if ((!a || strchr(sep, m->text[a - 1])) && (!m->text[b] || strchr(sep, m->text[b])) &&
-		        b - a < T9_BYTES) {
-			char word[T9_BYTES];
-			memcpy(word, m->text + a, b - a);
-			word[b - a] = 0;
-			if (!t9_normalize(word, current))
-				current[0] = 0;
-			else if (enabled(FW89_SYS_T9_LEARN))
-				t9_learn(t->previous, current);
-		}
+static fw89_screen *push(fw89_app *app, const struct fw89_editor_def *def, void *ctx,
+        enum input input, const struct fw89_editor_ext *extra);
+
+static bool spelled(fw89_screen *s, const char *text, const char **why) {
+	fw89_screen *parent = fw89_screen_ctx(s);
+	struct ui_editor *e = ed_of(parent);
+	struct t9_word *w = &prediction(e)->w;
+	if (!*text)
+		return true;
+	if (!mt_replace_range(&e->m, e->m.cur - w->shown, e->m.cur, text)) {
+		*why = ui_tr("edit.full");
+		return false;
 	}
-	reset(t);
-	t->previous[0] = 0;
-	if (space && mt_insert(m, " ") && *current && m->cur == m->len && enabled(FW89_SYS_T9_NEXT)) {
-		strcpy(t->previous, current);
-		t9_next(current, &t->matches);
-		t->next = t->matches.count != 0;
-	}
+	t9w_forget(w);
+	int rc = fw89_t9_add(text); /* -EINVAL: not a word of one alphabet, which is no failure */
+	if (rc && rc != -EINVAL)
+		ui_error_show(ui_tr("t9.failed"));
+	return true;
 }
 
-static void predict(struct ui_editor *e) {
-	struct prediction *t = e->t9;
-	t->candidate = 0;
-	t9_lookup(t->digits, e->m.lang == MT_RU, &t->matches);
-	if (*t->digits && !t->matches.count) {
-		/* Keep the visible prefix and let the user spell the rest. */
-		t->digits[0] = 0;
-		t->suggested = 0;
-		t->spelling = true;
-		ui_toast_show(ui_tr("t9.unknown"), FW89_ICON_WARNING);
+/* The stock's Spell: a field of its own, whose word replaces the one without a candidate. */
+static void spell(fw89_screen *s) {
+	struct ui_editor *e = ed_of(s);
+	bool capital = prediction(e)->w.capitals & 1;
+	t9w_unblank(&prediction(e)->w, &e->m);
+	redraw(s);
+	struct fw89_editor_def def = {.title = ui_tr("t9.spell_word"), .max = 32, .done = spelled};
+	fw89_screen *field = push(s->app, &def, s, PLAIN, NULL);
+	if (!field)
 		return;
-	}
-	if (!mt_replace_word(&e->m, t->suggested, *t->digits ? t->matches.word[0] : "")) {
-		reset(t);
-		t->previous[0] = 0;
+	struct mt *m = &ed_of(field)->m;
+	mt_set_lang(m, e->m.lang);
+	m->autocase = false;
+	mt_set_mode(m, capital ? MT_ONCE : MT_LOWER);
+}
+
+static void accept_next(struct ui_editor *e) {
+	struct t9_word *w = &prediction(e)->w;
+	struct mt *m = &e->m;
+	const char *word = w->c.word[prediction(e)->suggestion];
+	uint32_t capitals = m->mode == MT_UPPER ? ~0u : m->mode == MT_ONCE;
+	char before[T9_BYTES];
+	t9w_before(m, m->cur, before);
+	if (!mt_replace_word(m, 0, word, capitals))
 		return;
+	mt_recase(m, false);
+	if (w->learn)
+		t9_learn(before, word);
+	mt_insert(m, " ");
+}
+
+/* Down steps through the next words, Right takes one, any other key goes on as if they weren't
+ * there. */
+static bool suggestion_key(struct ui_editor *e, const struct fw89_key *k) {
+	struct prediction *t = prediction(e);
+	bool press = k->type == FW89_KEY_PRESS;
+	if (!t->next || (!press && k->type != FW89_KEY_REPEAT))
+		return false;
+	if (k->role == FW89_ROLE_DOWN) {
+		t->suggestion = (t->suggestion + 1) % t->w.c.count;
+		return true;
 	}
-	t->suggested = strlen(t->digits);
+	if (!press)
+		return false;
+	drop_next(t);
+	if (k->role != FW89_ROLE_RIGHT)
+		return false;
+	accept_next(e);
+	return true;
 }
 
-/* Drop the suggested word and enter it again letter by letter. */
-static void spell(struct ui_editor *e) {
-	struct prediction *t = e->t9;
-	mt_replace_word(&e->m, t->suggested, "");
-	reset(t);
-	t->spelling = true;
-}
-
-/* The stock's Save after Spell: the word joins My dictionary, also with learning off. */
-static void save_word(struct ui_editor *e) {
+/* False: the ordinary keys go on with it. */
+static bool prediction_key(fw89_screen *s, const struct fw89_key *k, int d) {
+	struct ui_editor *e = ed_of(s);
+	struct t9_word *w = &prediction(e)->w;
 	struct mt *m = &e->m;
-	struct prediction *t = e->t9;
-	mt_commit(m);
-	size_t a = mt_offset(m, t->start), b = mt_offset(m, m->cur);
-	char word[T9_BYTES];
-	if (b - a < sizeof(word)) {
-		memcpy(word, m->text + a, b - a);
-		word[b - a] = 0;
-		int rc = fw89_t9_add(word);
-		if (rc)
-			ui_error_show(ui_tr(rc == -EINVAL ? "t9.invalid" : "t9.failed"));
-	} else
-		ui_error_show(ui_tr("t9.invalid"));
-	finish(e, false);
-}
-
-/* Return false to continue with the standard multi-tap and navigation handlers. */
-static bool prediction_key(struct ui_editor *e, const struct fw89_key *k, int d) {
-	struct prediction *t = e->t9;
-	struct mt *m = &e->m;
-	bool press = k->type == FW89_KEY_PRESS, nav = press || k->type == FW89_KEY_REPEAT;
+	bool press = k->type == FW89_KEY_PRESS;
+	if (suggestion_key(e, k))
+		return true;
 	if (d == 1) {
 		if (press)
-			t->space_down = true;
-		else if (t->space_down && k->type == FW89_KEY_LONG) {
-			if (t->spelling)
-				finish(e, false);
-			else
-				spell(e);
-		} else if (t->space_down && k->type == FW89_KEY_RELEASE)
-			finish(e, true);
+			t9w_close(w, m, true);
+		return false;
+	}
+	if (d >= 0) {
+		if (press)
+			t9w_digit(w, m, d, ui_ms(), UI_MOTION_MULTITAP_COMMIT_MS);
+		else if (k->type == FW89_KEY_LONG)
+			t9w_hold_digit(w, m, d);
 		return true;
 	}
-	if (press && k->role == FW89_ROLE_SOFT_LEFT) {
-		switch (left_action(e)) {
-			case LEFT_NEXT:
-				t->candidate = (t->candidate + 1) % t->matches.count;
-				if (!t->next)
-					mt_replace_word(m, t->suggested, t->matches.word[t->candidate]);
-				return true;
-			case LEFT_SPELL:
-				spell(e);
-				return true;
-			case LEFT_SAVE:
-				save_word(e);
-				return true;
-			case LEFT_DONE:
-				break;
-		}
-	}
-	if (t->next && k->role == FW89_ROLE_RIGHT && nav) {
-		const char *word = t->matches.word[t->candidate];
-		if (press && m->len + tx_utf8_length(word) < m->max &&
-		        strlen(m->text) + strlen(word) + 1 < sizeof(m->text)) {
-			t->start = m->cur;
-			t->typed = mt_replace_word(m, 0, word);
-			finish(e, true);
-		}
-		return true;
-	}
-	if (d >= 2) {
-		if (press) {
-			if (t->next)
-				reset(t);
-			if (!t->typed) {
-				t->typed = true;
-				t->start = m->cur;
-			}
-			if (!t->spelling) {
-				size_t len = strlen(t->digits);
-				if (len == T9_LENGTH)
-					ui_toast_show(ui_tr("t9.limit"), FW89_ICON_WARNING);
-				else {
-					t->digits[len] = '0' + d;
-					t->digits[len + 1] = 0;
-					predict(e);
-				}
-			}
-		}
-		return !t->spelling;
-	}
-	if (nav && k->role == FW89_ROLE_SOFT_RIGHT) {
-		size_t len = strlen(t->digits);
-		if (len) {
-			t->digits[len - 1] = 0;
-			predict(e);
+	if (!press)
+		return false;
+	switch (k->role) {
+		case FW89_ROLE_SOFT_LEFT:
+			if (!w->open)
+				return false;
+			t9w_next(w, m);
 			return true;
-		}
-		if (t->typed && m->cur > t->start)
+		case FW89_ROLE_SOFT_RIGHT:
+			if (t9w_blank(w)) {
+				spell(s);
+				return true;
+			}
+			if (t9w_clear(w, m))
+				return true;
+			t9w_forget(w);
+			return false;
+		case FW89_ROLE_LEFT:
+			if (e->selecting)
+				return false;
+			t9w_left(w, m);
+			return true;
+		case FW89_ROLE_RIGHT:
+			if (e->selecting)
+				return false;
+			t9w_right(w, m);
+			return true;
+		default:
+			t9w_close(w, m, k->role == FW89_ROLE_CENTER);
 			return false;
 	}
-	if (press && (d == 0 || k->role == FW89_ROLE_CENTER || k->role == FW89_ROLE_SOFT_LEFT))
-		finish(e, false);
-	else if (nav && (k->role == FW89_ROLE_SOFT_RIGHT || k->role == FW89_ROLE_LEFT ||
-	                        k->role == FW89_ROLE_RIGHT || k->role == FW89_ROLE_UP ||
-	                        k->role == FW89_ROLE_DOWN || k->code == FW89_KC_STAR)) {
-		reset(t);
-		t->previous[0] = 0;
+}
+
+/* A held Left, Right or Clear works by words, in place of what its press did. The stock's next
+ * step comes about 1.2 s later. */
+#define WORD_REPEATS 8
+
+static bool held_key(struct ui_editor *e, const struct fw89_key *k) {
+	bool clear = k->role == FW89_ROLE_SOFT_RIGHT;
+	if (!clear && k->role != FW89_ROLE_LEFT && k->role != FW89_ROLE_RIGHT)
+		return false;
+	switch (k->type) {
+		case FW89_KEY_PRESS:
+			e->held = 0;
+			e->before = e->m;
+			if (prediction(e) && t9w_blank(&prediction(e)->w))
+				mt_replace_word(&e->before, prediction(e)->w.shown, "", 0);
+			return false;
+		case FW89_KEY_LONG:
+			e->held = k->role;
+			e->repeats = 0;
+			e->m = e->before;
+			if (prediction(e)) {
+				drop_next(prediction(e));
+				t9w_forget(&prediction(e)->w);
+			}
+			break;
+		case FW89_KEY_REPEAT:
+			if (e->held != k->role || ++e->repeats % WORD_REPEATS)
+				return true;
+			break;
+		default:
+			e->held = 0;
+			return true;
 	}
-	return false;
+	if (clear)
+		mt_erase_word(&e->m);
+	else if (k->role == FW89_ROLE_LEFT)
+		mt_word_left(&e->m);
+	else
+		mt_word_right(&e->m);
+	return true;
 }
 
 /* The clipboard owns its copy even when the source package is unloaded. */
@@ -534,87 +625,76 @@ static void move_line(struct ui_editor *e, int step) {
 	lv_label_set_recolor(label, true);
 }
 
-/* # and Options turn prediction on or off here and for later editors, as the Settings switch. */
-static void set_prediction(struct ui_editor *e, bool on) {
-	if (!HAS_T9 || on == (e->t9 != NULL))
-		return;
-	mt_commit(&e->m);
-	if (on && !t9_available(e->m.lang == MT_RU)) {
-		ui_error_show(ui_tr("edit.missing"));
-		return;
-	}
-	if (on) {
-		e->t9 = lv_malloc_zeroed(sizeof(*e->t9));
-		sync_dictionary(e);
-	} else {
-		t9_flush();
-		lv_free(e->t9);
-		e->t9 = NULL;
-	}
-	if (fw89_sys_set(FW89_SYS_T9, on))
-		ui_error_show(ui_tr("t9.failed"));
-}
-
-/* Hold #: the stock's input variants in the order its short # steps through them
- * (doc/ui/stock-t9.md, fact 8). There is no ABC among them. */
+/* Hold #: the stock's list and order (doc/ui/stock-t9.md, "Entry modes"). */
 static const struct variant {
 	uint8_t mode; /* enum mt_mode */
 	bool t9;
 } variants[] = {
         {MT_LOWER, false},
-        {MT_SENTENCE, false},
+        {MT_ONCE, false},
+        {MT_UPPER, false},
         {MT_LOWER, true},
-        {MT_SENTENCE, true},
+        {MT_ONCE, true},
+        {MT_UPPER, true},
         {MT_DIGITS, false},
 };
 #define VARIANTS (sizeof(variants) / sizeof(variants[0]))
 
+/* The variants of this editor: without a dictionary the T9 ones are left out. */
+static unsigned variants_of(const struct ui_editor *e, const struct variant *out[VARIANTS]) {
+	unsigned n = 0;
+	for (unsigned i = 0; i < VARIANTS; i++)
+		if (!variants[i].t9 || available(e))
+			out[n++] = &variants[i];
+	return n;
+}
+
 static void mode_chosen(fw89_screen *s, int choice) {
 	struct ui_editor *e = ed_of(s);
-	struct mt *m = &e->m;
-	if (choice < 0 || choice >= (int)VARIANTS)
+	const struct variant *v[VARIANTS];
+	if (choice < 0 || choice >= (int)variants_of(e, v))
 		return;
-	const struct variant *v = &variants[choice];
-	if (v->mode != MT_DIGITS)
-		set_prediction(e, v->t9);
-	else if (m->mode != MT_DIGITS)
-		m->before_digits = m->mode;
-	m->mode = v->mode;
+	if (v[choice]->mode != MT_DIGITS)
+		e->m.t9 = v[choice]->t9;
+	mt_set_mode(&e->m, v[choice]->mode);
+	remember_method(e);
 	redraw(s);
 }
 
 static void mode_menu(fw89_screen *s, struct ui_editor *e) {
 	static char labels[VARIANTS][12];
 	const char *items[VARIANTS];
-	uint8_t was = e->m.mode, now = was == MT_UPPER ? MT_SENTENCE : was;
-	unsigned focus = 0;
+	const struct variant *v[VARIANTS];
+	unsigned focus = 0, n = variants_of(e, v);
+	close_word(e, false);
 	mt_commit(&e->m);
-	if (HAS_T9 && e->t9) {
-		reset(e->t9);
-		e->t9->previous[0] = 0;
-	}
-	for (unsigned i = 0; i < VARIANTS; i++) {
-		e->m.mode = variants[i].mode;
-		snprintf(labels[i], sizeof(labels[i]), "%s%s", variants[i].t9 ? "T9" : "",
-		        mt_mode_label(&e->m));
+	bool t9 = predicting(e);
+	for (unsigned i = 0; i < n; i++) {
+		struct mt m = {.lang = e->m.lang, .mode = v[i]->mode, .t9 = v[i]->t9};
+		mode(e, &m, labels[i], sizeof(labels[i]));
 		items[i] = labels[i];
-		if (variants[i].mode == now && (now == MT_DIGITS || variants[i].t9 == (e->t9 != NULL)))
+		if (v[i]->mode == e->m.mode && v[i]->t9 == t9)
 			focus = i;
 	}
-	e->m.mode = was;
 	redraw(s);
-	fw89_sheet(s, ui_tr("edit.modes"), items, VARIANTS, focus, mode_chosen);
+	fw89_sheet(s, ui_tr("edit.modes"), items, n, focus, mode_chosen);
 }
 
-enum {
-	MARK,
-	ALL,
-	COPY,
-	CUT,
-	PASTE,
-	NEWLINE,
-	PREDICT
-};
+static void language_chosen(fw89_screen *s, int choice) {
+	struct ui_editor *e = ed_of(s);
+	if (choice < 0)
+		return;
+	input_language = (int8_t)(choice - 1);
+	mt_set_lang(&e->m, language());
+	sync_dictionary(e);
+	redraw(s);
+}
+
+static void language_menu(fw89_screen *s) {
+	const char *items[] = {ui_tr("edit.automatic"), "English", "Русский"};
+	fw89_sheet(
+	        s, ui_tr("edit.language"), items, 3, (unsigned)(input_language + 1), language_chosen);
+}
 
 static void edit_action(fw89_screen *s, int choice) {
 	struct ui_editor *e = ed_of(s);
@@ -623,6 +703,11 @@ static void edit_action(fw89_screen *s, int choice) {
 	unsigned last = e->selecting ? LV_MAX(e->anchor, m->cur) : m->cur;
 	if (choice < 0)
 		return;
+	choice = e->options[choice];
+	if (choice == LANGUAGE) {
+		language_menu(s);
+		return;
+	}
 	if (choice == MARK) {
 		e->selecting = !e->selecting;
 		e->anchor = m->cur;
@@ -630,8 +715,6 @@ static void edit_action(fw89_screen *s, int choice) {
 		e->selecting = true;
 		e->anchor = 0;
 		m->cur = m->len;
-	} else if (choice == PREDICT) {
-		set_prediction(e, !e->t9);
 	} else {
 		if ((choice == COPY || choice == CUT) && first == last) {
 			first = 0;
@@ -666,16 +749,25 @@ static void edit_action(fw89_screen *s, int choice) {
 }
 
 static void edit_menu(fw89_screen *s, struct ui_editor *e) {
+	static const char *const names[OPTION_COUNT] = {[MARK] = "edit.mark",
+	        [COPY] = "edit.copy",
+	        [PASTE] = "edit.paste",
+	        [LANGUAGE] = "edit.language",
+	        [ALL] = "edit.all",
+	        [CUT] = "edit.cut",
+	        [NEWLINE] = "edit.newline"};
+	const char *items[OPTION_COUNT];
+	unsigned n = 0;
+	close_word(e, false);
 	mt_commit(&e->m);
-	if (HAS_T9 && e->t9) {
-		reset(e->t9);
-		e->t9->previous[0] = 0;
+	for (unsigned i = 0; i < OPTION_COUNT; i++) {
+		if (!e->prose && i != LANGUAGE)
+			continue;
+		items[n] = ui_tr(i == MARK && e->selecting ? "edit.unmark" : names[i]);
+		e->options[n++] = (uint8_t)i;
 	}
-	const char *items[] = {ui_tr(e->selecting ? "edit.unmark" : "edit.mark"), ui_tr("edit.all"),
-	        ui_tr("edit.copy"), ui_tr("edit.cut"), ui_tr("edit.paste"), ui_tr("edit.newline"),
-	        ui_tr(e->t9 ? "edit.off" : "edit.on")};
 	redraw(s);
-	fw89_sheet(s, ui_tr("ui.options"), items, HAS_T9 ? 7 : 6, 0, edit_action);
+	fw89_sheet(s, ui_tr("ui.options"), items, n, 0, edit_action);
 }
 
 bool ui_editor_key(fw89_screen *s, const struct fw89_key *k) {
@@ -685,76 +777,94 @@ bool ui_editor_key(fw89_screen *s, const struct fw89_key *k) {
 	bool press = k->type == FW89_KEY_PRESS, nav = press || k->type == FW89_KEY_REPEAT;
 
 	sync_dictionary(e);
+	if (press) {
+		e->pressed = k->code + 1;
+		e->press = ui_appmgr_presses();
+	} else if ((nav || k->type == FW89_KEY_LONG) && k->code != FW89_KC_HASH &&
+	           (e->pressed != k->code + 1 || e->press != ui_appmgr_presses())) {
+		return true; /* its press went to a menu, a call or another screen */
+	}
 	if (press && e->submit && k->role == FW89_ROLE_SEND) {
 		mt_commit(m);
 		redraw(s);
 		e->submit(s);
 		return true;
 	}
-	if (press && e->options && k->role == FW89_ROLE_SOFT_LEFT) {
+	if (press && e->more && k->role == FW89_ROLE_SOFT_LEFT) {
 		mt_commit(m);
 		redraw(s);
-		e->options(s);
+		e->more(s);
 		return true;
 	}
 	if (e->prose && press && k->role == FW89_ROLE_SEND) {
 		edit_menu(s, e);
 		return true;
 	}
-	if (e->selecting && nav && k->role == FW89_ROLE_SOFT_RIGHT && m->cur != e->anchor) {
-		mt_replace_range(m, LV_MIN(m->cur, e->anchor), LV_MAX(m->cur, e->anchor), "");
+	if (!s->app && press && k->role == FW89_ROLE_SEND) {
+		save(s, false);
+		return true;
+	}
+	if (e->selecting && nav && k->role == FW89_ROLE_SOFT_RIGHT) {
 		e->selecting = false;
+		if (m->cur != e->anchor) {
+			mt_replace_range(m, LV_MIN(m->cur, e->anchor), LV_MAX(m->cur, e->anchor), "");
+			e->pressed = 0;
+			redraw(s);
+			return true;
+		}
+	}
+	if (m->phone && (k->code == FW89_KC_HASH ||
+	                        (k->code == FW89_KC_STAR && (k->type == FW89_KEY_LONG || m->code))))
+		return true; /* no letters: nothing to choose */
+	if (m->phone && d == 0 && k->type == FW89_KEY_LONG) {
+		if (!m->code)
+			mt_hold_zero(m);
 		redraw(s);
 		return true;
 	}
 	if (press && (d >= 0 || k->code == FW89_KC_STAR || k->code == FW89_KC_HASH))
 		e->selecting = false;
-	if (hash_toggles(e) && k->code == FW89_KC_HASH) {
+	if (k->code == FW89_KC_HASH) {
 		if (press) {
-			set_prediction(e, !e->t9);
-			redraw(s);
-		} else if (k->type == FW89_KEY_LONG)
+			bool t9 = predicting(e);
+			mt_next_mode(m, available(e));
+			if (predicting(e) != t9)
+				close_word(e, true);
+		} else if (k->type == FW89_KEY_LONG) {
 			mode_menu(s, e);
+			return true;
+		}
+		redraw(s);
 		return true;
 	}
-	if (HAS_T9 && e->t9 && e->t9->available && m->mode != MT_DIGITS && prediction_key(e, k, d)) {
+	if (press) {
+		m->cycling = false;
+		remember_method(e);
+	}
+	if (held_key(e, k) || (predicting(e) && prediction_key(s, k, d))) {
 		redraw(s);
 		return true;
 	}
 	if (d >= 0) {
 		if (press)
 			mt_digit(m, d, ui_ms(), UI_MOTION_MULTITAP_COMMIT_MS);
-		else if (k->type == FW89_KEY_LONG && m->pend == d && m->mode != MT_DIGITS) {
-			char dig[2] = {(char)('0' + d), 0};
-			mt_erase(m);
-			mt_insert(m, dig);
-		} else
-			return true;
-		redraw(s);
-		return true;
-	}
-	if (k->code == FW89_KC_HASH) {
-		if (press)
-			mt_next_mode(m);
-		else if (k->type == FW89_KEY_LONG)
-			mt_toggle_digits(m);
+		else if (k->type == FW89_KEY_LONG && m->mode != MT_DIGITS)
+			mt_hold_digit(m, d);
 		else
 			return true;
 		redraw(s);
 		return true;
 	}
 	if (k->code == FW89_KC_STAR) {
-		/* A press may become a hold (the other alphabet), so the sheet opens on the
-		 * release; the pending letter is committed at once, as the sheet would. */
+		/* A press may become a hold (Options), so the sheet opens on the release; the pending
+		 * letter is committed at once, as the sheet would. */
 		if (press) {
 			mt_commit(m);
 			e->star_down = 1;
 			redraw(s);
 		} else if (k->type == FW89_KEY_LONG) {
 			e->star_down = 0;
-			mt_next_lang(m);
-			sync_dictionary(e);
-			redraw(s);
+			edit_menu(s, e);
 		} else if (k->type == FW89_KEY_RELEASE && e->star_down) {
 			e->star_down = 0;
 			ui_symbols_open(s);
@@ -763,7 +873,7 @@ bool ui_editor_key(fw89_screen *s, const struct fw89_key *k) {
 	}
 	switch (k->role) {
 		case FW89_ROLE_SOFT_RIGHT:
-			if (m->len == 0)
+			if (nothing_to_clear(e))
 				return !press; /* back: the convention pops the screen */
 			if (nav)
 				mt_erase(m);
@@ -777,13 +887,13 @@ bool ui_editor_key(fw89_screen *s, const struct fw89_key *k) {
 				mt_right(m);
 			break;
 		case FW89_ROLE_UP:
-			if (nav && (e->prose || e->multiline))
+			if (nav && (e->prose || e->m.multiline))
 				move_line(e, -1);
 			else if (press)
 				mt_home(m);
 			break;
 		case FW89_ROLE_DOWN:
-			if (nav && (e->prose || e->multiline))
+			if (nav && (e->prose || e->m.multiline))
 				move_line(e, 1);
 			else if (press)
 				mt_end(m);
@@ -803,58 +913,85 @@ bool ui_editor_key(fw89_screen *s, const struct fw89_key *k) {
 static void editor_build(fw89_screen *s) {
 	struct ui_editor *e = ed_of(s);
 	sync_dictionary(e);
+	if (prediction(e)) /* Settings may have changed it meanwhile */
+		prediction(e)->w.learn = enabled(FW89_SYS_T9_LEARN);
 	fw89_title(s, e->title);
 	char pill[16];
-	fw89_title_pill(s, mode(e, pill, sizeof(pill)));
+	mode(e, &e->m, pill, sizeof(pill));
+	fw89_title_pill(s, pill);
 	bool cancel = e->opened_empty && e->m.len == 0;
-	fw89_softkeys(s, ui_tr(e->options ? "ui.options" : cancel ? "ui.cancel" : "ui.done"),
-	        cancel && !e->options ? FW89_ICON_X : FW89_ICON_CHECK,
-	        ui_tr(e->m.len ? "ui.clear" : "ui.back"));
+	fw89_softkeys(s, ui_tr(cancel ? "ui.cancel" : "ui.done"),
+	        cancel ? FW89_ICON_X : FW89_ICON_CHECK, ui_tr(right_key(e)));
 	s->body = UI_BODY_EDITOR;
 }
 
 static const struct fw89_screen_def editor_def = {.id = "editor", .build = editor_build};
 
-enum input {
-	PLAIN,
-	PROSE,
-	SECRET
-};
-
-static fw89_screen *push(fw89_app *app, const struct fw89_editor_def *def, void *ctx,
-        enum input input, const struct fw89_editor_ext *ext) {
+static struct ui_editor *make(const struct fw89_editor_def *def, enum input input,
+        const struct fw89_editor_ext *extra) {
 	struct ui_editor *e = lv_malloc_zeroed(sizeof(*e));
 	LV_ASSERT_MALLOC(e);
-	unsigned ext_len = def->ext ? (unsigned)tx_utf8_length(def->ext) : 0;
-	unsigned max = def->max > ext_len ? def->max - ext_len : 1;
-	bool multiline = ext && ext->multiline;
-	bool latin = ext && ext->latin;
+	bool ext = def->ext && def->ext[0];
+	bool multiline = extra && extra->multiline;
+	bool latin = extra && extra->latin;
+	e->private_text = extra && extra->private_text;
+	e->closed = extra ? extra->closed : NULL;
+	e->more = extra ? extra->options : NULL;
+	e->submit = extra ? extra->submit : NULL;
+	e->edited = extra ? extra->edited : NULL;
+	e->counter = extra ? extra->counter : NULL;
+	size_t size = (def->text ? strlen(def->text) : 0) + (ext ? strlen(def->ext) : 0) + 1;
+	char *whole = lv_malloc(size);
+	LV_ASSERT_MALLOC(whole);
+	lv_snprintf(whole, size, "%s%s", def->text ? def->text : "", ext ? def->ext : "");
 	e->secret = input == SECRET;
-	e->multiline = multiline;
-	e->private_text = ext && ext->private_text;
-	e->closed = ext ? ext->closed : NULL;
-	e->options = ext ? ext->options : NULL;
-	e->submit = ext ? ext->submit : NULL;
-	e->edited = ext ? ext->edited : NULL;
-	e->counter = ext ? ext->counter : NULL;
-	mt_init(&e->m, def->text ? def->text : "",
-	        ui_lang_get() == UI_LANG_RU && !e->secret && !latin ? MT_RU : MT_EN, max,
-	        def->fat_name);
-	if (e->secret) /* no capital where a sentence would have one */
-		e->m.mode = MT_LOWER;
-	if (def->digits)
-		mt_toggle_digits(&e->m);
+	mt_init(&e->m, whole, e->secret || input == LATIN || latin ? MT_EN : language(),
+	        def->max ? def->max : 1, def->fat_name);
+	lv_free(whole);
+	if (ext)
+		e->m.cur = (unsigned)tx_utf8_length(def->text ? def->text : "");
+	if (ext)
+		mt_recase(&e->m, false);
+	if (e->secret) { /* no capital where a sentence would have one */
+		e->m.autocase = false;
+		mt_set_mode(&e->m, MT_LOWER);
+	}
+	if (input == NAME) {
+		e->m.names = true;
+		mt_recase(&e->m, false);
+	}
+	e->m.code = e->secret && def->digits;
+	e->m.phone = input == PHONE || e->m.code; /* no letters */
+	e->m.tones = input == PHONE && def->max >= FW89_NUMBER_MAX;
+	if (def->digits || e->m.phone)
+		mt_set_mode(&e->m, MT_DIGITS);
 	e->prose = (input == PROSE || (multiline && input != SECRET)) && !def->digits &&
-	           !def->fat_name && !ext_len && !latin;
-	if (HAS_T9 && e->prose && enabled(FW89_SYS_T9))
+	           !def->fat_name && !ext && !latin;
+	e->m.multiline = e->prose || multiline;
+	if (HAS_T9 && e->prose) {
 		e->t9 = lv_malloc_zeroed(sizeof(*e->t9));
+		LV_ASSERT_MALLOC(e->t9);
+		e->m.t9 = e->saved_t9 = enabled(FW89_SYS_T9);
+	}
 	e->count = def->count;
 	e->done = def->done;
 	e->title = ui_strdup(def->title);
-	e->ext = ui_strdup(def->ext);
-	e->ext_len = ext_len;
 	e->opened_empty = !def->text || !def->text[0];
-	return ui_screen_push_with(app, &editor_def, ctx, e);
+	return e;
+}
+
+static fw89_screen *push(fw89_app *app, const struct fw89_editor_def *def, void *ctx,
+        enum input input, const struct fw89_editor_ext *extra) {
+	return ui_screen_push_with(app, &editor_def, ctx, make(def, input, extra));
+}
+
+fw89_screen *ui_editor_system(const struct fw89_editor_def *def) {
+	fw89_screen *s = lv_malloc_zeroed(sizeof(*s));
+	LV_ASSERT_MALLOC(s);
+	s->def = &editor_def;
+	s->sk_icon = FW89_ICON_NONE;
+	s->editor = make(def, LATIN, NULL);
+	return s;
 }
 
 fw89_screen *fw89_editor_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx) {
@@ -869,17 +1006,37 @@ fw89_screen *fw89_secret_push(fw89_app *app, const struct fw89_editor_def *def, 
 	return push(app, def, ctx, SECRET, NULL);
 }
 
+fw89_screen *fw89_name_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx) {
+	return push(app, def, ctx, NAME, NULL);
+}
+
+fw89_screen *fw89_number_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx) {
+	return push(app, def, ctx, PHONE, NULL);
+}
+
 fw89_screen *fw89_editor_push_ex(fw89_app *app, const struct fw89_editor_def *def,
-        const struct fw89_editor_ext *ext, void *ctx) {
-	return push(app, def, ctx, PLAIN, ext);
+        const struct fw89_editor_ext *extra, void *ctx) {
+	return push(app, def, ctx, PLAIN, extra);
 }
 
 fw89_screen *fw89_prose_push_ex(fw89_app *app, const struct fw89_editor_def *def,
-        const struct fw89_editor_ext *ext, void *ctx) {
-	return push(app, def, ctx, PROSE, ext);
+        const struct fw89_editor_ext *extra, void *ctx) {
+	return push(app, def, ctx, PROSE, extra);
 }
 
 fw89_screen *fw89_secret_push_ex(fw89_app *app, const struct fw89_editor_def *def,
-        const struct fw89_editor_ext *ext, void *ctx) {
-	return push(app, def, ctx, SECRET, ext);
+        const struct fw89_editor_ext *extra, void *ctx) {
+	return push(app, def, ctx, SECRET, extra);
+}
+
+int fw89_editor_text(fw89_screen *s, char *buf, size_t len) {
+	struct ui_editor *e = ed_of(s);
+	if (!e)
+		return -EINVAL;
+	close_word(e, true);
+	mt_commit(&e->m);
+	if (strlen(e->m.text) >= len)
+		return -ENOSPC;
+	strcpy(buf, e->m.text);
+	return 0;
 }

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * mediad's core, independent of the bus and of NuttX: the library scan and index, thumbnails,
- * playlists and the play queue. The service glue (with T4.1's lib/bus and settings, T3.4's
- * card events and T5.2's audiod) calls these functions from mediad's thread; see doc/mediad.md.
+ * playlists and the play queue. The service glue (with lib/bus and settings, storaged's
+ * card events and audiod) calls these functions from mediad's thread; see doc/mediad.md.
  */
 #ifndef FW89_MEDIAD_MEDIAD_H
 #define FW89_MEDIAD_MEDIAD_H
@@ -10,7 +10,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
+#include "mediad/folder.h"
 #include "mediad/index.h"
 #include "mediad/msg.h"
 #include "mediad/thumbs.h"
@@ -36,7 +38,7 @@ enum mediad_state {
 struct mediad_now {
 	uint32_t generation;
 	uint32_t track; /* MDX_NONE when the queue is empty */
-	uint32_t pos;   /* in play order */
+	uint32_t pos;   /* in play order; MDX_NONE while the opened file's folder isn't read */
 	uint32_t len;
 	uint32_t position_ms;
 	uint8_t state;
@@ -44,7 +46,7 @@ struct mediad_now {
 	uint8_t repeat;
 };
 
-/* What mediad asks of the player (audiod, T5.2). */
+/* What mediad asks of the player (audiod). */
 struct mediad_player_ops {
 	void (*play)(void *ctx, uint32_t track, const char *path, uint32_t start_ms);
 	/* The track to continue with when the current one ends (gapless); MDX_NONE: none. */
@@ -70,6 +72,10 @@ enum mediad_player_event {
 
 struct mediad_config {
 	const char *roots[MEDIAD_MAX_ROOTS]; /* "/card", "/data/music"; NULL-terminated */
+	/* The root on a file system that keeps local time, and the local time of a file's st_mtime:
+	 * its files stay the same ones after a change of the time zone. NULL for none. */
+	const char *local_root;
+	time_t (*local_time)(time_t utc);
 	const char *cache_dir;               /* library.idx, thumbs.pack, queue.m3u8, queue.state */
 	const char *playlist_dir;            /* where the queue is saved as a playlist */
 	uint16_t thumb_sizes[MDT_SIZES];     /* tokens.json cover: thumb, widget, player */
@@ -114,6 +120,8 @@ int mediad_scan_start(struct mediad *md);
 /* Handles up to budget scan steps (roots, directory entries and ends); > 0 while there is more to do, 0 when the new index is in place,
  * < 0 on failure (the old index stays). */
 int mediad_scan_step(struct mediad *md, unsigned budget);
+/* Drops a running scan and closes its folders; the old index stays. */
+void mediad_scan_abort(struct mediad *md);
 void mediad_scan_stats(const struct mediad *md, struct mediad_scan_stats *out);
 
 struct mdx *mediad_index(struct mediad *md);
@@ -121,6 +129,17 @@ struct mdt *mediad_thumbs(struct mediad *md);
 
 /* Queue. Positions are in play order. */
 int mediad_queue_set(struct mediad *md, uint32_t view, uint32_t parent, uint32_t start);
+/* Plays the file at once. The files beside it that play as sound become the queue, in the order of
+ * Files, once mediad_step() has read their names. MEDIAD_EINVAL: it doesn't play as sound. */
+int mediad_play_file(struct mediad *md, const char *path);
+/* A piece of the work that the queue wants done between requests: a folder's names, the tags and
+ * the cover of a file outside the library. */
+void mediad_step(struct mediad *md);
+/* When there is a piece, in ms; -1: none. */
+int mediad_step_wait(struct mediad *md);
+/* The drive at root (a static string) is out and nothing is read there; NULL: the drives are
+ * back. */
+void mediad_drive_out(struct mediad *md, const char *root);
 int mediad_queue_add(struct mediad *md, uint32_t track, bool next);
 int mediad_queue_remove(struct mediad *md, uint32_t pos);
 int mediad_queue_clear(struct mediad *md);
@@ -134,8 +153,15 @@ void mediad_now(struct mediad *md, struct mediad_now *now);
 uint32_t mediad_upcoming(struct mediad *md);
 int mediad_queue_save(struct mediad *md, const char *name);
 int mediad_save_state(struct mediad *md);
+/* mediad_save_state() leaves the write to a thread: until it is done. false: it failed. */
+bool mediad_saved(struct mediad *md);
 /* Resumes playback where the saved state left it. */
 int mediad_resume(struct mediad *md);
+/* The queue stands at pos (MDX_NONE: where it is), stopped, and mediad_resume() starts at position_ms. */
+void mediad_queue_place(struct mediad *md, uint32_t pos, uint32_t position_ms);
+/* The drive at root stays out, and the next scan takes its songs from the queue. If the current one
+ * is on it, the queue comes back with the drive, unless something was played meanwhile. */
+void mediad_queue_hold(struct mediad *md, const char *root);
 
 void mediad_player_event(struct mediad *md, enum mediad_player_event ev, uint32_t position_ms);
 

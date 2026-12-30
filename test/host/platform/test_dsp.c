@@ -16,6 +16,8 @@
 
 #include "../lib/check.h"
 #include "dsp_internal.h"
+#include "dsp_mp3_code.h"
+#include "dsp_sbc_code.h"
 #include "personality.h"
 #include "sha256.h"
 #include "stream.h"
@@ -195,6 +197,26 @@ static void test_bundled(void) {
 	CHECK_INT(s.branch, 0x0020);
 	CHECK(dsp_stream_accepted(&s, list, 2));
 	CHECK(!dsp_stream_accepted(&s, list, 1));
+	/* Several streams one behind the other: the accepted one, wherever it stands; none; a broken one. */
+	struct dsp_stream one;
+	uint8_t several[2 * sizeof(data)], hash[2][SHA256_BYTES];
+	memcpy(several, data, sizeof(data));
+	memcpy(several + sizeof(data), data, sizeof(data));
+	several[sizeof(data) + 6] ^= 1;
+	fw89_sha256(several + sizeof(data), sizeof(data), hash[0]);
+	memset(hash[1], 0, SHA256_BYTES);
+	CHECK_INT(dsp_stream_pick(several, sizeof(several), 0x0602, 507, list, 2, &one), 0);
+	CHECK(one.data == several && one.size == sizeof(data) && one.mask == 0x0602);
+	CHECK_INT(dsp_stream_pick(several, sizeof(several), 0x0602, 507,
+	                  (const uint8_t (*)[SHA256_BYTES])hash, 1, &one), 0);
+	CHECK(one.data == several + sizeof(data));
+	CHECK_INT(one.branch, 0x0020);
+	CHECK_INT(dsp_stream_pick(several, sizeof(several), 0x0602, 507,
+	                  (const uint8_t (*)[SHA256_BYTES])hash + 1, 1, &one), -ENOENT);
+	CHECK_INT(dsp_stream_pick(several, sizeof(several), 0x0602, 507, NULL, 0, &one), -ENOENT);
+	CHECK_INT(dsp_stream_pick(several, 0, 0x0602, 507, list, 2, &one), -ENOENT);
+	CHECK_INT(dsp_stream_pick(several, sizeof(several) - 1, 0x0602, 507,
+	                  (const uint8_t (*)[SHA256_BYTES])hash, 1, &one), -EBADMSG);
 	/* One changed byte is no longer accepted; records too long for the boot pipe are refused. */
 	data[7] ^= 1;
 	CHECK_INT(dsp_stream_check(&s, 507), 0);
@@ -260,12 +282,14 @@ static void test_entry_nth(void) {
 static struct {
 	bool answers; /* commands are acknowledged */
 	bool rejects; /* ... with 0 in word 0 instead of -ID */
+	bool restart_after_refusal; /* another thread restarts the DSP as soon as it is taken for hung */
 	bool boots;   /* the records and BRANCH make it answer again */
 	bool clock;
 	bool accept_any;
-	bool routed, playing, reject_idle, fail_open;
+	bool routed, playing, stays_on, stopped, fail_open;
+	uint16_t reject_id; /* the one command the live DSP refuses */
 	unsigned idles;
-	unsigned resets, records, branches, fasts, signals;
+	unsigned resets, records, branches, signals;
 	char log[512];
 	hal_irq_handler_t irq[HAL_DSP_IRQ_LINES];
 } fake = {.answers = true, .boots = true};
@@ -273,6 +297,15 @@ static uint16_t shared[0x2000];
 static uint16_t flags;
 static uint64_t now;
 static const uint16_t pipe_word[DSP_PIPES] = {0x005, 0x021, 0x03D};
+
+/* The DSP's memories for the headset test: the memory commands, and the worker with
+ * dsp/sbc/block.asm as far as the ARM sees them. Off otherwise, when commands only answer. */
+static struct {
+	bool on, deaf; /* deaf: block requests stay unanswered */
+	unsigned pokes, answers, frames, loads, late;
+	uint16_t take[8];
+	uint16_t data[0x10000], code[0x2000];
+} dram;
 
 uint64_t hal_time_us(void) {
 	return ++now;
@@ -293,13 +326,13 @@ void hal_irq_restore(hal_irqstate_t s) {
 	(void)s;
 }
 void hal_mutex_init(hal_mutex_t *m) {
-	(void)m;
+	m->opaque[0] = 1;
 }
 void hal_mutex_destroy(hal_mutex_t *m) {
 	(void)m;
 }
 void hal_mutex_lock(hal_mutex_t *m) {
-	(void)m;
+	CHECK(m->opaque[0]); /* on the phone the caller would wait for ever */
 }
 static bool codec_busy;
 bool hal_mutex_timedlock(hal_mutex_t *m, uint32_t timeout_ms) {
@@ -308,7 +341,19 @@ bool hal_mutex_timedlock(hal_mutex_t *m, uint32_t timeout_ms) {
 	return !codec_busy;
 }
 void hal_mutex_unlock(hal_mutex_t *m) {
+	struct dsp_info i;
+
 	(void)m;
+	if (!fake.restart_after_refusal)
+		return;
+	fake.restart_after_refusal = false; /* dsp_get_info() has a lock of its own */
+	dsp_get_info(&i);
+	fake.restart_after_refusal = !i.hung;
+	if (i.hung) {
+		fake.rejects = false;
+		CHECK_INT(dsp_power_hold(), 0);
+		dsp_power_release();
+	}
 }
 static unsigned sem_count(hal_sem_t *s) {
 	unsigned v;
@@ -354,13 +399,20 @@ int hal_dsp_start(uint16_t *mask) {
 }
 int hal_dsp_reset(uint16_t *mask) {
 	fake.resets++;
+	fake.playing = false;
 	fake.clock = true;
 	flags = 0;
 	*mask = fw89_board()->dsp_rom;
 	return 0;
 }
 void hal_dsp_clock(bool on) {
+	/* The DSP stops first, unless it can't. */
+	CHECK(on || !fake.clock || fake.stopped || fake.stays_on || fake.reject_id == DSP_CMD_IDLE || !fake.answers);
 	fake.clock = on;
+	fake.stopped = !on;
+}
+bool hal_dsp_active(void) {
+	return !fake.stopped;
 }
 int hal_dsp_boot_write(enum hal_dsp_boot t, uint16_t a, const uint16_t *w, size_t n) {
 	(void)t, (void)a, (void)w, (void)n;
@@ -372,10 +424,6 @@ int hal_dsp_boot_branch(uint16_t a) {
 	fake.branches++;
 	if (fake.boots)
 		fake.answers = true;
-	return 0;
-}
-int hal_dsp_boot_fast(void) {
-	fake.fasts++;
 	return 0;
 }
 uint16_t hal_dsp_shared_get(unsigned int w) {
@@ -417,6 +465,54 @@ int hal_dsp_irq_attach(unsigned int line, hal_irq_handler_t handler, void *arg) 
 	fake.irq[line] = handler;
 	return 0;
 }
+static uint16_t *dsp_word(uint16_t at) {
+	return at >= HAL_DSP_SHARED_DSP && at < HAL_DSP_SHARED_DSP + 0xc00 ?
+	        &shared[at - HAL_DSP_SHARED_DSP] : &dram.data[at];
+}
+
+/* The side in the staging words is an offset into the shared window. */
+static void dsp_copy(uint16_t id, const uint16_t *p) {
+	bool write = id == DSP_CMD_WRITE_DSP || id == DSP_CMD_WRITE_PROG;
+	bool prog = id == DSP_CMD_WRITE_PROG || id == DSP_CMD_READ_PROG;
+	uint16_t at = p[write ? 1 : 0];
+	uint16_t *staging = &shared[p[write ? 0 : 1]];
+
+	for (unsigned i = 0; i < p[2]; i++) {
+		uint16_t *word = prog ? &dram.code[(at + i) & 0x1fff] : dsp_word((uint16_t)(at + i));
+		if (write)
+			*word = staging[i];
+		else
+			staging[i] = *word;
+	}
+	dram.loads += id == DSP_CMD_WRITE_PROG && p[2] == fw89_dsp_sbc_block_records[0].words;
+	dram.pokes += id == DSP_CMD_READ_DSP && p[1] == FW89_DSP_SBC_BLOCK_SPARE - HAL_DSP_SHARED_DSP;
+}
+
+/* A subband here is its frame's number and its place, after the parameters were checked. */
+static void dsp_worker(void) {
+	uint16_t *req = dsp_word(FW89_DSP_MP3_CORE_REQ), *pending = dsp_word(FW89_DSP_MP3_CORE_PENDING);
+	if (req[0] != req[2] && !dram.deaf) {
+		unsigned sets = shared[FW89_DSP_MP3_CORE_EQ_COUNT - HAL_DSP_SHARED_DSP];
+		CHECK(sets == 0 || sets == 4 || sets == 8);
+		dram.late += !sets;
+		CHECK(!sets || !memcmp(dram.code + FW89_DSP_SBC_BLOCK_CODE, fw89_dsp_sbc_block_record_0,
+		        sizeof(fw89_dsp_sbc_block_record_0)));
+		CHECK(!memcmp(dsp_word(0xf530), fw89_dsp_sbc_block_record_1 + 304, 80));
+		dram.take[dram.answers++ % 8] = req[1];
+		for (unsigned f = 0; f < sets / 4; f++, dram.frames++)
+			for (unsigned i = 0; i < 256; i++)
+				dsp_word(f ? FW89_DSP_SBC_BLOCK_PCMBUF : FW89_DSP_SBC_BLOCK_FIRST)[i] =
+				        (uint16_t)(dram.frames << 8 | i);
+		req[2] = req[0];
+		fake.irq[DSP_DIRECT_IRQ_LINE](DSP_DIRECT_IRQ_LINE, NULL);
+	}
+	if (*pending) {
+		*pending = 0;
+		dsp_word(FW89_DSP_MP3_CORE_DONE)[0]++;
+		fake.irq[2](2, NULL);
+	}
+}
+
 /* The stream's dispatcher at once; FW89's long commands then raise INT_TOMCU2. */
 void hal_dsp_signal(uint16_t lines) {
 	for (unsigned int p = 0; p < DSP_PIPES; p++) {
@@ -427,11 +523,11 @@ void hal_dsp_signal(uint16_t lines) {
 		fake.signals++;
 		if (!fake.answers || !fake.clock)
 			continue;
-		bool reject = fake.rejects;
+		bool reject = fake.rejects || (id && id == fake.reject_id);
 		if (p == DSP_PIPE_RESERVED && id == DSP_CMD_IDLE) {
 			CHECK(!fake.routed && !fake.playing);
 			fake.idles++;
-			reject = fake.reject_idle;
+			fake.stopped = !reject && !fake.stays_on;
 		}
 		if (p == DSP_PIPE_PCM && id == DSP_CMD_DCONF_PCMA) {
 			fake.playing = shared[pipe_word[p] + 3] != 0;
@@ -440,8 +536,12 @@ void hal_dsp_signal(uint16_t lines) {
 			else
 				hal_dsp_flags_clear(DSP_PCM_FLAG);
 		}
+		if (dram.on && !reject && id >= DSP_CMD_WRITE_DSP && id <= DSP_CMD_READ_PROG)
+			dsp_copy(id, shared + pipe_word[p] + 1);
 		shared[pipe_word[p]] = reject ? 0 : (uint16_t)-id;
 		flags &= (uint16_t)~(1u << p);
+		if (dram.on)
+			dsp_worker();
 		if (p == DSP_PIPE_CONFIG && !fake.rejects && (id == 53 || id == 54 || id == 57) &&
 		        fake.irq[2])
 			fake.irq[2](2, NULL);
@@ -453,12 +553,12 @@ int audio_route_init(void) {
 }
 int audio_route_open(enum audio_route_user user, const struct audio_route_config *config) {
 	(void)config;
-	CHECK(user == AUDIO_ROUTE_PCM && !fake.routed);
+	CHECK((user == AUDIO_ROUTE_PCM || user == AUDIO_ROUTE_RECORD) && !fake.routed);
 	fake.routed = true;
 	return fake.fail_open ? -EIO : 0;
 }
 int audio_route_close(enum audio_route_user user) {
-	CHECK(user == AUDIO_ROUTE_PCM && !fake.playing);
+	CHECK((user == AUDIO_ROUTE_PCM || user == AUDIO_ROUTE_RECORD) && !fake.playing);
 	fake.routed = false;
 	return 0;
 }
@@ -545,11 +645,10 @@ static void test_hang_timeouts(void) {
 	CHECK(dsp_irq_pending(DSP_PIPE_RESERVED));
 	CHECK_INT(fake.signals, signals);
 
-	/* The next command restarts it: reset and the whole stream again, not FAST. */
+	/* The next command restarts it: reset and the whole stream again. */
 	CHECK_INT(dsp_command(DSP_PIPE_CONFIG, 33, read_word, 3), 0);
 	CHECK_INT(fake.resets, resets + 1);
 	CHECK_INT(fake.records, records + 1);
-	CHECK_INT(fake.fasts, 0);
 	CHECK(!info().hung);
 	CHECK_INT(info().hangs, 1);
 	CHECK_INT(info().restarts, 1);
@@ -574,33 +673,61 @@ static void test_hang_not_in_a_row(void) {
 	CHECK_INT(info().hangs, 1);
 }
 
-/* A PW_DOWN nobody answers isn't a refusal: the clock is gated, and the wake-up boots it. */
-static void test_hang_pw_down(void) {
+/* IDLE, the DSP's own stop, then the clock; the wake-up is the clock alone. */
+static void test_idle(void) {
+	unsigned resets = fake.resets, idles = fake.idles;
+
+	CHECK_INT(dsp_power_hold(), 0);
+	CHECK(info().held);
+	CHECK_INT(dsp_power_down(), -EBUSY);
+	CHECK(fake.clock && fake.idles == idles);
+	dsp_power_release();
+	hal_udelay(5000);
+	CHECK(!info().held && info().free_ms >= 5);
+	CHECK_INT(dsp_power_down(), 0);
+	CHECK(info().powered_down && !info().gated && !fake.clock);
+	CHECK_INT(fake.idles, idles + 1);
+	CHECK_INT(dsp_power_down(), 0);
+	CHECK_INT(fake.idles, idles + 1);
+	CHECK_INT(dsp_power_hold(), 0);
+	CHECK(!info().powered_down && fake.clock && fake.resets == resets);
+	dsp_power_release();
+	/* One that doesn't stop by itself, and one that refuses: the clock is cut. */
+	for (int i = 0; i < 2; i++) {
+		fake.stays_on = i == 0;
+		fake.reject_id = i == 1 ? DSP_CMD_IDLE : 0;
+		CHECK_INT(dsp_power_down(), 0);
+		CHECK(info().powered_down && info().gated && !info().hung && !fake.clock);
+		fake.stays_on = false;
+		fake.reject_id = 0;
+		CHECK_INT(dsp_wake(), 0);
+	}
+	CHECK_INT(fake.resets, resets);
+}
+
+/* An IDLE nobody answers: the clock is cut, and the wake-up boots it. */
+static void test_hang_idle(void) {
 	unsigned resets = fake.resets;
 
-	fake.log[0] = 0;
 	fake.answers = false;
 	CHECK_INT(dsp_power_down(), 0);
 	CHECK(info().powered_down && info().gated && info().hung);
-	CHECK_INT(info().reason, DSP_RESTART_PW_DOWN);
-	CHECK(!strstr(fake.log, "refused"));
+	CHECK_INT(info().reason, DSP_RESTART_IDLE);
 	CHECK(!fake.clock);
 	CHECK_INT(dsp_power_hold(), 0);
 	dsp_power_release();
 	CHECK_INT(fake.resets, resets + 1);
 	CHECK(!info().powered_down && !info().hung);
 	CHECK_INT(info().restarts, 2);
-	CHECK_INT(events.why, DSP_RESTART_PW_DOWN);
+	CHECK_INT(events.why, DSP_RESTART_IDLE);
 }
 
-/* PW_DOWN refused, the clock gated; after the clock comes back the stream doesn't answer. */
+/* After the clock comes back the stream doesn't answer. */
 static void test_hang_wake(void) {
 	unsigned resets = fake.resets;
 
-	fake.rejects = true;
 	CHECK_INT(dsp_power_down(), 0);
-	fake.rejects = false;
-	CHECK(info().gated && !info().hung);
+	CHECK(info().powered_down && !info().hung);
 	fake.answers = false;
 	CHECK_INT(dsp_power_hold(), 0);
 	dsp_power_release();
@@ -608,6 +735,25 @@ static void test_hang_wake(void) {
 	CHECK_INT(info().reason, DSP_RESTART_WAKE);
 	CHECK_INT(info().restarts, 3);
 	CHECK_INT(events.count[DSP_EVENT_RESTARTED], 3);
+}
+
+/* A crashed DSP clears the flags and does nothing: that isn't a refusal. A live one can refuse. */
+static void test_hang_crashed(void) {
+	unsigned resets = fake.resets, restarts = info().restarts;
+
+	fake.reject_id = DSP_CMD_IDLE;
+	CHECK_INT(dsp_command(DSP_PIPE_RESERVED, DSP_CMD_IDLE, NULL, 0), -EIO);
+	fake.reject_id = 0;
+	CHECK(!info().hung);
+	fake.rejects = true;
+	CHECK_INT(dsp_command(DSP_PIPE_RESERVED, 5, NULL, 0), -EIO);
+	CHECK(info().hung);
+	fake.rejects = false;
+	CHECK_INT(dsp_power_hold(), 0);
+	dsp_power_release();
+	CHECK(!info().hung);
+	CHECK_INT(fake.resets, resets + 1);
+	CHECK_INT(info().restarts, restarts + 1);
 }
 
 /* Layer 1's interrupt command left unanswered: it sends nothing more, so it's one long wait. */
@@ -632,29 +778,53 @@ static void test_hang_irq(void) {
 static void test_hang_latches(void) {
 	static int16_t taps[64 * 2], in[64 + 4], out[8];
 	static int16_t pcm[400], bands[256];
+	int16_t exc[128 + 65] = {0};
 	unsigned cookie = 0;
 
 	if (!dsp_codecs_ready())
 		return;
-	/* Both kernels use command 57. A hot call skips loading, but a
-	 * switch in either direction must replace the previous kernel. */
+	int32_t corr[13] = {123};
+	dsp_codec_filters_enable(false);
+	CHECK(!dsp_amr_pitch(taps, 20, pcm + 128, 128, 40));
+	CHECK(!dsp_aac_correlate(pcm, corr, 400, 13, 10));
+	CHECK_INT(corr[0], 123);
+	dsp_codec_filters_enable(true);
+	CHECK(!dsp_amr_pitch(taps, 32, pcm + 128, 31, 65));
+	CHECK(!dsp_aac_correlate(pcm, corr, 12, 13, 10));
+	CHECK(dsp_amr_pitch(taps, 20, pcm + 128, 128, 40));
+	CHECK(dsp_amr_pitch(taps, 32, pcm + 128, 128, 65));
+	CHECK(dsp_aac_correlate(pcm, corr, 400, 13, 10));
+	struct dsp_fir_stats filters;
+	dsp_fir_get_stats(&filters);
+	CHECK_INT(filters.pitch_nb, 1);
+	CHECK_INT(filters.pitch_wb, 1);
+	CHECK_INT(filters.aac_corr, 1);
+	memset(pcm, 0, sizeof(pcm));
+	/* A pitch command changes the program but leaves the SBC history
+	 * and coefficients ready. FIR replaces both the code and the data. */
 	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
 	unsigned before = fake.signals;
 	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
 	unsigned hot = fake.signals - before;
 	CHECK(hot > 0);
+	CHECK(dsp_amr_pitch(taps, 32, exc + 128, 128, 65));
+	before = fake.signals;
+	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
+	CHECK_INT(fake.signals - before, hot + 1);
 	CHECK_INT(dsp_fir_upsample(taps, 2, in, 4, out, 1), 4);
 	before = fake.signals;
 	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
 	CHECK(fake.signals - before > hot);
 	struct dsp_sbc_stats stats;
 	dsp_sbc_get_stats(&stats);
-	CHECK_INT(stats.frames, 3);
-	CHECK_INT(stats.reused, 1); /* FIR replaced the second frame's tail */
+	CHECK_INT(stats.frames, 4);
+	CHECK_INT(stats.reused, 2); /* FIR replaced the third frame's tail. */
 	CHECK_INT(stats.errors, 0);
 	CHECK_INT(stats.fallback, 0);
 	codec_busy = true;
 	before = fake.signals;
+	CHECK(!dsp_aac_correlate(pcm, corr, 400, 13, 10));
+	CHECK(!dsp_amr_pitch(taps, 20, pcm + 128, 128, 40));
 	CHECK(!dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
 	CHECK_INT(cookie, 0);
 	CHECK_INT(fake.signals, before);
@@ -663,15 +833,15 @@ static void test_hang_latches(void) {
 	dsp_sbc_get_stats(&stats);
 	CHECK_INT(stats.busy, 1);
 	CHECK_INT(stats.fallback, 1);
-	CHECK_INT(stats.reused, 1); /* The first job after fallback must reseed. */
+	CHECK_INT(stats.reused, 2); /* The first job after fallback must reseed. */
 	dsp_xram_claim();
 	dsp_xram_release();
 	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
 	dsp_sbc_get_stats(&stats);
-	CHECK_INT(stats.reused, 1); /* Owner cookie cannot survive a radio claim. */
+	CHECK_INT(stats.reused, 2); /* Owner cookie cannot survive a radio claim. */
 	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
 	dsp_sbc_get_stats(&stats);
-	CHECK_INT(stats.reused, 2);
+	CHECK_INT(stats.reused, 3);
 	CHECK_INT(dsp_fir_upsample(taps, 2, in, 4, out, 1), 4);
 	fake.answers = false;
 	CHECK_INT(dsp_fir_upsample(taps, 2, in, 4, out, 1), 0); /* FIR disabled after -110 */
@@ -687,7 +857,17 @@ static void test_hang_latches(void) {
 	CHECK_INT(dsp_fir_upsample(taps, 2, in, 4, out, 1), 4);
 	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
 	dsp_sbc_get_stats(&stats);
-	CHECK_INT(stats.reused, 2);
+	CHECK_INT(stats.reused, 3);
+	/* Mono saved only a left tail. Stereo must restore both from the caller. */
+	pcm[1] = 1;
+	before = fake.signals;
+	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
+	CHECK(fake.signals - before > hot);
+	dsp_sbc_get_stats(&stats);
+	CHECK_INT(stats.reused, 3);
+	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &cookie));
+	dsp_sbc_get_stats(&stats);
+	CHECK_INT(stats.reused, 4);
 	CHECK(dsp_flac_available() == flac);
 }
 
@@ -718,6 +898,91 @@ static void test_synth_restart_loop(void) {
 	CHECK_INT(fake.signals, signals);
 }
 
+static int granule(unsigned frames, unsigned *cookie, int16_t *bands) {
+	const struct dsp_direct_granule g = {.codec = DSP_SYNTH_MP3, .frames = frames};
+	return dsp_pcm_bt_granule(&g, cookie, bands);
+}
+
+/* Headset playback (doc/hw/bluetooth.md "DSP path for headset playback"): one command, one
+ * interrupt and one wake-up for up to two SBC frames. */
+static void test_headset(void) {
+	static int16_t bands[DSP_BT_BANDS], pcm[400];
+	static const uint16_t idle[] = {0xd4bc, 0xde92, 0x0000};
+	unsigned cookie = 0, pcm_cookie = 0;
+	struct dsp_sbc_stats before, after;
+	unsigned int idles;
+
+	if (!dsp_codecs_ready())
+		return;
+	dram.on = true;
+	memcpy(dram.code + 0xc4, idle, sizeof(idle));
+	dsp_synth_invalidate(true);
+	dsp_fir_reset();
+	dsp_sbc_get_stats(&before);
+	CHECK_INT(dsp_pcm_bt_start(2, 32768), 0);
+	/* 576 sample pairs: four frames, 64 pairs stay. The next granule makes five of them. */
+	CHECK_INT(granule(576, &cookie, bands), 1024);
+	CHECK_INT(dram.answers, 2);
+	CHECK_INT(dram.loads, 1);
+	CHECK(dram.take[0] == 512 && dram.take[1] == 512);
+	CHECK_INT(granule(576, &cookie, bands), 1280);
+	CHECK_INT(dram.answers, 5);
+	CHECK(dram.take[3] == 512 && dram.take[4] == 256);
+	CHECK_INT(dram.pokes, 5);
+	CHECK_INT(dram.loads, 1);
+	for (unsigned i = 0; i < 1280; i++)
+		CHECK_INT((uint16_t)bands[i], (4 + i / 256) << 8 | i % 256);
+	dsp_sbc_get_stats(&after);
+	CHECK_INT(after.frames - before.frames, 9);
+	CHECK_INT(after.reused - before.reused, 7);
+	CHECK_INT(after.errors, before.errors);
+	/* No analysis is left on for whoever uses the program words next. */
+	const unsigned count = FW89_DSP_MP3_CORE_EQ_COUNT - HAL_DSP_SHARED_DSP;
+	CHECK_INT(shared[count], 0);
+
+	/* PCM for the headset brings the other program, and playback its own again. */
+	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &pcm_cookie));
+	CHECK_INT(granule(576, &cookie, bands), 1024);
+	CHECK_INT(dram.loads, 2);
+	/* 64 pairs are left: the end pads them to a frame. */
+	CHECK_INT(granule(64, &cookie, bands), 256);
+	CHECK_INT(granule(10, &cookie, bands), 0);
+	CHECK_INT(dsp_pcm_bt_stop(bands), 256);
+	CHECK_INT(dram.take[(dram.answers - 1) % 8], 20);
+
+	/* A traffic channel in between ends the stream without giving up the DSP. */
+	CHECK_INT(dsp_pcm_bt_start(1, 32768), 0);
+	CHECK_INT(granule(576, &cookie, bands), 1024);
+	CHECK(dram.take[(dram.answers - 1) % 8] == 256);
+	idles = fake.idles;
+	CHECK_INT(dsp_power_hold(), 0); /* layer 1's */
+	CHECK_INT(dsp_l1_command(DSP_PIPE_RESERVED, DSP_CMD_IDLE, NULL, 0), 0);
+	dsp_power_release();
+	CHECK_INT(fake.idles, idles);
+	dsp_xram_claim();
+	CHECK_INT(granule(576, &cookie, bands), -ENOTSUP);
+	dsp_xram_release();
+	CHECK_INT(granule(576, &cookie, bands), -ENOTSUP);
+	CHECK_INT(dsp_pcm_bt_left(), 64); /* the ARM plays them */
+	CHECK_INT(dsp_pcm_bt_left(), 0);
+	CHECK_INT(dsp_pcm_bt_stop(NULL), 0);
+
+	/* No answer: this stream ends, the next one may use the DSP again. */
+	CHECK_INT(dsp_pcm_bt_start(2, 32768), 0);
+	dram.deaf = true;
+	CHECK_INT(granule(576, &cookie, bands), -ETIMEDOUT);
+	dram.deaf = false;
+	CHECK_INT(shared[count], 0);
+	CHECK_INT(dsp_pcm_bt_stop(NULL), 0);
+	dsp_sbc_get_stats(&after);
+	CHECK_INT(after.errors, before.errors + 1);
+	CHECK_INT(dram.late, 0);
+	CHECK(dsp_sbc_analyze(pcm, pcm + 256, bands, &pcm_cookie));
+	CHECK_INT(dram.late, 1); /* answered at last, with no analysis over the other program */
+	dram.on = false;
+	dsp_synth_invalidate(true);
+}
+
 /* A DSP the boot can't bring back stays off, as one refused at start. */
 static void test_hang_dead(void) {
 	fake.boots = false;
@@ -731,45 +996,218 @@ static void test_hang_dead(void) {
 	CHECK_INT(dsp_power_hold(), info().state);
 }
 
-/* An IDLE during playback must see the route down. Its success or failure leaves
- * the shared block in place and the next request takes the next queued block. */
+/* Layer 1's IDLE goes out only while no player is on, and playback doesn't notice it. */
 static void test_pcm_idle(void) {
 	const struct dsp_pcm_config c = {
 	        .rate = 32000, .channels = 2, .output = AUDIO_SPEAKER, .volume = 8};
 	int16_t block[640] = {0};
+	unsigned int idles = fake.idles;
 
+	CHECK_INT(dsp_l1_command(DSP_PIPE_RESERVED, DSP_CMD_IDLE, NULL, 0), 0);
+	CHECK_INT(fake.idles, idles + 1);
+	/* layer 1's own hold; sound adds another, and its IDLE from the interrupt must wait */
+	CHECK_INT(dsp_power_hold(), 0);
+	CHECK(dsp_l1_alone());
 	CHECK_INT(dsp_pcm_start(&c), 0);
+	CHECK(!dsp_l1_alone());
 	for (int i = 1; i <= 5; i++) {
-		block[0] = i;
+		block[0] = (int16_t)i;
 		CHECK_INT(dsp_pcm_write(block, 640), 0);
 	}
 	CHECK(fake.playing);
-	for (unsigned int i = 1; i <= 2; i++) {
-		fake.reject_idle = i == 2;
-		CHECK_INT(dsp_l1_command(DSP_PIPE_RESERVED, DSP_CMD_IDLE, NULL, 0),
-		        fake.reject_idle ? -EIO : 0);
-		CHECK_INT(fake.idles, i);
-		CHECK(fake.routed && fake.playing);
-		CHECK_INT(shared[DSP_PCM_BUFFER], i);
-		hal_dsp_flags_clear(DSP_PCM_FLAG);
-		fake.irq[DSP_PCM_IRQ_LINE](DSP_PCM_IRQ_LINE, NULL);
-		CHECK(flags & DSP_PCM_FLAG);
-		CHECK_INT(shared[DSP_PCM_BUFFER], i + 1);
-	}
-	fake.reject_idle = false;
-
-	/* A failed route resume belongs to the writer, not to the radio command. */
-	unsigned resets = fake.resets;
-	fake.fail_open = true;
+	CHECK_INT(shared[DSP_PCM_BUFFER], 1);
 	CHECK_INT(dsp_l1_command(DSP_PIPE_RESERVED, DSP_CMD_IDLE, NULL, 0), 0);
-	CHECK(!fake.playing);
-	fake.fail_open = false;
-	for (int i = 0; i < 5; i++)
-		CHECK_INT(dsp_pcm_write(block, 640), 0);
-	CHECK(fake.routed && fake.playing);
-	CHECK_INT(fake.resets, resets);
+	CHECK_INT(fake.idles, idles + 1);
+	CHECK(fake.routed && fake.playing && (flags & DSP_PCM_FLAG));
+	CHECK_INT(shared[DSP_PCM_BUFFER], 1);
 	CHECK_INT(dsp_pcm_stop(), 0);
 	CHECK(!fake.routed && !fake.playing);
+	CHECK(dsp_l1_alone());
+	dsp_power_release();
+	fake.reject_id = DSP_CMD_IDLE;
+	CHECK_INT(dsp_l1_command(DSP_PIPE_RESERVED, DSP_CMD_IDLE, NULL, 0), -EIO);
+	fake.reject_id = 0;
+	CHECK_INT(fake.idles, idles + 2);
+}
+
+static void pcm_request(void) {
+	hal_dsp_flags_clear(DSP_PCM_FLAG);
+	fake.irq[DSP_PCM_IRQ_LINE](DSP_PCM_IRQ_LINE, NULL);
+}
+
+/* A deep ring: the interrupt goes on alone for its length, and what it hasn't handed over comes
+ * back newest first, but for the next two blocks. */
+static void test_pcm_queue(void) {
+	const struct dsp_pcm_config c = {.rate = 44100, .channels = 2, .output = AUDIO_SPEAKER,
+	        .volume = 8, .depth = DSP_PCM_DEPTH_MAX};
+	int16_t block[640] = {0};
+	uint32_t underruns = info().pcm.underruns;
+
+	CHECK_INT(dsp_pcm_start(&c), 0);
+	dsp_pcm_low_reset();
+	for (unsigned int i = 1; i <= DSP_PCM_DEPTH_MAX + 1; i++) {
+		block[0] = (int16_t)i;
+		CHECK_INT(dsp_pcm_write(block, 640), 0);
+		CHECK_INT(fake.playing, i >= 5);
+	}
+	CHECK_INT(dsp_pcm_queued(), DSP_PCM_DEPTH_MAX * 640);
+	for (unsigned int i = 2; i <= DSP_PCM_DEPTH_MAX - 6; i++) {
+		pcm_request();
+		CHECK_INT(shared[DSP_PCM_BUFFER], i);
+	}
+	CHECK_INT(info().pcm.underruns, underruns);
+	CHECK_INT(info().pcm.low, 8);
+	CHECK_INT(dsp_pcm_queued(), 7 * 640);
+
+	CHECK_INT(dsp_pcm_take_back(2 * 640 + 100), 2 * 640);
+	CHECK_INT(dsp_pcm_queued(), 5 * 640);
+	CHECK_INT(dsp_pcm_write(block, 100), 0);
+	CHECK_INT(dsp_pcm_take_back(99), 0);
+	CHECK_INT(dsp_pcm_take_back(SIZE_MAX), 3 * 640 + 100);
+	CHECK_INT(dsp_pcm_queued(), 2 * 640);
+	/* The writer goes on where it was taken back, as deep as before. */
+	for (unsigned int i = 0; i < DSP_PCM_DEPTH_MAX - 2; i++) {
+		block[0] = (int16_t)(100 + i);
+		CHECK_INT(dsp_pcm_write(block, 640), 0);
+	}
+	CHECK_INT(dsp_pcm_queued(), DSP_PCM_DEPTH_MAX * 640);
+	static const int next[] = {DSP_PCM_DEPTH_MAX - 5, DSP_PCM_DEPTH_MAX - 4, 100, 101};
+	for (unsigned int i = 0; i < 4; i++) {
+		pcm_request();
+		CHECK_INT(shared[DSP_PCM_BUFFER], next[i]);
+	}
+	for (unsigned int i = 0; i < DSP_PCM_DEPTH_MAX - 4; i++)
+		pcm_request();
+	CHECK_INT(info().pcm.underruns, underruns);
+	pcm_request();
+	CHECK_INT(info().pcm.underruns, underruns + 1);
+	CHECK_INT(info().pcm.low, 0);
+	CHECK_INT(dsp_pcm_stop(), 0);
+}
+
+/* The writer finds the ring full and no request comes: another thread has restarted the DSP, or it runs
+ * and has only stopped asking. Playback goes on and the time without sound is counted. */
+static void test_pcm_silent(void) {
+	const struct dsp_pcm_config c = {.rate = 44100, .channels = 2, .output = AUDIO_SPEAKER,
+	        .volume = 8, .depth = DSP_PCM_DEPTH_MAX};
+	int16_t block[640] = {0};
+
+	CHECK_INT(dsp_pcm_start(&c), 0);
+	for (unsigned int i = 0; i <= DSP_PCM_DEPTH_MAX; i++)
+		CHECK_INT(dsp_pcm_write(block, 640), 0);
+	for (unsigned int i = 0; i < 100; i++) {
+		pcm_request();
+		CHECK_INT(dsp_pcm_write(block, 640), 0);
+	}
+
+	uint32_t underruns = info().pcm.underruns, restarts = info().restarts;
+	uint64_t since = now;
+	fake.restart_after_refusal = fake.rejects = true;
+	CHECK_INT(dsp_pcm_write(block, 640), 0);
+	CHECK_INT(info().restarts, restarts + 1);
+	CHECK(now - since < 250000);
+	CHECK(info().pcm.underruns - underruns >= 100000 / 7256);
+
+	for (unsigned int i = 0; i < DSP_PCM_DEPTH_MAX; i++)
+		CHECK_INT(dsp_pcm_write(block, 640), 0);
+	for (unsigned int i = 0; i < 100; i++) {
+		pcm_request();
+		CHECK_INT(dsp_pcm_write(block, 640), 0);
+	}
+	underruns = info().pcm.underruns;
+	CHECK_INT(dsp_pcm_write(block, 640), 0);
+	CHECK_INT(info().restarts, restarts + 1);
+	CHECK(info().pcm.underruns - underruns >= 1000000 / 7256);
+	/* Not for ever: no request after that either. */
+	int ret = 0;
+	for (unsigned int i = 0; i <= DSP_PCM_DEPTH_MAX + 1 && !ret; i++)
+		ret = dsp_pcm_write(block, 640);
+	CHECK_INT(ret, -ETIMEDOUT);
+	CHECK_INT(dsp_pcm_stop(), 0);
+}
+
+#define MIC_FLAG  0x0040u
+#define MIC_WORDS 1280u
+
+/* The DSP's recorder: block n of a ramp, unless the ARM hasn't taken the last one. */
+static bool mic_block(unsigned n) {
+	bool lost = flags & MIC_FLAG;
+
+	for (unsigned i = 0; !lost && i < MIC_WORDS; i++)
+		shared[DSP_PCM_BUFFER + i] = (uint16_t)(n * MIC_WORDS + i);
+	flags |= MIC_FLAG;
+	fake.irq[DSP_DIRECT_IRQ_LINE](DSP_DIRECT_IRQ_LINE, NULL);
+	return !lost;
+}
+
+static unsigned mic_check(unsigned at, unsigned samples) {
+	int16_t pcm[320];
+	uint32_t age;
+
+	for (unsigned got = 0; got < samples; got += 320) {
+		CHECK_INT(dsp_mic_read(pcm, 320, &age, 0), 320);
+		for (unsigned i = 0; i < 320; i++)
+			if (pcm[i] != (int16_t)(at + got + i)) {
+				CHECK_INT(pcm[i], (int16_t)(at + got + i));
+				return 0;
+			}
+	}
+	return at + samples;
+}
+
+static void test_mic(void) {
+	struct dsp_mic_stats st;
+	int16_t pcm[320];
+	uint32_t age = 0;
+	unsigned at = 0, n = 0;
+
+	CHECK_INT(dsp_mic_start(48000, AUDIO_SPEAKER), -ENOTSUP);
+	CHECK_INT(dsp_mic_read(pcm, 320, &age, 0), -EINVAL);
+	CHECK_INT(dsp_mic_start(DSP_MIC_WIDE, AUDIO_SPEAKER), 0);
+	CHECK_INT(dsp_mic_start(DSP_MIC_NARROW, AUDIO_SPEAKER), -EBUSY);
+	CHECK(fake.routed);
+	CHECK_INT(shared[0x03D + 1], 0x0010);
+	/* The player's interrupts on the same line aren't blocks. */
+	fake.irq[DSP_DIRECT_IRQ_LINE](DSP_DIRECT_IRQ_LINE, NULL);
+	CHECK_INT(dsp_mic_read(pcm, 320, &age, 5), -ETIMEDOUT);
+
+	for (; n < 10; n++) {
+		now += 80000;
+		CHECK(mic_block(n) && !(flags & MIC_FLAG));
+		at = mic_check(at, MIC_WORDS);
+	}
+	dsp_mic_get_stats(&st);
+	CHECK(st.blocks == 10 && !st.late && !st.lost && st.timeouts == 1);
+
+	/* The age of the first samples of a block that waited 5 ms: 60 ms were still to come. */
+	now += 80000;
+	mic_block(n++);
+	now += 5000;
+	CHECK_INT(dsp_mic_read(pcm, 320, &age, 0), 320);
+	CHECK(age >= 65000 && age < 65100);
+	at = mic_check(at + 320, 960);
+
+	/* A reader held up for four blocks loses the newest one and only that. */
+	for (unsigned i = 0; i < 4; i++, n++) {
+		now += 80000;
+		mic_block(n);
+	}
+	at = mic_check(at, 3 * MIC_WORDS);
+	CHECK_INT(dsp_mic_read(pcm, 320, &age, 0), -ETIMEDOUT);
+	now += 80000;
+	mic_block(n++);
+	mic_check(at + MIC_WORDS, MIC_WORDS);
+	dsp_mic_get_stats(&st);
+	CHECK(st.lost == 1 && !st.late);
+	now += 90000; /* a 160-sample frame that the DSP dropped */
+	mic_block(n);
+	dsp_mic_get_stats(&st);
+	CHECK(st.late == 1);
+
+	CHECK_INT(dsp_mic_stop(), 0);
+	CHECK(!fake.routed && !(flags & MIC_FLAG));
+	CHECK_INT(shared[0x03D + 1], 0);
+	CHECK_INT(dsp_mic_stop(), -EINVAL);
 }
 
 /* Other pipes can keep answering while audio configuration stalls. */
@@ -797,13 +1235,19 @@ static void test_hang(void) {
 	dsp_on_restart(on_restart, &events);
 	test_hang_timeouts();
 	test_hang_not_in_a_row();
-	test_hang_pw_down();
+	test_idle();
+	test_hang_idle();
 	test_hang_wake();
 	test_hang_irq();
+	test_hang_crashed();
 	test_hang_latches();
 	test_synth_restart_loop();
 	test_config_timeout_with_traffic();
 	test_pcm_idle();
+	test_pcm_queue();
+	test_pcm_silent();
+	test_mic();
+	test_headset();
 	test_hang_dead();
 }
 
@@ -813,6 +1257,7 @@ int main(void) {
 	test_entry_nth();
 	test_bundled();
 	test_personalities();
+	CHECK(info().state == -ENODEV); /* powerd asks before the DSP's start */
 	test_hang();
 	return check_result("dsp");
 }

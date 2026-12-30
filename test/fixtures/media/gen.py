@@ -475,6 +475,11 @@ def gen_tags(root):
            "album": "Album", "genre": "Hard Rock", "track": 5, "track_total": 9, "disc": 2,
            "disc_total": 3, "year": 2003, "duration_ms": cbr_ms},
           picture={"data": cover, "type": 3, "mime": "jpeg", "source": "id3-apic"})
+    # ID3v2.3 frames of a group: its number is before the frame's data
+    t = id3v2(3, [frame(3, "TIT2", b"\x07\0Grouped", 0x0020),
+                  frame(3, "APIC", b"\x07" + apic_body(3, "image/jpeg", 3, "", cover), 0x0020)])
+    o.add("id3v23-group.mp3", t + audio, {"title": "Grouped"},
+          picture={"data": cover, "type": 3, "mime": "jpeg", "source": "id3-apic"})
     # Only an icon and a PNG "other": the PNG wins
     t = id3v2(3, [frame(3, "APIC", apic_body(3, "image/png", 1, "", icon)),
                   frame(3, "APIC", apic_body(3, "image/png", 0, "", cover_png))])
@@ -562,6 +567,9 @@ def gen_tags(root):
     o.add("speech.amr", amr_file(50), {"format": "AMR", "duration_ms": 1000, "sample_rate": 8000})
     # MIDI: the first track's name and the length of its notes
     o.add("tune.mid", midi_file("Tune", 4), {"format": "MIDI", "title": "Tune", "duration_ms": 2000})
+    words = struct.pack("<8H", 0xFFFA, 0, 440, 500, 0xFFFF, 500, 0xFFF9, 3)
+    o.add("ring.srt", struct.pack("<4sHH", b"SRTF", 0, len(words)) + words,
+          {"format": "SRT", "duration_ms": 2988})  # 6 x 108 ticks of 60/13 ms
 
     # MP4
     items = [(b"\xa9nam", mp4_text("MP4 title")), (b"\xa9ART", mp4_text("MP4 artist")),

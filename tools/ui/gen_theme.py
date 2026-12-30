@@ -8,11 +8,12 @@ Writes DIR/ui_tokens.h for one density, the one whose "board" (or "boards") has 
   - UI_DENSITY, the screen size, and every size of the density (bars, rows, icons, spacing,
     radii, tile, covers, boot image, scroll bar, progress bar, segment gap, type sizes and
     lines) as UI_* macros;
-  - enum ui_color: the 19 root colours of doc/ui/tokens.json "color", then the 178 semantic
-    tokens of 7cmOS Theme Engine 2.0 (doc/ui/themes/tokens.json) in the order of their names;
-  - the colour tables: roots, token names and fallbacks, the built-in palettes with every token
-    resolved, and the small set of EL89 look overrides;
-  - the motion timings as UI_MOTION_*.
+  - enum ui_color: the roots of doc/ui/tokens.json "color", then the semantic tokens of
+    doc/ui/themes/tokens.json in the order of their names;
+  - with UI_THEME_TABLES defined, the tables ui/theme/scheme.c resolves schemes with: the tokens'
+    names and fallbacks, and the built-in schemes (theme_model.py);
+  - the motion timings as UI_MOTION_*;
+  - with UI_ICON_NAMES defined, the icons' names, which icon packs use (ui/theme/icons.c).
 ui/theme/ reads only this file; no colour or size is written in the UI code.
 """
 
@@ -21,28 +22,10 @@ import json
 import re
 from pathlib import Path
 
+from icon_names import icon_names
+from theme_model import ALPHA, CHECKS, MODES, PLAIN, ROOT_TOKENS, luminance, schemes, tokens
+
 ROOT = Path(__file__).resolve().parents[2]
-
-# 7cmOS's semantic tokens that EL89 draws in its own first look instead of the 7cmOS fallback.
-# The EL89 fallback of each is its old root, so a file that sets that root still changes it;
-# setting the token itself always wins.
-EL89_OVERRIDES = {
-    'header.background': 'bar',
-    'menu.icon': 'accent',
-    'menu.selection.foreground': 'onAccent',
-    'menu.selection.icon': 'onAccent',
-}
-
-# A root's associated token: a .7cscheme sets the token to change the old root too.
-ROOT_TOKENS = {
-    'bg': 'surface.primary', 'surface': 'surface.secondary', 'raised': 'surface.raised',
-    'text': 'text.primary', 'text2': 'text.secondary', 'text3': 'text.tertiary',
-    'accent': 'accent.primary', 'onAccent': 'accent.foreground',
-    'accentSoft': 'accent.muted', 'line': 'border.primary',
-    'ok': 'semantic.success', 'warn': 'semantic.warning', 'danger': 'semantic.error',
-}
-
-NO_COLOR = 0xFF
 
 
 def macro(*parts):
@@ -59,56 +42,55 @@ def argb(hexstr):
     return f'0x{a:02X}{h[0:6].upper()}'
 
 
-def resolve(name, theme_roots, aliases):
-    """The colour of a token in a built-in theme, or the root's own colour."""
-    if name in theme_roots:
-        return theme_roots[name]
-    if name in EL89_OVERRIDES:
-        target = EL89_OVERRIDES[name]
-        if target.startswith('#'):
-            return target
-        return resolve(target, theme_roots, aliases)
-    if name not in aliases:
-        raise SystemExit(f'unknown token fallback {name!r}')
-    value = aliases[name]
-    if value.startswith('#'):
-        return value
-    return resolve(value, theme_roots, aliases)
-
-
-def tables(roots, tokens, aliases, themes):
+def tables(roots):
+    aliases = tokens()
     names = sorted(aliases)
-    out = []
-    out += ['#ifdef UI_THEME_TABLES', f'#define NO_COLOR {NO_COLOR}', '']
-    out += ['static const char *const root_names[UI_C_ROOTS] = {']
-    out += [f'\t"{r}",' for r in roots]
-    out += ['};', '', 'static const char *const token_names[UI_C_COUNT - UI_C_ROOTS] = {']
+    out = ['enum ui_color {']
+    out += [f'\t{color(c)} = {i},' for i, c in enumerate([*roots, *names])]
+    out += [f'\tUI_C_COUNT = {len(roots) + len(names)},',
+            f'\tUI_C_ROOTS = {len(roots)}, /* the tokens follow the roots */', '};', '',
+            '#ifdef UI_THEME_TABLES',
+            '#define NO_COLOR 0xFF', '',
+            '/* The tokens by name, sorted: token i is colour UI_C_ROOTS + i. */',
+            'static const char *const token_names[UI_C_COUNT - UI_C_ROOTS] = {']
     out += [f'\t"{n}",' for n in names]
     out += ['};', '', '/* The colour a token without a value of its own takes. */',
             'static const uint8_t token_fallbacks[UI_C_COUNT - UI_C_ROOTS] = {']
-    for n in names:
-        value = EL89_OVERRIDES.get(n, aliases[n])
-        if value.startswith('#'):
-            out.append(f'\tNO_COLOR, /* {n}: fixed */')
-        elif value in roots:
-            out.append(f'\t{color(value)}, /* {n} */')
-        elif value in aliases:
-            out.append(f'\t{color(value)}, /* {n} */')
-        else:
-            raise SystemExit(f'token {n} falls back to unknown {value!r}')
+    fixed = [n for n in names if aliases[n].startswith('#')]
+    out += [f'\t{"NO_COLOR" if n in fixed else color(aliases[n])}, /* {n} */' for n in names]
     out += ['};', '', '/* The token a root follows when a file sets it. */',
             'static const uint8_t root_tokens[UI_C_ROOTS] = {']
-    for r in roots:
-        t = ROOT_TOKENS.get(r)
-        out.append(f'\t{color(t) if t else "NO_COLOR"}, /* {r} */')
-    out += ['};', '']
-    out += ['static const uint32_t ui_palette[UI_THEME_COUNT][UI_C_COUNT] = {']
-    for t in themes:
-        r = themes[t]
-        vals = [argb(r[x]) for x in roots]
-        vals += [argb(resolve(n, r, aliases)) for n in names]
-        out.append('\t{' + ', '.join(vals) + f'}}, /* {t} */')
-    out += ['};', '#endif', '']
+    out += [f'\t{color(ROOT_TOKENS[r]) if r in ROOT_TOKENS else "NO_COLOR"}, /* {r} */' for r in roots]
+    out += ['};', '', 'struct set_color {', '\tuint8_t c;', '\tuint32_t argb;', '};', '',
+            '/* The tokens that fall back to no other. */',
+            'static const struct set_color fixed_tokens[] = {']
+    out += [f'\t{{{color(n)}, {argb(aliases[n])}}},' for n in fixed]
+    out += ['};', '', f'#define ALPHA_TOKEN(c) ({" || ".join(f"(c) == {color(n)}" for n in sorted(ALPHA))})',
+            '', '/* Foreground, background, and ten times the least contrast between them. */',
+            'static const struct {', '\tuint8_t fg, bg, ratio;', '} contrast_checks[] = {']
+    out += [f'\t{{{color(fg)}, {color(bg)}, {round(least * 10)}}},' for fg, bg, least in CHECKS]
+    out += ['};', '', '/* The luminance of a grey of each RGB565 level, of 65535. */']
+    for bits in (5, 6):
+        grey = [(i << (8 - bits)) | (i >> (2 * bits - 8)) for i in range(1 << bits)]
+        luma = ', '.join(str(round(luminance(f'#{g:02X}{g:02X}{g:02X}') * 65535)) for g in grey)
+        out.append(f'static const uint16_t luma{bits}[{1 << bits}] = {{{luma}}};')
+    out += ['', '/* The built-in schemes: the roots, and the tokens set besides them. */']
+    entries = []
+    for i, (ident, name, variants) in enumerate(schemes()):
+        for m in MODES:
+            out.append(f'static const struct set_color scheme_{i}_{m}[] = {{')
+            out += [f'\t{{{color(c)}, {argb(v)}}},' for c, v in variants[m][1].items()]
+            out.append('};')
+        entries.append(f'\t{{"{ident}", "{name}",\n\t\t{{')
+        entries += [f'\t\t\t{{{", ".join(argb(variants[m][0][r]) for r in roots)}}},' for m in MODES]
+        entries.append(f'\t\t}}, {{{", ".join(f"scheme_{i}_{m}" for m in MODES)}}},')
+        counts = ', '.join(str(len(variants[m][1])) for m in MODES)
+        entries.append(f'\t\t{{{counts}}}}},')
+    out += ['', 'static const struct {', '\tconst char *id, *name; /* a name with a dot is a string\'s key */',
+            '\tuint32_t roots[2][UI_C_ROOTS]; /* dark, light */',
+            '\tconst struct set_color *set[2];', '\tuint8_t set_count[2];',
+            '} builtin_schemes[] = {', *entries, '};',
+            f'#define PLAIN_SCHEMES {PLAIN} /* the first ones: ui_scheme_plain() */', '#endif', '']
     return out
 
 
@@ -121,7 +103,6 @@ def main():
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
     tok = json.loads(a.tokens.read_text())
-    aliases = json.loads((ROOT / 'doc/ui/themes/tokens.json').read_text())
     if a.board:
         names = [n for n, d in tok['density'].items() if a.board in [d['board'], *d.get('boards', [])]]
         if not names:
@@ -131,13 +112,21 @@ def main():
         name = a.density
     d = tok['density'][name]
 
-    out = ['/* Generated by tools/ui/gen_theme.py from doc/ui/tokens.json and '
-           'doc/ui/themes/tokens.json; do not edit. */',
+    out = ['/* Generated by tools/ui/gen_theme.py from doc/ui/tokens.json; do not edit. */',
            '#pragma once', '', '#include <stdint.h>', '',
            f'#define UI_DENSITY "{name}"',
            f'#define UI_DENSITY_COMPACT {1 if name == "compact" else 0}',
-           f'#define UI_SCREEN_W {d["screen"]["width"]}',
-           f'#define UI_SCREEN_H {d["screen"]["height"]}']
+           f'#define UI_MAX_W {d["screen"]["width"]}',
+           f'#define UI_MAX_H {d["screen"]["height"]}',
+           '#if UI_DENSITY_COMPACT',
+           'extern uint16_t ui_screen_width, ui_screen_height;',
+           '#define UI_SCREEN_W ui_screen_width',
+           '#define UI_SCREEN_H ui_screen_height',
+           '#else',
+           '#define UI_SCREEN_W UI_MAX_W',
+           '#define UI_SCREEN_H UI_MAX_H',
+           '#endif',
+           '#define UI_SQUARE (UI_SCREEN_H == UI_SCREEN_W)']
     for key in ('space', 'radius', 'icon', 'bar', 'row', 'cover'):
         for k, v in d[key].items():
             out.append(f'#define {macro(key, k)} {v}')
@@ -151,19 +140,13 @@ def main():
         out.append(f'#define {macro("motion", k)} {v}')
     out.append('')
 
-    colors = list(tok['color']['dark'])
-    themes = list(tok['color'])
-    out.append('enum ui_theme_id {')
-    out += [f'\t{macro("theme", t)} = {i},' for i, t in enumerate(themes)]
-    out += [f'\tUI_THEME_COUNT = {len(themes)},', '};', '', 'enum ui_color {']
-    out += [f'\t{macro("c", c)} = {i},' for i, c in enumerate(colors)]
-    out += [f'\tUI_C_ROOTS = {len(colors)},']
-    token_names = sorted(aliases)
-    out += [f'\t{color(n)} = {len(colors) + i},' for i, n in enumerate(token_names)]
-    out += [f'\tUI_C_COUNT = {len(colors) + len(token_names)},', '};', '']
-    default = themes.index(tok['meta']['defaultTheme'])
-    out.append(f'#define UI_THEME_DEFAULT {default}')
-    out += tables(colors, token_names, aliases, tok['color'])
+    names = icon_names()
+    out += ['#ifdef UI_ICON_NAMES /* by enum fw89_icon */',
+            f'static const char *const icon_names[{len(names)}] = {{',
+            *(f'\t"{n}",' for n in names), '};', '#endif', '']
+
+    roots = list(tok['color']['dark'])
+    out += tables(roots)
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / 'ui_tokens.h').write_text('\n'.join(out))
 

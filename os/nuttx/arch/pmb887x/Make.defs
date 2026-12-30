@@ -27,9 +27,15 @@ endif
 # relative paths.
 FW89_SRC := ../../../../fw89
 VPATH += $(FW89_SRC)/hal/src/boot $(FW89_SRC)/hal/src/stm $(FW89_SRC)/hal/src/usart
-VPATH += $(FW89_SRC)/hal/src/board
+VPATH += $(FW89_SRC)/hal/src/board $(FW89_SRC)/hal/src/tcm
 VPATH += $(FW89_SRC)/hal/src/dif $(FW89_SRC)/hal/src/i2c $(FW89_SRC)/hal/src/light
-VPATH += $(FW89_SRC)/hal/src/dma
+VPATH += $(FW89_SRC)/hal/src/dma $(FW89_SRC)/hal/src/crash
+# Fit the installed NOR command paths in SRAM. RAM-boot checks inspect ARM calls.
+ifneq ($(CONFIG_FW89_RAMBOOT),y)
+cfi$(OBJEXT): CFLAGS += -mthumb
+endif
+cfi$(OBJEXT): CFLAGS += -fno-jump-tables
+
 VPATH += $(FW89_SRC)/hal/src/gpio $(FW89_SRC)/hal/src/keypad $(FW89_SRC)/hal/src/cfi
 VPATH += $(FW89_SRC)/hal/src/dsp $(FW89_SRC)/hal/src/pmic $(FW89_SRC)/hal/src/mmci
 VPATH += $(FW89_SRC)/hal/src/rtc $(FW89_SRC)/hal/src/adc $(FW89_SRC)/hal/src/w2182
@@ -48,35 +54,36 @@ VPATH += $(FW89_SRC)/os/nuttx/adapters
 
 HEAD_ASRC = head.S
 
-CHIP_ASRCS = pmb887x_vectors.S
+CHIP_ASRCS = pmb887x_vectors.S pmb887x_memcpy.S pmb887x_memset.S
 # Console programs (D111): their tasks, and faults that end only them.
 CHIP_ASRCS += pmb887x_progfault.S
 CHIP_CSRCS_PROGRAM = pmb887x_program.c
 ifeq ($(CONFIG_PMB887X_SGOLD_DIAG),y)
 # Read-only probe, console and S66 peripherals. No storage or governor.
 HAL_CSRCS = boot.c board_detect.c board_match.c wdt.c clock.c ebu.c stm.c usart.c
-CHIP_CSRCS_S66 = platform_board.c display_sgold.c ssd1286.c input.c input_core.c names.c
-HAL_CSRCS += sgold_display.c sgold_light.c
-HAL_CSRCS += gpio.c keypad.c sgold.c imgcheck.c imgcheck_core.c rtc.c
+CHIP_CSRCS_S66 = platform_board.c display_sgold.c drawing.c ssd1286.c input.c input_core.c names.c
+HAL_CSRCS += sgold_display.c sgold_bridge.c clk32.c sgold_pixels.c dma.c sgold_light.c pmic_ringin.c pmic_crash_melody.c
+HAL_CSRCS += gpio.c capcom_edge.c keypad.c sgold.c imgcheck.c imgcheck_core.c rtc.c
 CHIP_CSRCS = pmb887x_start.c pmb887x_mmu.c pmb887x_irq.c pmb887x_timer.c pmb887x_serial.c
 CHIP_CSRCS += pmb887x_idle.c wakeups.c pmb887x_cache.c pmb887x_stack.c hal_os.c board.c $(HAL_CSRCS) $(CHIP_CSRCS_S66)
 CHIP_CSRCS += $(CHIP_CSRCS_PROGRAM)
 CHIP_ASRCS += flash_id.S flash_otp.S
-# The bootcore's service hook at 0xA0080100 (platform/power/bootsvc.c, the link script).
-ifneq ($(CONFIG_FW89_RAMBOOT),y)
-CHIP_CSRCS += bootsvc.c
+# The panel's contrast (display_sgold.c), and the bootcore's service hook at 0xA0080100
+# (platform/power/bootsvc.c, the link script); the full image's is in the Start (os/start).
 ifneq ($(CONFIG_PMB887X_SGOLD_FULL),y)
 CHIP_CSRCS += eelite.c sieeeprom.c
+ifneq ($(CONFIG_FW89_RAMBOOT),y)
+CHIP_CSRCS += bootsvc.c
 endif
 endif
 ifeq ($(CONFIG_PMB887X_SGOLD_FULL),y)
-CHIP_CSRCS += pmb887x_paging.c lagtrace.c gfxstats.c net.c watchdog.c cache.c cpu_policy.c
+CHIP_CSRCS += pmb887x_paging.c lagtrace.c gfxstats.c net.c watchdog.c cache.c cpu_policy.c fastmem.c tcm.c
 # The governor (platform/cpu.h) on the stock S65/S66's CPU divider; RAM images keep their own.
 ifneq ($(CONFIG_FW89_RAMBOOT),y)
-CHIP_CSRCS += cpu.c
+CHIP_CSRCS += cpu.c sccu.c sccu_sgold.c
 endif
 CHIP_CSRCS += shell.c
-CHIP_CSRCS += pmb887x_rtc.c rtc_time.c
+CHIP_CSRCS += pmb887x_rtc.c rtc_time.c stock_zone.c
 # The IMEI's EEPROM fallback reads the stock EEPROM in RAM images too.
 CHIP_CSRCS += imei.c imei_decode.c eelite.c sieeeprom.c
 # The system log's ring (platform/logring.h, D101; on SGOLD since D113).
@@ -84,22 +91,40 @@ CHIP_CSRCS += logring.c
 # The shared phoneME interpreter references the ARM handlers even in software mode.
 CHIP_ASRCS += jazelle_handlers.S
 CHIP_CSRCS += jazelle_vm.c jazelle_switch.c
-CHIP_CSRCS += dsp.c sgold_dsp.c sgold_ima.c sgold_midi.c stream.c sha256.c sgold_power.c
+CHIP_CSRCS += dsp.c hang.c sgold_dsp.c sgold_ima.c sgold_scale.c sgold_midi.c mic.c sgold_mic.c stream.c sha256.c sgold_power.c going_off.c
+# RAM images too: the DSP's stop sends IDLE down layer 1's pipe, the switch-off stops the TPU.
+CHIP_CSRCS += sgold_l1.c tpu.c
+# Calls, the headset and tones by the stock's routing script (doc/hw/audio-scripts.md "SGOLD").
+VPATH += $(FW89_SRC)/platform/audio
+CHIP_CSRCS += sgold_call.c sgold_headset.c sgold_tone.c route_script.c
+# What is plugged into the connector (doc/hw/sgold-accessory.md).
+CHIP_CSRCS += accessory_sgold.c
 # The card behind the S1D13716 (hal/src/mmci/s1d13716_mmc.c, doc/hw/sgold-s66-card.md).
 CHIP_CSRCS += s1d13716_mmc.c sd.c sd_regs.c
 ifneq ($(CONFIG_FW89_RAMBOOT),y)
-CHIP_CSRCS += sgold_adc.c sgold_battery.c
-# The SIM card (doc/hw/sim.md "CX70"): SieGSM's card protocol on hal/sim, without layer 1.
-CHIP_CSRCS += sim.c card.c sgold_pps.c siegsm_os.c siegsm_cpu.c siegsm_simhw.c sgold_sim.c
-# A receive-only look at the GSM network (doc/hw/gsm-l1-sgold.md).
-CHIP_CSRCS += tpu.c afc.c sgold_cell.c
+# The camera behind the display bridge (doc/hw/sgold-camera-sensors.md): the driver from
+# third_party/siecamera, its port and the session.
+VPATH += $(FW89_SRC)/hal/src/camera $(FW89_SRC)/platform/camera $(FW89_SRC)/siecamera/src
+CHIP_CSRCS += sgold_camera.c platform_camera_epson.c camera_rgb.c
+CHIP_CSRCS += siecamera_epson.c siecamera_light.c siecamera_script.c
+platform_camera_epson$(OBJEXT): CFLAGS += -marm -O2
+CHIP_CSRCS += sgold_adc.c sgold_battery.c light_battery.c vibra.c vibra_curve.c
+# The SIM card (doc/hw/sim.md "CX70"): SieGSM's card protocol on hal/sim.
+CHIP_CSRCS += sim.c card.c sim_info.c sgold_pps.c siegsm_os.c siegsm_cpu.c siegsm_simhw.c
+# A call's sound by the stock's routing script (doc/hw/audio-scripts.md "SGOLD").
+VPATH += $(FW89_SRC)/platform/audio
+CHIP_CSRCS += sgold_call.c route_script.c
+# The radio behind layer 1 (doc/hw/gsm-l1-sgold.md).
+CHIP_CSRCS += device_ecc.c
+CHIP_CSRCS += afc.c rf_channels.c rf_sgold.c siegsm_l1hw.c siegsm_l1hw_sgold.c eelite_copy.c
 sim$(OBJEXT): CFLAGS += -DSIM_SGOLD
 VPATH += $(FW89_SRC)/platform/gsm
 # Charging on the boards with charge_enabled (doc/hw/sgold-s66-charging.md, D120).
-CHIP_CSRCS += sgold_pmic.c pmic_charger.c pmic_charge_tick.c charger.c charger_eval.c temperature.c
+CHIP_CSRCS += pmic_info.c turnoff.c audit.c
+CHIP_CSRCS += crash.c sgold_pmic.c pmic_common.c pmic_charger.c pmic_charge_tick.c charger.c charger_eval.c temperature.c
 endif
 # RAM boot writes the three stock FFS volumes too, never the pool (fw89_sgold_storage.c).
-CHIP_CSRCS += cfi.c cfi_amd.c cfi_bus.c
+CHIP_CSRCS += flash_ops.c cfi.c cfi_amd.c cfi_bus.c
 CFI_OBJS = cfi$(OBJEXT) cfi_amd$(OBJEXT) cfi_bus$(OBJEXT)
 # The crash writer (platform/exitlog.h, D101, D117) into the crash log sector the storage arms
 # (doc/hw/sgold-flash.md): flash images only, never a RAM boot.
@@ -108,6 +133,11 @@ VPATH += $(FW89_SRC)/siesexit/src
 CHIP_CSRCS += cfi_crash.c exitlog.c exitflash.c siesexit.c
 CFI_OBJS += cfi_crash$(OBJEXT)
 exitflash$(OBJEXT): CFLAGS += -DEXITFLASH_SGOLD
+# The hand-over to the updater (platform/updater.h).
+VPATH += $(FW89_SRC)/hal/src/vic
+CHIP_CSRCS += update.c updater_runs.c vic.c start_piece.c
+# Bluetooth on the phones that have it (doc/hw/bluetooth-stock.md, "BlueMoon start").
+CHIP_CSRCS += bt_uart.c bluemoon_sleep.c platform_bt.c identity.c pan_net.c
 endif
 $(CFI_OBJS): CFLAGS += -fno-tree-loop-distribute-patterns -mlong-calls -DCFI_S66
 endif
@@ -125,31 +155,30 @@ HAL_CSRCS = boot.c board_detect.c board_match.c wdt.c clock.c ebu.c hwid.c stm.c
 # The EL71/E71 camera (third_party/siecamera, D138): the driver, the HAL's port, the session.
 # Its pictures are encoded above the platform, by services/encode.
 VPATH += $(FW89_SRC)/hal/src/camera $(FW89_SRC)/platform/camera $(FW89_SRC)/siecamera/src
-HAL_CSRCS += camera_port.c siecamera_cif.c siecamera_sensor.c siecamera_frame.c
-CHIP_CSRCS += platform_camera.c
-HAL_CSRCS += w2182.c i2c.c light.c gpio.c keypad.c bt_uart.c
+HAL_CSRCS += w2182_camera.c w2182_capture.c w2182_jpeg.c camera_port.c siecamera_cif.c siecamera_sensor.c siecamera_frame.c
+CHIP_CSRCS += platform_camera.c camera_rgb.c
+# Every pixel of the viewfinder and of the pictures goes through these.
+siecamera_frame$(OBJEXT) platform_camera$(OBJEXT) w2182_camera$(OBJEXT): CFLAGS += -marm -O2
+HAL_CSRCS += w2182.c i2c.c light.c gpio.c keypad.c clk32.c bt_uart.c
 CHIP_CSRCS += platform_bt.c
 ifeq ($(CONFIG_NET_TUN),y)
 CHIP_CSRCS += pan_net.c
-ifeq ($(CONFIG_NETUTILS_DROPBEAR),y)
-CHIP_CSRCS += ssh.c
 endif
-endif
-HAL_CSRCS += dsp.c pmic_audio.c mmci.c pmic.c pmic_charger.c rtc.c adc.c w2182_chip.c w2182_seq.c
-HAL_CSRCS += tpu.c sccu.c rf.c rf_bright.c afc.c sim.c jazelle.c jazelle_vm.c jazelle_selftest.c
-HAL_CSRCS += pmic_type.c pmic_crash_beep.c pmic_ringin.c pmic_charge_tick.c dma.c
+HAL_CSRCS += dsp.c pmic_audio.c mmci.c pmic.c pmic_common.c pmic_charger.c rtc.c adc.c adc_burst.c w2182_chip.c w2182_seq.c
+HAL_CSRCS += tpu.c sccu.c rf_channels.c rf.c rf_bright.c afc.c sim.c jazelle.c jazelle_vm.c jazelle_selftest.c
+HAL_CSRCS += pmic_type.c pmic_crash_beep.c pmic_ringin.c pmic_crash_melody.c pmic_charge_tick.c crash.c dma.c
 CHIP_CSRCS += $(HAL_CSRCS)
 # The SIM card's protocol on hal/sim's line (platform/sim), and SieGSM's port for it and for
-# layer 1 (platform/gsm, doc/siegsm-port.md).
-CHIP_CSRCS += card.c pps.c
-CHIP_CSRCS += siegsm_os.c siegsm_cpu.c siegsm_simhw.c siegsm_l1hw.c rf_detect.c eefull_write.c
+# layer 1 (platform/gsm, doc/gsm.md).
+CHIP_CSRCS += card.c pps.c sim_info.c
+CHIP_CSRCS += siegsm_os.c siegsm_cpu.c siegsm_simhw.c siegsm_l1hw.c siegsm_l1hw_sgold2.c eelite_copy.c rf_detect.c eefull_write.c
 CHIP_CSRCS += sieeeprom_check.c sieeeprom_write.c
-CHIP_CSRCS += display.c panel_detect.c jbt6k71.c pd161971a.c ssd1286.c l2f50333t.c blit.c
+CHIP_CSRCS += display.c drawing.c panel_detect.c jbt6k71.c pd161971a.c ssd1286.c l2f50333t.c blit.c
 CHIP_CSRCS += s75_panels.c
 CHIP_CSRCS += sd.c sd_regs.c
 
 # The NOR driver is .ramfunc and calls the timer and the OS out of its reach (hal/src/cfi/cfi.c).
-# RAM-boot images write the stock FFS volumes only (D38, amended 2026-12-11):
+# RAM-boot images write the stock FFS volumes only (D38):
 # tools/ramboot/check_flash_writes.py checks the linked image.
 ifeq ($(CONFIG_FW89_RAMBOOT),y)
 CHIP_CSRCS += pmic_allow.c
@@ -159,7 +188,7 @@ CHIP_CSRCS += imgcheck.c imgcheck_core.c
 endif
 # The boot's read-only flash commands: the ID probe and the IMEI's OTP read (every image).
 CHIP_ASRCS += flash_id.S flash_otp.S
-CHIP_CSRCS += flashmap.c
+CHIP_CSRCS += flashmap.c flash_ops.c
 CHIP_CSRCS += cfi.c cfi_amd.c cfi_bus.c
 CFI_OBJS = cfi$(OBJEXT) cfi_amd$(OBJEXT) cfi_bus$(OBJEXT)
 # The crash writer into the stock's EXIT log (platform/exitlog.h, siesexit; D101): flash images
@@ -189,10 +218,10 @@ gfx_proto_$(GFX_PROTO_MASK).stamp:
 	$(Q) touch $@
 # The resolver's name servers for services (platform/net.h), the one place with NuttX's headers.
 CHIP_CSRCS += net.c
-CHIP_CSRCS += input.c input_core.c names.c board.c platform_board.c device_ecc.c
-CHIP_CSRCS += manager.c dsp_profile.c pcm.c mic.c midi.c flac.c synth.c fir.c stream.c sha256.c personality.c route.c accessory.c
-CHIP_CSRCS += routing.c route_script.c srt.c
-CHIP_CSRCS += power.c battery.c temperature.c eelite.c sieeeprom.c rtc_time.c watchdog.c pmic_info.c charger.c audit.c
+CHIP_CSRCS += input.c input_core.c names.c board.c platform_board.c device_ecc.c identity.c
+CHIP_CSRCS += manager.c hang.c dsp_profile.c pcm.c mic.c mic_pcm.c midi.c flac.c synth.c fir.c stream.c sha256.c personality.c route.c accessory.c capcom_edge.c
+CHIP_CSRCS += routing.c route_script.c route_select.c srt.c
+CHIP_CSRCS += power.c sgold2_off.c going_off.c battery.c light_battery.c temperature.c vibra.c vibra_curve.c eelite.c sieeeprom.c rtc_time.c stock_zone.c watchdog.c pmic_info.c pmic_calls.c turnoff.c charger.c audit.c
 # The bootcore's service hook at 0xA008FE00 (platform/power/bootsvc.c, the link script).
 ifneq ($(CONFIG_FW89_RAMBOOT),y)
 CHIP_CSRCS += bootsvc.c
@@ -201,23 +230,28 @@ CHIP_CSRCS += charger_eval.c
 # The hand-over to the updater (platform/updater.h).
 VPATH += $(FW89_SRC)/hal/src/vic
 CHIP_CSRCS += update.c vic.c
-CHIP_CSRCS += cpu.c cpu_policy.c cache.c jazelle_probe.c jazelle_tests.c jazelle_switch.c
+CHIP_CSRCS += cpu.c cpu_policy.c cache.c fastmem.c tcm.c jazelle_probe.c jazelle_tests.c jazelle_switch.c
 # The IMEI from the boot's OTP read (platform/imei.h).
 CHIP_CSRCS += imei.c imei_decode.c
 # The system log's ring (platform/logring.h, D101).
 CHIP_CSRCS += logring.c
 
-# GSM layer 1 (platform/gsm-l1): telephony builds only, so the default images don't change.
+endif
+
+# GSM layer 1 (platform/gsm-l1): telephony builds only, so the default images don't change. The
+# files of the chip's directory have the same names in both.
 ifeq ($(CONFIG_FW89_GSM_L1),y)
-VPATH += $(FW89_SRC)/siegsm/platform/gsm-l1
+FW89_L1_DIR := $(FW89_SRC)/siegsm/platform/gsm-l1
+FW89_L1_CHIP := $(FW89_L1_DIR)/$(if $(filter y,$(CONFIG_PMB887X_SGOLD_FULL)),sgold,sgold2)
+VPATH += $(FW89_L1_DIR) $(FW89_L1_CHIP)
 # Match siegsm/test/emu/gsm-l1/run.py, including newly added drivers.
-FW89_L1_SRCS := $(notdir $(wildcard $(FW89_SRC)/siegsm/platform/gsm-l1/*.c))
+FW89_L1_SRCS := $(notdir $(wildcard $(FW89_L1_DIR)/*.c $(FW89_L1_CHIP)/*.c))
 ifeq ($(filter gsm_l1.c,$(FW89_L1_SRCS)),)
 $(error Missing staged GSM Layer 1 sources)
 endif
 CHIP_CSRCS += $(FW89_L1_SRCS)
-endif
-
+INCLUDES += -I$(FW89_DIR)/siegsm/platform/gsm-l1
+INCLUDES += -I$(FW89_DIR)/siegsm/platform/gsm-l1/$(notdir $(FW89_L1_CHIP))
 endif
 
 # The EELITE reader runs in the bootcore's service hook, before libc is reachable (bootsvc.c).

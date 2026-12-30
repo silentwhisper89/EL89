@@ -77,7 +77,21 @@ const char *input_role_name(unsigned int role) {
 	return role < INPUT_ROLE_COUNT ? role_names[role] : "?";
 }
 
+enum input_slider input_slider_position(uint8_t levels) {
+	return (enum input_slider)(levels & 3);
+}
+
 const char *input_type_name(unsigned int type) {
 	return type < sizeof(type_names) / sizeof(type_names[0]) && type_names[type] ? type_names[type]
 	                                                                             : "?";
+}
+
+unsigned input_key_limit(void) {
+#ifdef FW89_SK65
+	const struct fw89_board *b = fw89_board();
+	for (unsigned i = 0; i < b->key_count; i++)
+		if (b->keys[i].key >= FW89_KEY_COUNT)
+			return FW89_KEY_EXPANDER_LIMIT;
+#endif
+	return FW89_KEY_COUNT;
 }

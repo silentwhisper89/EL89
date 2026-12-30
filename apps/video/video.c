@@ -2,9 +2,9 @@
 /*
  * Video: the player Files opens videos in (doc/ui/README.md, "Video"; doc/video.md). One
  * screen, the picture fitted between the bars, or full screen turned for landscape video, and
- * its Info screen. fw89/video.h decodes on a thread of its own; a 20 ms timer copies its newest picture
- * into the view and draws the time over it while paused, scrubbing or just after a key, and
- * the technical overlay (*) while it is on.
+ * its Info screen. fw89/video.h decodes on a thread of its own; a timer (10, 20 or 40 ms) copies
+ * its newest picture into the view and draws the time over it while paused, scrubbing or just after
+ * a key, and the technical overlay (*) while it is on.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -64,13 +64,16 @@ struct player {
 	uint32_t scrub_ms, resume_ms;
 
 	/* The overlay: its lines, made each second, drawn into a mask of its box (in the box's
-	   pixels) when they change and onto each picture from there. */
+	   pixels: a gray, or 0 for the picture) when they change and onto each picture from there.
+	   The file's name above them is drawn once a file and view, name_w x name_h box pixels. */
 	struct {
-		bool on, dirty;
+		bool on, dirty, have_name;
 		char line[OV_LINES][48];
-		uint8_t *mask;
+		uint16_t *mask, *name;
+		int name_w, name_h;
 		int x, y, w, h;     /* the mask's place in the box; w 0: none */
 		int dx, dy, dw, dh; /* where it was drawn last; dw 0: nowhere */
+		bool direct;        /* the engine draws it over the direct pictures */
 		uint32_t t, shown;  /* the last sample of the frames shown */
 		int fps;            /* frames shown in the second before it; -1 unknown */
 	} ov;
@@ -157,16 +160,20 @@ static const struct glyph *glyph_of(uint32_t cp) {
 	return cp == '?' ? &font[0] : glyph_of('?');
 }
 
-/* The next character of UTF-8 text: two-byte sequences (Cyrillic) and ASCII; '?' for others. */
+/* The next character of UTF-8 text; '?' for a broken sequence. */
 static uint32_t next_cp(const char **t) {
 	const unsigned char *u = (const unsigned char *)*t;
 	uint32_t c = *u++;
-	if (c >= 0xc0 && c < 0xe0 && (*u & 0xc0) == 0x80) {
-		c = (c & 0x1f) << 6 | (*u++ & 0x3f);
-	} else if (c >= 0x80) {
+	if (c >= 0x80) {
+		int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+		bool ok = more > 0;
+		c &= 0x3fu >> more;
+		for (; more && (*u & 0xc0) == 0x80; more--)
+			c = c << 6 | (*u++ & 0x3f);
 		while ((*u & 0xc0) == 0x80)
 			u++;
-		c = '?';
+		if (!ok || more)
+			c = '?';
 	}
 	*t = (const char *)u;
 	return c;
@@ -311,18 +318,95 @@ static void clear_band(struct player *p, const struct osd *o) {
 
 /* --- The overlay (*) ------------------------------------------------------------------------- */
 
+static bool name_glyph(const char **t, struct fw89_glyph *g) {
+	return fw89_text_glyph(FW89_TEXT_CAPTION, next_cp(t), g) ||
+	       fw89_text_glyph(FW89_TEXT_CAPTION, '?', g);
+}
+
+/* Its width in the caption font, len bytes of it. */
+static int name_width(const char *t, size_t len) {
+	int w = 0;
+	struct fw89_glyph g;
+	for (const char *end = t + len; t < end;)
+		w += name_glyph(&t, &g) ? g.advance : 0;
+	return w;
+}
+
+/* The file's name in at most width pixels: a longer one loses its middle, not its extension. */
+static void name_fit(char *out, size_t len, const char *name, int width) {
+	size_t n = strlen(name);
+	if (name_width(name, n) <= width) {
+		snprintf(out, len, "%s", name);
+		return;
+	}
+	const char *ext = strrchr(name, '.');
+	if (!ext || ext == name || strlen(ext) > 6)
+		ext = "";
+	static const char dots[] = "…";
+	int left = width - name_width(dots, strlen(dots)) - name_width(ext, strlen(ext));
+	size_t keep = 0;
+	for (const char *t = name; *t;) {
+		const char *from = t;
+		next_cp(&t);
+		left -= name_width(from, (size_t)(t - from));
+		if (left < 0)
+			break;
+		keep = (size_t)(t - name);
+	}
+	while (keep && name[keep - 1] == ' ')
+		keep--;
+	snprintf(out, len, "%.*s%s%s", (int)keep, name, dots, ext);
+}
+
+/* The name in the caption font, whose letters files are named with, into pixels as they go into
+   the mask. None when there is no memory for it. */
+static void name_render(struct player *p, int width) {
+	char t[PATH_LEN];
+	name_fit(t, sizeof(t), fw89_path_name(p->path), width);
+	int w = name_width(t, strlen(t)), h = fw89_text_line(FW89_TEXT_CAPTION), pen = 0;
+	free(p->ov.name);
+	p->ov.name = w > 0 && h > 0 ? calloc((size_t)w * h, sizeof(*p->ov.name)) : NULL;
+	p->ov.name_w = p->ov.name ? w : 0;
+	p->ov.name_h = p->ov.name ? h : 0;
+	p->ov.have_name = true;
+	struct fw89_glyph g;
+	for (const char *c = t; p->ov.name && *c; pen += g.advance) {
+		if (!name_glyph(&c, &g))
+			break;
+		unsigned full = (1u << g.bpp) - 1;
+		for (int i = 0; i < g.w * g.h; i++) {
+			unsigned bit = (unsigned)i * g.bpp;
+			unsigned v = (g.pixels[bit / 8] >> (8 - g.bpp - bit % 8) & full) * 255 / full;
+			int x = pen + g.x + i % g.w, y = g.ascent + g.y + i / g.w;
+			/* The faint edge pixels stay the picture's. */
+			if (v >= 64 && x >= 0 && x < w && y >= 0 && y < h)
+				p->ov.name[p->turns ? (size_t)(w - 1 - x) * h + y : (size_t)y * w + x] =
+				        fw89_rgb(v, v, v);
+		}
+	}
+}
+
 /* Its box at the picture's top left, above the band, in the picture's orientation: padding
-   around four lines of the font at one scale below the time's. Its text into its mask. */
+   around the file's name and four lines of the font at one scale below the time's. Its text
+   into its mask. */
 static void ov_render(struct player *p) {
 	struct osd o = osd_of(p);
 	int sc = o.sc - 1, pad = 2 * sc, tw = 0;
 	p->ov.dirty = false;
 	p->ov.w = 0;
+	if (!p->ov.have_name)
+		name_render(p, OV_MAX_W * sc);
 	for (int i = 0; i < OV_LINES; i++) {
 		int w = text_w(p->ov.line[i]);
 		tw = w > tw ? w : tw;
 	}
-	int lw = tw * sc + 2 * pad, lh = (OV_LINES * 7 - 1) * sc + 2 * pad;
+	tw *= sc;
+	tw = p->ov.name_w > tw ? p->ov.name_w : tw;
+	int top = pad + (p->ov.name_h ? p->ov.name_h + sc : 0);
+	int lw = tw + 2 * pad, lh = top + (OV_LINES * 7 - 1) * sc + pad;
+	/* Whole pairs of pixels across the box, as ov_draw takes them. */
+	lw += p->turns ? 0 : lw & 1;
+	lh += p->turns ? lh & 1 : 0;
 	if (lw > o.lw || lh > o.lh)
 		return;
 	int ox = (p->box_w - p->pw) / 2, oy = (p->box_h - p->ph) / 2;
@@ -333,13 +417,19 @@ static void ov_render(struct player *p) {
 		ly = o.lh - band_h(&o) - lh > 0 ? o.lh - band_h(&o) - lh : 0;
 	int r[4];
 	box_rect(p, lx, ly, lw, lh, r);
-	uint8_t *m = realloc(p->ov.mask, (size_t)lw * lh);
+	r[0] &= ~1;
+	uint16_t *m = realloc(p->ov.mask, (size_t)lw * lh * sizeof(*m));
 	if (!m)
 		return;
-	memset(m, 0, (size_t)lw * lh);
+	memset(m, 0, (size_t)lw * lh * sizeof(*m));
 	p->ov.mask = m;
+	int nw = p->turns ? p->ov.name_h : p->ov.name_w, nh = p->turns ? p->ov.name_w : p->ov.name_h;
+	int nx = pad, ny = p->turns ? lw - pad - nh : pad;
+	for (int j = 0; j < nh; j++)
+		memcpy(&m[(size_t)(ny + j) * r[2] + nx], &p->ov.name[(size_t)j * nw],
+		        (size_t)nw * sizeof(*m));
 	for (int i = 0; i < OV_LINES; i++) {
-		int x = pad, y = pad + i * 7 * sc;
+		int x = pad, y = top + i * 7 * sc;
 		for (const char *t = p->ov.line[i]; *t;) {
 			const struct glyph *g = glyph_of(next_cp(&t));
 			for (int row = 0; row < 6 * sc; row++)
@@ -347,7 +437,7 @@ static void ov_render(struct player *p) {
 					if (g->rows[row / sc] >> (g->w - 1 - col / sc) & 1) {
 						int px = x + col, py = y + row; /* the picture's orientation */
 						m[p->turns ? (size_t)(lw - 1 - px) * r[2] + py
-						           : (size_t)py * r[2] + px] = 1;
+						           : (size_t)py * r[2] + px] = 0xffff;
 					}
 			x += (g->w + 1) * sc;
 		}
@@ -359,7 +449,8 @@ static void ov_render(struct player *p) {
 }
 
 /* The overlay onto the picture just copied: its box darkened to a quarter, its text white. The
-   last one drawn is cleared where it was outside the picture. */
+   last one drawn is cleared where it was outside the picture. On every picture, so it takes two
+   pixels at a time: x and w are even, and so is the box's width. */
 static void ov_draw(struct player *p) {
 	if (p->ov.dw)
 		clear_outside(p, p->ov.dx, p->ov.dy, p->ov.dw, p->ov.dh);
@@ -371,11 +462,18 @@ static void ov_draw(struct player *p) {
 	if (!p->ov.w)
 		return;
 	clear_outside(p, p->ov.x, p->ov.y, p->ov.w, p->ov.h);
+	typedef uint32_t __attribute__((may_alias)) pair;
+	const pair *m = (const pair *)p->ov.mask;
 	for (int j = 0; j < p->ov.h; j++) {
-		uint16_t *row = &p->box[(size_t)(p->ov.y + j) * p->box_w + p->ov.x];
-		const uint8_t *m = &p->ov.mask[(size_t)j * p->ov.w];
-		for (int i = 0; i < p->ov.w; i++)
-			row[i] = m[i] ? 0xffff : (uint16_t)((row[i] >> 2) & 0x39e7);
+		pair *px = (pair *)&p->box[(size_t)(p->ov.y + j) * p->box_w + p->ov.x];
+		for (int i = 0; i < p->ov.w; i += 2, px++) {
+			uint32_t t = *m++, v = (*px >> 2) & 0x39e739e7;
+			if (t & 0xffff)
+				v = (v & 0xffff0000) | (t & 0xffff);
+			if (t >> 16)
+				v = (v & 0xffff) | (t & 0xffff0000);
+			*px = v;
+		}
 	}
 	p->ov.dx = p->ov.x;
 	p->ov.dy = p->ov.y;
@@ -478,7 +576,7 @@ static void ov_fit(char *line, size_t len, const char *const *cand, int n) {
 	}
 }
 
-/* The overlay's four lines: frames shown in the last second against the file's rate and the
+/* The overlay's four lines under the name: frames shown in the last second against the file's rate and the
    drops; the coded and the drawn size; the picture's codec; the sound's. Technical, the same on
    every phone and, but for a few words, in every language. */
 static void ov_lines(struct player *p) {
@@ -591,6 +689,7 @@ static void layout(struct player *p) {
 	}
 	p->ov.dw = 0;
 	p->ov.dirty = true;
+	p->ov.have_name = false;
 	if (!p->fv)
 		return;
 	int pw, ph;
@@ -612,6 +711,15 @@ static void layout(struct player *p) {
 		ov_lines(p); /* the drawn size */
 }
 
+/* Why playback stopped. The format of the pictures may be known only once one is decoded: gray and
+   planar YUV are shown, and Microsoft Video 1's RGB. */
+static const char *failure_key(struct player *p) {
+	fw89_video_info(p->fv, &p->info);
+	const char *f = p->info.pix_fmt;
+	bool shown = !f[0] || !strncmp(f, "yuv", 3) || !strcmp(f, "gray") || !strncmp(f, "rgb555", 6);
+	return shown ? "video.err_read" : "video.err_kind";
+}
+
 static void set_state(struct player *p, enum fw89_video_state st) {
 	if (st == p->state)
 		return;
@@ -620,7 +728,7 @@ static void set_state(struct player *p, enum fw89_video_state st) {
 	if (p->s)
 		fw89_screen_rebuild(p->s); /* the centre softkey's icon */
 	if (st == FW89_VIDEO_FAILED)
-		fw89_error(fw89_tr("video.err_read"));
+		fw89_error(fw89_tr(failure_key(p)));
 }
 
 static bool clock_in_border(struct player *p) {
@@ -629,10 +737,28 @@ static bool clock_in_border(struct player *p) {
 	return spare - spare / 2 >= band_h(&o);
 }
 
+/* Whether the overlay leaves the picture to the direct path: off, or while playing given to the
+   engine, which draws it into each picture. */
+static bool ov_alone(struct player *p) {
+	int x = 0, y = 0;
+	bool give = p->ov.on && p->state == FW89_VIDEO_PLAYING;
+	if (give && p->ov.dirty)
+		ov_render(p);
+	if (give) {
+		x = p->ov.x - (p->box_w - p->pw) / 2;
+		y = p->ov.y - (p->box_h - p->ph) / 2;
+		give = p->ov.w && x >= 0 && y >= 0 && x + p->ov.w <= p->pw && y + p->ov.h <= p->ph;
+	}
+	if (give || p->ov.direct)
+		p->ov.direct = !fw89_video_over(p->fv, give ? p->ov.mask : NULL, x, y, p->ov.w, p->ov.h) &&
+		               give;
+	return p->ov.on ? p->ov.direct : !p->ov.dw;
+}
+
 /* The newest picture: straight to the panel while nothing is drawn over it (2), else copied
    into the box (1); 0 when there is none. */
 static bool pic_alone(struct player *p) {
-	if (!p->has_img || !p->s || p->ov.dw || p->ov.on)
+	if (!p->has_img || !p->s || !ov_alone(p))
 		return false;
 	if (p->osd_drawn == VIEW_NONE && !osd_visible(p))
 		return true;
@@ -658,7 +784,8 @@ static void tick(void *ctx) {
 		return;
 	bool got = pull(p) == 1;
 	set_state(p, fw89_video_state(p->fv));
-	bool ov = ov_sample(p);
+	/* The next direct picture brings the new text. */
+	bool ov = ov_sample(p) && !(p->ov.direct && p->state == FW89_VIDEO_PLAYING);
 	uint32_t want = osd_visible(p) ? shown_ms(p) / 1000 : VIEW_NONE;
 	if (got || ov || want != p->osd_drawn)
 		compose(p, got);
@@ -670,12 +797,9 @@ static void ticking(struct player *p, bool on) {
 		p->tick = NULL;
 		return;
 	}
-	/* At 30 fps a 20 ms poll can miss a frame during a long panel transfer.
-	   A faster poll helped direct pictures above 16K pixels. Smaller views
-	   and clips already downscaled for the panel gained little (doc/video.md). */
-	bool fast = p->state == FW89_VIDEO_PLAYING && p->info.fps_x100 > 2500 &&
-	            !p->turns && !p->ov.on && p->pw >= p->info.w &&
-	            p->pw * p->ph > 16 * 1024 && clock_in_border(p);
+	/* A full picture takes the panel 31 ms of the 40 at 25 fps: look for the next one soon. */
+	bool fast = p->state == FW89_VIDEO_PLAYING && p->info.fps_x100 >= 2400 &&
+	            p->pw * p->ph > 16 * 1024;
 	unsigned ms = fast ? TICK_MS / 2 : TICK_MS;
 	/* Even at 12 fps this checks for a new picture twice per frame. */
 	if ((p->compact || p->fullscreen) && p->state == FW89_VIDEO_PLAYING && !p->ov.on &&
@@ -709,7 +833,20 @@ static void pause_video(struct player *p) {
 	}
 }
 
+static void open_current(struct player *p, bool play, uint32_t start_ms);
+
+/* The file couldn't be opened or read on, but may be there again: its card was out. */
+static bool can_retry(const struct player *p) {
+	return p->fv ? p->state == FW89_VIDEO_FAILED
+	             : p->err == -ENOENT || p->err == -EIO || p->err == -EBUSY || p->err == -ENOMEM;
+}
+
 static void play_pause(struct player *p) {
+	if (can_retry(p)) {
+		open_current(p, true, p->fv ? fw89_video_position(p->fv) : p->resume_ms);
+		p->call_paused = false;
+		return;
+	}
 	if (!p->fv)
 		return;
 	if (p->state == FW89_VIDEO_PLAYING) {
@@ -741,10 +878,12 @@ static void open_current(struct player *p, bool play, uint32_t start_ms) {
 	fw89_timer_stop(p->reopen);
 	p->reopen = NULL;
 	p->suspended = false;
+	p->resume_ms = start_ms;
 	close_video(p);
 	if (p->n)
 		snprintf(p->path, sizeof(p->path), "%s%s%s", p->dir,
 		        p->dir[0] && p->dir[strlen(p->dir) - 1] != '/' ? "/" : "", p->names[p->at]);
+	p->ov.have_name = false;
 	fw89_app_set_label(p->app, fw89_path_name(p->path));
 	/* The switcher needs the picture after close. Allocate it before the decoder's
 	   temporary buffers so it doesn't split the space they return to Java. */
@@ -757,12 +896,17 @@ static void open_current(struct player *p, bool play, uint32_t start_ms) {
 		fw89_video_info(p->fv, &p->info);
 		if (!p->info.sound && p->info.audio[0]) {
 			char t[48];
+			int err = fw89_video_sound_error(p->fv);
 			fmt(t, sizeof(t), "video.no_sound", 1, "codec", p->info.audio);
-			fw89_toast(t, FW89_ICON_INFO | FW89_ICON_FILL);
+			fw89_toast(err == -ELIBACC   ? fw89_tr("video.no_sound_extra")
+			           : err == -ELIBBAD ? fw89_tr("video.no_sound_extra_old")
+			                             : t,
+			        FW89_ICON_INFO | FW89_ICON_FILL);
 		}
 		ov_reset(p);
 		layout(p);
-		if (start_ms)
+		/* The file may have been replaced by a shorter one. */
+		if (start_ms && (!p->info.duration_ms || start_ms <= p->info.duration_ms))
 			fw89_video_seek(p->fv, start_ms);
 		if (play && fw89_video_play(p->fv) == 0)
 			p->state = FW89_VIDEO_PLAYING;
@@ -1009,6 +1153,14 @@ static const char *error_key(int err) {
 			return "video.err_busy";
 		case -ENOPKG:
 			return "video.err_ffmpeg";
+		case -ENOEXEC:
+			return "video.err_library";
+		case -ELIBACC:
+			return "video.err_extra";
+		case -ELIBBAD:
+			return "video.err_extra_old";
+		case -EAGAIN:
+			return "store.busy";
 		case -ENOENT:
 		case -EIO:
 			return "video.err_read";
@@ -1025,7 +1177,7 @@ static void view_build(fw89_screen *s) {
 	fw89_screen_style(s, p->fullscreen && open ? FW89_SCREEN_FULLSCREEN : FW89_SCREEN_NO_PAD);
 	fw89_title_data(s, fw89_path_name(p->path));
 	fw89_softkeys(s, fw89_tr("ui.options"),
-	        !open                            ? FW89_ICON_NONE
+	        !open && !can_retry(p)           ? FW89_ICON_NONE
 	        : p->state == FW89_VIDEO_PLAYING ? FW89_ICON_PAUSE
 	                                         : FW89_ICON_PLAY,
 	        fw89_tr("ui.back"));
@@ -1137,7 +1289,7 @@ static void options(struct player *p) {
 	        fw89_tr(p->compact ? "video.fit" : "video.compact"),
 	        fw89_tr(p->start_full ? "video.start_normal" : "video.start_full"),
 	        fw89_tr(p->flags & FW89_VIDEO_DIRECT ? "video.normal_lcd" : "video.direct_lcd")};
-	fw89_sheet(p->s, NULL, items, p->s75 ? 6 : 5, 0, option_chosen);
+	fw89_sheet(p->s, fw89_tr("ui.options"), items, p->s75 ? 6 : 5, 0, option_chosen);
 }
 
 static bool view_key(fw89_screen *s, const struct fw89_key *k) {
@@ -1228,10 +1380,13 @@ static const struct fw89_screen_def view_def = {.id = "video",
 static void on_event(const struct fw89_event *ev, void *ctx) {
 	struct player *p = ctx;
 	uint8_t st = ev->u.call.state;
-	if (ev->type == FW89_EV_CALL && st != FW89_CALL_NONE && st != FW89_CALL_ENDED &&
-	        p->state == FW89_VIDEO_PLAYING) {
+	if (ev->type != FW89_EV_CALL || st == FW89_CALL_NONE || st == FW89_CALL_ENDED)
+		return;
+	if (p->state == FW89_VIDEO_PLAYING) {
 		pause_video(p);
 		p->call_paused = true;
+	} else if (p->fv) {
+		fw89_video_pause(p->fv); /* nor does it go on after an alarm */
 	}
 }
 
@@ -1242,7 +1397,7 @@ static int video_create(fw89_app *app) {
 	p->app = app;
 	struct fw89_device dev;
 	fw89_device_info(&dev);
-	p->s75 = !strcmp(dev.model, "S75");
+	p->s75 = !strcmp(dev.model, "S75") || !strcmp(dev.model, "C81");
 	p->settings = fw89_settings_open(&prefs);
 	if (p->settings && fw89_settings_get_bool(p->settings, SMOOTH))
 		p->flags = FW89_VIDEO_SMOOTH;
@@ -1283,6 +1438,7 @@ static void video_destroy(fw89_app *app) {
 	free_names(p);
 	free(p->box);
 	free(p->ov.mask);
+	free(p->ov.name);
 	free(p);
 }
 
@@ -1407,8 +1563,8 @@ static int video_command(fw89_app *app, int argc, char *argv[]) {
 	}
 	if (argc == 1 && !strcmp(argv[0], "overlay")) {
 		if (p->ov.on && p->fv)
-			printf("video overlay: on | %s | %s | %s | %s\n", p->ov.line[0], p->ov.line[1],
-			        p->ov.line[2], p->ov.line[3]);
+			printf("video overlay: on | %s | %s | %s | %s | %s\n", fw89_path_name(p->path),
+			        p->ov.line[0], p->ov.line[1], p->ov.line[2], p->ov.line[3]);
 		else
 			printf("video overlay: %s\n", p->ov.on ? "on" : "off");
 		return 0;
@@ -1430,14 +1586,25 @@ static int video_command(fw89_app *app, int argc, char *argv[]) {
 	return -1;
 }
 
+/* The play/pause key, on any of its screens (ui/appmgr/appmgr.c asks here first). */
+static bool video_key(fw89_app *app, const struct fw89_key *k) {
+	struct player *p = player_of(app);
+	if (k->role != FW89_ROLE_PLAY_PAUSE || !(p->fv || can_retry(p)))
+		return false;
+	if (k->type == FW89_KEY_PRESS)
+		play_pause(p);
+	return true;
+}
+
 const struct fw89_app_def fw89_app_video = {.id = "video",
         .name = "video.name",
         .status = "video.status",
-        .icon = FW89_ICON_PLAY,
+        .icon = FW89_ICON_FILM_STRIP,
         .create = video_create,
         .resume = video_resume,
         .pause = video_pause_app,
         .destroy = video_destroy,
+        .key = video_key,
         .open = video_open_arg,
         .menu_hidden = true,
         .command = video_command};

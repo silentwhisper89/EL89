@@ -155,8 +155,9 @@ static void lib_build(fw89_screen *s) {
 		bool scanning = fw89_media_status(&st) == 0 && st.scanning;
 		fw89_empty(s, FW89_ICON_MUSIC_NOTES,
 		        fw89_tr(scanning ? "music.scanning" : "music.no_music"),
-		        scanning ? NULL : fw89_tr(fw89_has_card_slot() ? "music.no_music_hint"
-		                                               : "music.no_music_phone"));
+		        scanning ? NULL
+		                 : fw89_tr(fw89_has_card_slot() ? "music.no_music_hint"
+		                                                : "music.no_music_phone"));
 		fw89_softkeys(s, NULL, FW89_ICON_NONE, fw89_tr("ui.back"));
 		return;
 	}
@@ -389,12 +390,14 @@ const struct fw89_screen_def music_songs_def = {.id = "songs",
 static void queue_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	struct music *m = music_of(s);
 	struct fw89_song song;
-	fw89_media_song(id_at(FW89_MV_QUEUE, FW89_MEDIA_NONE, i), &song);
-	snprintf(row_label, sizeof(row_label), "%s", song.title);
-	snprintf(row_sub, sizeof(row_sub), "%s", music_or(song.artist, "music.unknown_artist"));
-	r->label = row_label;
-	r->sub = row_sub;
-	r->flags = FW89_ROW_DATA | FW89_ROW_DATA2;
+	if (fw89_media_song(id_at(FW89_MV_QUEUE, FW89_MEDIA_NONE, i), &song) == 0) {
+		snprintf(row_label, sizeof(row_label), "%s", song.title);
+		snprintf(row_sub, sizeof(row_sub), "%s", music_or(song.artist, "music.unknown_artist"));
+		r->label = row_label;
+		r->sub = row_sub;
+		r->flags = FW89_ROW_DATA | FW89_ROW_DATA2;
+	} else
+		r->label = fw89_tr("ui.unavailable");
 	if (i == m->now.pos) {
 		r->icon = FW89_ICON_PLAY | FW89_ICON_FILL;
 		r->flags |= FW89_ROW_ACCENT;
@@ -562,8 +565,14 @@ static void info_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 static void info_build(fw89_screen *s) {
 	music_built(s, MK_INFO);
 	fw89_title(s, fw89_tr("music.song_info"));
+	struct song_info *in = fw89_screen_ctx(s);
+	uint32_t id = fw89_media_song_at(in->path);
+	if (id != FW89_MEDIA_NONE)
+		fw89_media_song(id, &in->song);
 	fw89_list(s, INFO_N, FW89_ROW_DOUBLE, info_row, 0);
-	fw89_softkeys(s, NULL, FW89_ICON_NONE, fw89_tr("ui.back"));
+	fw89_softkeys(s,
+	        in->path[0] && in->song.format == FW89_FMT_MP3 ? fw89_tr("files.edit_tags") : NULL,
+	        FW89_ICON_NONE, fw89_tr("ui.back"));
 }
 
 static void info_gone(fw89_screen *s) {
@@ -571,8 +580,19 @@ static void info_gone(fw89_screen *s) {
 	free(fw89_screen_ctx(s));
 }
 
+static bool info_key(fw89_screen *s, const struct fw89_key *k) {
+	struct song_info *in = fw89_screen_ctx(s);
+	if (k->role != FW89_ROLE_SOFT_LEFT || k->type != FW89_KEY_PRESS ||
+	        in->song.format != FW89_FMT_MP3 || !in->path[0])
+		return false;
+	char arg[sizeof(in->path) + 5];
+	snprintf(arg, sizeof(arg), "tags:%s", in->path);
+	if (fw89_app_start("files", arg) < 0)
+		fw89_error(fw89_tr("files.cant_open"));
+	return true;
+}
 const struct fw89_screen_def music_info_def = {
-        .id = "song-info", .build = info_build, .destroy = info_gone};
+        .key = info_key, .id = "song-info", .build = info_build, .destroy = info_gone};
 
 void music_push_info(fw89_app *app, uint32_t song) {
 	struct song_info *in = calloc(1, sizeof(*in));

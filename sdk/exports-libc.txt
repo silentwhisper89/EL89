@@ -240,6 +240,9 @@ pthread_cond_init
 pthread_cond_signal
 pthread_cond_timedwait
 pthread_cond_wait
+pthread_condattr_destroy
+pthread_condattr_init
+pthread_condattr_setclock
 pthread_create
 pthread_detach
 pthread_getschedparam
@@ -320,7 +323,7 @@ tanh
 tempnam
 trunc
 
-# The documents package's archive readers (libarchive, D131)
+# The archives package's archive readers (libarchive, D131)
 lldiv
 mbrtowc
 wcrtomb

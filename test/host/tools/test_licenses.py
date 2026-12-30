@@ -70,8 +70,34 @@ class Licenses(unittest.TestCase):
             text = (out / 'fw89_licenses_plain.c').read_text()
             self.assertTrue(text.isascii())
             self.assertIn('Permission is hereby granted', text)
-            # The image holds the texts packed only.
+            # The optional C output holds the texts packed only.
             self.assertNotIn('Permission is hereby granted', (out / 'fw89_licenses.c').read_text())
+
+    def test_firmware_text(self):
+        WORK.mkdir(parents=True)
+        out = WORK / 'firmware.txt'
+        self.assertEqual(gen.main(['--density', 'regular', '--text', '--out', str(out)]), 0)
+        self.assertIn('Permission is hereby granted', out.read_text())
+        self.assertEqual(list(WORK.iterdir()), [out])
+
+    def test_every_package_has_its_texts(self):
+        manifest = tomllib.loads(gen.MANIFEST.read_text())
+        out = WORK / 'LICENSES.txt'
+        out.parent.mkdir(parents=True)
+        packages = {}
+        for c in manifest['component']:
+            homes = c.get('package', [])
+            for package in [homes] if isinstance(homes, str) else homes:
+                packages.setdefault(package, []).append(c['name'])
+        self.assertIn('j2me', packages)
+        for package, components in packages.items():
+            with self.subTest(package=package):
+                self.assertEqual(gen.main(['--package', package, '--out', str(out)]), 0)
+                for name in components:
+                    self.assertIn(name + ' (', out.read_text())
+        out.unlink()
+        self.assertEqual(gen.main(['--package', 'nothing', '--out', str(out)]), 1)
+        self.assertFalse(out.exists())
 
     def test_packed(self):
         text = 'Copyright (c) 2026\n\nPermission is hereby granted, ' * 40

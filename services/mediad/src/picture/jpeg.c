@@ -18,7 +18,7 @@
 struct jsrc {
 	struct jpeg_source_mgr pub;
 	struct pic_src *s;
-	uint8_t buf[4096];
+	JOCTET end[2];
 };
 
 /* One decode, on the heap: what the error path reads after the longjmp is never a local. */
@@ -41,17 +41,20 @@ static void src_init(j_decompress_ptr ci) {
 
 static boolean src_fill(j_decompress_ptr ci) {
 	struct jsrc *j = (struct jsrc *)ci->src;
-	size_t n = psrc_read(j->s, j->buf, sizeof(j->buf));
+	/* In place, in large pieces: libjpeg's fast Huffman loop wants 512 bytes a block at hand. */
+	const uint8_t *in = NULL;
+	size_t n = psrc_take(j->s, &in, SIZE_MAX);
 	if (j->s->failed || j->s->cancelled)
 		fw89_jpeg_fail((j_common_ptr)ci, JERR_INPUT_EOF);
 	if (!n) {
 		/* Cut short: an end marker, and libjpeg fills the rest in. */
 		WARNMS(ci, JWRN_JPEG_EOF);
-		j->buf[0] = 0xFF;
-		j->buf[1] = JPEG_EOI;
+		j->end[0] = 0xFF;
+		j->end[1] = JPEG_EOI;
+		in = j->end;
 		n = 2;
 	}
-	j->pub.next_input_byte = j->buf;
+	j->pub.next_input_byte = in;
 	j->pub.bytes_in_buffer = n;
 	return TRUE;
 }
@@ -75,9 +78,12 @@ static void src_term(j_decompress_ptr ci) {
 	(void)ci;
 }
 
-/* The smallest M/8 (M 1-8) at which w x h still covers tw x th. */
+/* The smallest M/8 (M 1-8) at which w x h still covers tw x th; 8 for a reduction to more than
+   half, which two in a row, the second from a copy hardly larger, would blur and make uneven. */
 static unsigned scale_for(uint32_t w, uint32_t h, uint32_t tw, uint32_t th) {
 	unsigned m = 1;
+	if (w < 2 * tw && h < 2 * th)
+		return 8;
 	while (m < 8 && ((uint64_t)w * m + 7) / 8 < tw)
 		m++;
 	while (m < 8 && ((uint64_t)h * m + 7) / 8 < th)
@@ -178,6 +184,9 @@ static int decode(struct pic_job *j, bool preview, size_t *peak) {
 	d->ci.scale_denom = 8;
 	d->ci.dct_method = JDCT_IFAST;
 	d->ci.do_fancy_upsampling = FALSE;
+	/* The merged upsampler it leads to can't cut out a part. */
+	if (m < 8 && !j->crop)
+		fw89_jpeg_plain_chroma(&d->ci);
 	jpeg_calc_output_dimensions(&d->ci);
 	/* The part at the output's scale. */
 	uint32_t ow = d->ci.output_width, oh = d->ci.output_height;
@@ -243,7 +252,7 @@ static int decode(struct pic_job *j, bool preview, size_t *peak) {
 		}
 	}
 out:
-	*peak = d->e.peak + sizeof(*d) + (d->sink ? (size_t)tw * 16 + (size_t)d->row_w * 2 : 0) +
+	*peak = d->e.peak + sizeof(*d) + (d->sink ? psink_heap(tw) : 0) +
 	        (d->row ? (size_t)d->row_w * (d->cmyk ? 7 : 4) : 0);
 	jpeg_destroy_decompress(&d->ci);
 	if (d->rgb != d->row)
@@ -258,6 +267,7 @@ out:
 int pic_jpeg(struct pic_job *j) {
 	size_t peak = 0;
 	int ret = -EFBIG;
+	j->src->want_ahead = !(j->o->flags & PIC_OPEN_PREVIEW);
 	if (!(j->o->flags & PIC_OPEN_PREVIEW)) {
 		ret = decode(j, false, &peak);
 		j->p->mem_peak = (uint32_t)(peak + (size_t)j->p->w * j->p->h * 2);

@@ -1,6 +1,9 @@
 # Stock call control on EL71
 
-EL71 v45, Ghidra /es89/EL71. Function names below describe the observed
+What the stock does around calls: DTMF, hold and conference notifications, signalling blocks,
+emergency numbers, the SMS transaction and the display without a registration.
+
+EL71 v45, Ghidra. Function names below describe the observed
 actions. The CCALA traces at the end of each function identify the events.
 
 | Address | Descriptive name | Evidence |
@@ -68,6 +71,19 @@ destination. A09BE7B8 (`ccala_indicate_call_in_mpty`) uses 8 and
 notification 0x14. Its trace A0C52624 identifies `E_SSN_CALL_IN_MPTY`.
 These indications cannot substitute for a second incoming SETUP or a
 network confirmation of a conference request.
+
+### DISCONNECT with an announcement
+
+From the code of EL71 v45, not seen on a network.
+
+| Address | Name | What it does |
+|---|---|---|
+| A0F0033A | `cc_handle_disconnect` | Reads cause and progress. With progress description 8 it stops the call's timer, starts no other, and enters call state 12 (disconnect indication). Otherwise, or after the phone's own DISCONNECT (state 11), it sends RELEASE. |
+| A0D9DE98 | `ccala_on_disconnect` | With description 8 and a speech channel (A0D9DA84) it keeps the cause as the call's release cause and connects the voice channel (A0D9DB10), also before the call was answered. It requests RELEASE at once for a call without a speech channel, on hold, in a conference or of the automatic redial. |
+| A0E2A9DA | `cc_send_release_after_disconnect` | The user's End in that state: RELEASE and its timer. |
+| A0EF2CD8 | `cc_release_disconnecting_calls` | Called for a new call (A0E06966): releases every call left in that state. |
+
+So the announcement lasts until the user ends the call or the network releases it.
 
 ### Emergency number recognition
 
@@ -166,6 +182,64 @@ camp state, SI3 and access barring. This source trace cannot establish
 whether an absent card reaches camp on either board, or whether an
 operator will accept the request. There was no radio test.
 
+## Lists of calls
+
+EL71. The stock keeps dialled, missed and received calls in storages 7, 8 and 9, with an order table
+of 38 entries (`A099E482`).
+
+- A number that is there already moves to the top and is counted instead of standing twice (`A0A85062`,
+  `A0A85430`).
+- A record says how the call ended: missed, busy, rejected, released, connected or interrupted
+  (`A08FEAE0`, `A08FEEF4`). A call that the user rejected goes to the received ones, not to the missed.
+- Each missed call has a mark beside its number and time in the EEPROM, read back with the list at a start
+  (`PBAL_LoadCallRecordsStep`, `A099CC66`; `PBAL_ReadCallRecordFlagFromEe`, `A099D480`). The idle screen's
+  event list has only marked calls (`UDIAL_AppList_MCall_CheckElement`, `A05D9E50`) and counts them
+  (`IdleUI_CountUnhandledEntries`, `A066ED08`), so the mark means that the user hasn't seen the call
+  (inferred from this use). FW89 keeps this in `/data` instead ([../ui/README.md](../ui/README.md#missed)).
+- A dial isn't checked for a registration before it gets its call entry
+  (`MSMAL_TNH_ProcessDialRequest`, `A09C0436`), and the record is written when the entry ends
+  (`CallRecords_StoreFinishedCall`, `A08FEEF4`): a call without a network is most likely among the dialled
+  ones (inferred). One that fixed dialling refuses ends before the entry starts and leaves no record.
+- The green key on the idle screen opens the lists (`CruiList_Open`, `A0802200`, from the idle screen's key
+  handler `A0672002`, case 5). Their options menu has eight rows (`A0A8CCC8`).
+
+## A second outgoing call
+
+EL71. The menu of an active call has an entry that opens an empty dial input (`DialInput_OpenEmpty`, from
+`CallUI_ActiveCall_OnMenuKey`, `A0666DEA`); the request then goes the way of any other
+(`CCALA_StartOutgoingCall`, `A09C0B60`), which refuses only while another dial is pending. Swap
+(`CCAL_SwapCalls`), join (`CallUI_JoinConference`) and hang up are in the same menu. When a call ends and
+one is still held, with none active or being dialled, `CallUI_OnCallReleased` (`A05BCE5A`) asks *Return to
+held call?* (text 0x2F8, `CallUI_AskReturnToHeldCall`, `A0663E86`).
+
+## Pauses in a number
+
+EL71. A pause is a `+` inside the number (BCD nibble 0xC; the digits' table `0123456789*#+BC`, `A09C8FD8`), and
+there may be several. The number editor puts it in (`NumEdit_EnterPause`, `A06646A8`).
+
+- `ccala_parse_dial_string` (`A09C1B46`) dials what stands before the first one
+  (`PhoneNumber_FindDtmfSeparator`, `A0937A38`), and the fixed dialling list is asked for that part
+  (`ccala_start_fdn_lookup`, `A09C2062`).
+- The rest is kept with the call (`CC_SetEntryDialSuffix`, `A0CE5CF8`) and handed out only once the call is
+  active (`cc_take_pending_dtmf_digits`, `A0D3654C`, state 4), through `CCALA_DtmfQueueDigits` (`A0D9E446`).
+- Each `+` is a wait of 3 s, any other character a tone after the one before it is done
+  (`CCALA_DtmfSendDigitOrPause`, `A0D9E334`).
+- The vCard import keeps only `0123456789*#+?` of a number (`IrMCConv_SetPhoneField`, `A09D86E2`): of
+  `5550100p12` and `5550100,12` it makes `555010012`. FW89 reads both as a pause.
+
+## Automatic answer
+
+EL71. It is a setting of the *Headset* and *Car Kit* profiles (menus `A07DADAA`, `A07DADA0`; toggle
+`A064119C`), off from the factory.
+
+- Only a **wired** accessory answers (`A065E840` compares the transport with 2). The object that is
+  created for a wired one has that transport (`WAC_Create`, `A066313C`), a Bluetooth one has 0
+  (`BAC_Create`, `A0659A8A`).
+- The timer runs 0x94F ticks, 11.0 s, from the incoming call (`A065E5EA`). It stops when the call changes
+  and isn't started when the ring tones are off.
+- Then the call is answered as with the key (`CCALA_AnswerCall`, from `A065E622`), and an information tone
+  (sound 0x25) plays 0.25 s later.
+
 ## SMS transaction release on EL71
 
 Ghidra on EL71 v45 identifies the four GBS processes by their creation
@@ -189,8 +263,7 @@ strings and callback addresses. The terminating control process
   State 1 handles release event 100 at A0E2E288. A0E2E4FC
   `sms_cpt_request_release` calls A0DA36C0 once and enters state 3.
   On the circuit path A0D9EBC0 `sms_send_mm_release` posts one message
-  20000002 hex to the MM process 4064. The duplicate MM release found
-  in the FW89 Layer 23 adapter has no counterpart on this path.
+  20000002 hex to the MM process 4064.
 
 The `osmocom.sms_rp` host test uses the patched phone handler, CP and RP
 state machines, transaction list and event loop. Its simulated MM peer
@@ -215,15 +288,14 @@ passing an originating transaction's report to the upstream relay.
 The latter goes idle on receipt of RP-ACK or RP-ERROR. A reply about
 another reference must leave the pending submission and timer intact.
 
-`osmocom.sms_rp` reproduces this with RP-MR 23 in flight. Before the
-guard an RP-ERROR for 22 invoked completion for 23. The test injects
+`osmocom.sms_rp` checks this with RP-MR 23 in flight. The test injects
 RP-ERROR, RP-ACK and RP-DATA for 22, verifies the CP acknowledgements
 and exact RP-ERROR frames, and checks the unchanged relay expiry.
 It finishes with the correct RP-ACK, a matching rejection, an MM error
 or an MM release. Each leaves the transaction list empty and permits
 the next submission.
 
-## Without a registration (stock EL71 v45, emulator, 2026-12-19)
+## Without a registration (stock EL71 v45, emulator)
 
 The stock EL71 v45 ran in the emulator on its built-in cell 001-01, with a virtual SIM of
 operator 262-01 whose EF_FPLMN (3F00/7F20/6F7B) lists 001-01, so the cell is camped on but may

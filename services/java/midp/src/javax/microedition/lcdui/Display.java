@@ -193,6 +193,8 @@ public class Display {
 	   however often the current one changes before. */
 	private void show(Displayable d) {
 		alert = null;
+		/* What the callback running now draws on d counts already. */
+		d.display = this;
 		if (current != d) {
 			if (toShow == null)
 				toHide = current;
@@ -207,7 +209,7 @@ public class Display {
 
 	/* ms until the alert's time is over, or -1 when it stays. */
 	private long alertLeft() {
-		if (alert == null || alert.timeout == Alert.FOREVER || alert.nextDisplayable == null)
+		if (alert == null || !alert.timed() || alert.nextDisplayable == null && alert.listener == null)
 			return -1;
 		return Math.max(0, alert.timeout - (System.currentTimeMillis() - alert.shownAt));
 	}
@@ -218,7 +220,7 @@ public class Display {
 			throw new IllegalStateException();
 		int i = f.items.indexOf(item);
 		if (i >= 0 && item.focusable())
-			f.focus = i;
+			f.setFocus(i);
 		setCurrent(f);
 	}
 
@@ -283,8 +285,9 @@ public class Display {
 	}
 
 	public boolean vibrate(int duration) {
-		Native.vibrate(duration);
-		return true;
+		if (duration < 0)
+			throw new IllegalArgumentException();
+		return Native.vibrate(duration, 100);
 	}
 
 	private static final class Timer {
@@ -324,7 +327,7 @@ public class Display {
 
 	/* Opens a text box for a form's text field; its OK copies the text back. */
 	void editText(TextField field) {
-		setCurrent(new TextBox(field));
+		setCurrent(new TextBox(field, getCurrent()));
 	}
 
 	/* Runs r on the event loop's thread after the pending repaints. */
@@ -344,6 +347,8 @@ public class Display {
 	}
 
 	void requestRepaint(Displayable d, int x, int y, int w, int h) {
+		w = Math.min(w, sw - x);
+		h = Math.min(h, sh - y);
 		synchronized (lock) {
 			if (d != current)
 				return;
@@ -384,12 +389,46 @@ public class Display {
 	   change, an alert that timed out. */
 	public boolean hasWork() {
 		synchronized (lock) {
-			if (repaintPending || serial.size() > 0 || toShow != null || toHide != null)
+			if (serial.size() > 0 || alertLeft() == 0)
 				return true;
-			if (current != null && current.resized || alertLeft() == 0)
+			if (front && (repaintPending || toShow != null || toHide != null ||
+			        current != null && current.resized))
 				return true;
 			Timer t = nextTimer();
 			return t != null && System.currentTimeMillis() >= t.at;
+		}
+	}
+
+	/* Whether the user sees the MIDlet: not while it is minimized, nor behind a call, the switcher or
+	   a dialog of the phone. Until it is seen again nothing is shown, hidden or painted; the
+	   runnables, the timers and the alerts' times go on. */
+	private boolean front = true;
+
+	/* The event loop: the MIDlet is covered, or seen again (MIDP: a canvas hears of both). */
+	public void front(boolean on) {
+		Displayable hide = null;
+		synchronized (lock) {
+			if (front == on)
+				return;
+			front = on;
+			if (on) {
+				/* Shown and painted whole by the loop's next pass. */
+				if (current != null && !current.shown)
+					toShow = current;
+				return;
+			}
+			pressed = latched = 0;
+			for (int i = 0; i < held.length; i++)
+				held[i].key = 0;
+			/* The screen that was told it is shown, also when the next one waits already. */
+			hide = toHide != null ? toHide : current;
+			toHide = null;
+			if (hide != null && !hide.shown)
+				hide = null;
+		}
+		if (hide != null) {
+			hide.hidden();
+			hide.hideNotify();
 		}
 	}
 
@@ -408,35 +447,17 @@ public class Display {
 
 	/* The event loop's work: the screen change, the repaint, the runnables, the timers. */
 	public void runWork() {
-		Displayable hide, show;
+		loop = Thread.currentThread();
+		Alert over = null;
 		synchronized (lock) {
-			if (alertLeft() == 0)
-				show(alert.nextDisplayable);
-			hide = toHide;
-			show = toShow;
-			toHide = toShow = null;
-			/* The first paint waits for what showNotify() sets up. */
-			if (show != null)
-				repaintPending = false;
-		}
-		try {
-			if (hide != null) {
-				hide.hidden();
-				hide.hideNotify();
-			}
-		} finally {
-			if (show != null)
-				showNow(show);
-		}
-		Displayable sized = null;
-		synchronized (lock) {
-			if (current != null && current.resized) {
-				sized = current;
-				sized.resized = false;
+			if (alertLeft() == 0) {
+				over = alert;
+				alert = null;
 			}
 		}
-		if (sized != null)
-			sized.sizeChanged(sized.getWidth(), sized.getHeight());
+		if (over != null)
+			over.dismiss();
+		notifyScreens();
 		paintPending(null, -1);
 		/* Only the runnables queued before this pass, each after the repaints asked before it
 		   (MIDP): JBenchmark's frame is repaint() then callSerially(itself), and draining the
@@ -466,6 +487,51 @@ public class Display {
 		}
 		if (due != null)
 			due.r.run();
+	}
+
+	/* The thread of the event loop, which alone tells the screens of a change. */
+	private Thread loop = Thread.currentThread();
+
+	/* A startApp that polls isShown() cannot return to the event loop to
+	   deliver showNotify first. Only that thread can see a pending first
+	   screen, and only when no previous screen is still shown. */
+	boolean firstScreen(Displayable d) {
+		synchronized (lock) {
+			return front && toShow == d && toHide == null && loop == Thread.currentThread();
+		}
+	}
+
+	/* Tells the screens of a change: the one hidden, the one shown, a new size. */
+	private void notifyScreens() {
+		Displayable hide, show;
+		synchronized (lock) {
+			if (!front)
+				return;
+			hide = toHide != null && toHide.shown ? toHide : null;
+			show = toShow;
+			toHide = toShow = null;
+			/* The first paint waits for what showNotify() sets up. */
+			if (show != null)
+				repaintPending = false;
+		}
+		try {
+			if (hide != null) {
+				hide.hidden();
+				hide.hideNotify();
+			}
+		} finally {
+			if (show != null)
+				showNow(show);
+		}
+		Displayable sized = null;
+		synchronized (lock) {
+			if (current != null && current.resized) {
+				sized = current;
+				sized.resized = false;
+			}
+		}
+		if (sized != null)
+			sized.sizeChanged(sized.getWidth(), sized.getHeight());
 	}
 
 	private void showNow(Displayable d) {
@@ -501,7 +567,7 @@ public class Display {
 		boolean canvas;
 		Graphics g;
 		synchronized (lock) {
-			if (painter == me)
+			if (painter == me || !front)
 				return;
 			long end = waitMs < 0 || painter == null ? 0 : System.currentTimeMillis() + waitMs;
 			while (painter != null) {
@@ -610,7 +676,7 @@ public class Display {
 			h = wh;
 		}
 		int x0 = Math.max(x, 0), y0 = Math.max(y, 0);
-		int x1 = Math.min(x + w, ww), y1 = Math.min(y + h, wh);
+		int x1 = Graphics.end(x, w, ww), y1 = Graphics.end(y, h, wh);
 		if (x0 < x1 && y0 < y1)
 			Native.flush(screen, y0 * sw + x0, sw, x0, y0, x1 - x0, y1 - y0);
 	}
@@ -631,8 +697,23 @@ public class Display {
 
 	/* Canvas.serviceRepaints(): c's pending repaint, painted on the caller's thread. */
 	static void serviceRepaints(Canvas c) {
-		if (instance != null)
+		if (instance != null && instance.told(c))
 			instance.paintPending(c, SERVICE_WAIT_MS);
+	}
+
+	/* Whether c may be painted now: showNotify() comes first. A callback that shows c and paints it
+	   before it returns (a loading bar in startApp) gets its notifications here; for another
+	   thread the event loop is about to do both. */
+	private boolean told(Canvas c) {
+		Thread me = Thread.currentThread();
+		synchronized (lock) {
+			if (c.shown)
+				return true;
+			if (!front || toShow != c || loop != me || painter == me)
+				return false;
+		}
+		notifyScreens();
+		return true;
 	}
 
 	void copyArea(int sx, int sy, int width, int height, int ax, int ay, int anchor) {
@@ -660,16 +741,80 @@ public class Display {
 		}
 	}
 
+	/* A held key on a canvas repeats as on the stock phones (doc/hw/stock-java.md fact 18), for games
+	   that move with keyRepeated(). FW89's own screens keep the phone's faster repeats. */
+	static final int REPEAT_DELAY_MS = 600, REPEAT_MS = 400;
+	/* The phone's own repeats come every 150 ms and say that the key is still down. Without one for so
+	   long its release was lost, and the next one starts the key again. */
+	private static final int HELD_MS = 1000;
+
+	final class Held implements Runnable {
+		int key;
+		long due, seen;
+
+		/* The event loop's timer. */
+		public void run() {
+			long now = System.currentTimeMillis();
+			if (key == 0)
+				return;
+			if (now - seen > HELD_MS) {
+				key = 0;
+				return;
+			}
+			due = due + REPEAT_MS > now ? due + REPEAT_MS : now + REPEAT_MS;
+			schedule(this, due);
+			Displayable d = getCurrent();
+			if (d instanceof Canvas && !menuOpen)
+				deliver(3, key, d);
+		}
+	}
+
+	/* As many keys as the stock repeats at a time. */
+	final Held[] held = {new Held(), new Held()};
+
+	/* Notes a key for its repeats. */
+	private void hold(int type, int keyCode) {
+		long now = System.currentTimeMillis();
+		Held h = null;
+		for (int i = 0; i < held.length; i++) {
+			if (held[i].key == keyCode)
+				h = held[i];
+		}
+		if (type == 2) {
+			if (h != null)
+				h.key = 0;
+			return;
+		}
+		if (type == 3 && h != null) {
+			h.seen = now;
+			return;
+		}
+		for (int i = 0; i < held.length && h == null; i++) {
+			if (held[i].key == 0)
+				h = held[i];
+		}
+		if (h == null)
+			return;
+		h.key = keyCode;
+		h.seen = now;
+		h.due = now + (type == 1 ? REPEAT_DELAY_MS : 0);
+		schedule(h, h.due);
+	}
+
 	/* The event loop: a key of the phone (type 1 press, 2 release, 3 repeat). */
 	public void handleEvent(int type, int keyCode) {
 		Displayable d;
+		hold(type, keyCode);
 		synchronized (lock) {
 			d = current;
 			int bit = GameCanvas.bitFor(keyCode);
 			if (bit != 0) {
 				if (type == 1) {
-					pressed |= bit;
-					latched |= bit;
+					/* The menu's keys, and those that open it, aren't the game's. */
+					if (!menuOpen && !(Keys.isSoft(keyCode) && d != null && d.softCommands().size() > 0)) {
+						pressed |= bit;
+						latched |= bit;
+					}
 				} else if (type == 2) {
 					pressed &= ~bit;
 				}
@@ -683,18 +828,26 @@ public class Display {
 			requestRepaint(d, 0, 0, sw, sh);
 			return;
 		}
-		if (Keys.isSoft(keyCode)) {
-			if (d.softKey(keyCode, type))
-				return;
-		}
-		d.keyEvent(type, keyCode);
+		if (type != 3 || !(d instanceof Canvas))
+			deliver(type, keyCode, d);
 	}
 
+	private static void deliver(int type, int keyCode, Displayable d) {
+		if (!Keys.isSoft(keyCode) || !d.softKey(keyCode, type))
+			d.keyEvent(type, keyCode);
+	}
+
+	/* The menu keeps the commands it opened with: the MIDlet may change its own at any time. */
 	void openMenu(Displayable d) {
+		Vector now = d.softCommands(), kept = new Vector();
+		synchronized (now) {
+			for (int i = 0; i < now.size(); i++)
+				kept.addElement(now.elementAt(i));
+		}
 		synchronized (lock) {
 			menuOpen = true;
 			menuIndex = 0;
-			menuCommands = d.softCommands();
+			menuCommands = kept;
 		}
 		requestRepaint(d, 0, 0, sw, sh);
 	}
@@ -711,12 +864,13 @@ public class Display {
 			menuIndex = (menuIndex + n - 1) % n;
 		else if (game == Canvas.DOWN)
 			menuIndex = (menuIndex + 1) % n;
+		/* Before FIRE: the Siemens soft keys are FIRE too. */
+		else if (keyCode == Keys.softRight() || game == Canvas.LEFT)
+			menuOpen = false;
 		else if (game == Canvas.FIRE || keyCode == Keys.softLeft()) {
 			Command c = (Command)cmds.elementAt(menuIndex);
 			menuOpen = false;
 			d.fireCommand(c);
-		} else if (keyCode == Keys.softRight() || game == Canvas.LEFT) {
-			menuOpen = false;
 		}
 	}
 
@@ -761,11 +915,8 @@ public class Display {
 	void drawSoftkeys(Graphics g, Displayable d) {
 		Vector commands = d.softCommands();
 		int n = commands.size();
-		String left = null, right = null;
-		if (n == 1) {
-			left = ((Command)commands.elementAt(0)).label;
-		} else if (n > 1) {
-			left = "Menu";
+		String left = n > 0 ? d.leftLabel() : null, right = null;
+		if (n > 1) {
 			Command c = d.rightCommand();
 			right = c == null ? null : c.label;
 		}

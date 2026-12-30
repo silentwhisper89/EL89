@@ -3,12 +3,14 @@
  * enc_rec (services/encode, D140) on the host: a recording whose pictures turn white and whose
  * sound beeps at the same capture times (the events), with an irregular frame rate, sound blocks
  * timestamped late by up to 4 ms, one lost block and sound that starts before the first picture,
+ * a cut (a zoom step) at each of the pictures CUTS to CUTS_END,
  * coded with the real AAC encoder (MP4) or as MJPEG and IMA ADPCM (AVI). check_rec.py decodes it
  * with FFmpeg.
  *
- *   recmux OUT.mp4|OUT.avi WIDTH HEIGHT SECONDS DELAY [RIFF_MAX]
+ *   recmux OUT.mp4|OUT.avi WIDTH HEIGHT SECONDS DELAY [RIFF_MAX [SOUND_S]]
  *
- * RIFF_MAX: an AVI's RIFF size, smaller than 1000 MiB to test RIFF AVIX extensions.
+ * RIFF_MAX: an AVI's RIFF size, smaller than 1000 MiB to test RIFF AVIX extensions (0: that).
+ * SOUND_S: the microphone fails after so many seconds, and the pictures go on without sound.
  */
 #include <errno.h>
 #include <math.h>
@@ -19,12 +21,14 @@
 #include <audiod/aacenc.h>
 #include <encode/encode.h>
 
-#define RATE  8000
-#define BLOCK 160
+#define RATE  16000
+#define BLOCK 320
 #define T0    5000000ull /* the capture clock at the first picture */
 
 static const uint64_t events[] = {T0 + 1000000, T0 + 2500000, T0 + 4000000, T0 + 5500000};
 #define EVENTS (sizeof(events) / sizeof(events[0]))
+#define CUTS     22u
+#define CUTS_END 27u
 
 struct scene {
 	unsigned w, h, frame;
@@ -67,16 +71,18 @@ static int16_t sample(uint64_t t_us, unsigned *seed) {
 }
 
 int main(int argc, char **argv) {
-	if (argc != 6 && argc != 7) {
-		fprintf(stderr, "usage: recmux OUT.mp4|OUT.avi WIDTH HEIGHT SECONDS DELAY [RIFF_MAX]\n");
+	if (argc < 6 || argc > 8) {
+		fprintf(stderr, "usage: recmux OUT.mp4|OUT.avi WIDTH HEIGHT SECONDS DELAY "
+		                "[RIFF_MAX [SOUND_S]]\n");
 		return 2;
 	}
 	size_t len = strlen(argv[1]);
 	bool avi = len > 4 && !strcmp(argv[1] + len - 4, ".avi");
 	unsigned w = (unsigned)atoi(argv[2]), h = (unsigned)atoi(argv[3]);
 	uint64_t end = T0 + (uint64_t)(atof(argv[4]) * 1e6);
+	uint64_t mic_end = argc == 8 ? T0 + (uint64_t)(atof(argv[7]) * 1e6) : UINT64_MAX;
 	FILE *f = fopen(argv[1], "w+b");
-	struct aacenc *e = aacenc_open(RATE, 1, 16000);
+	struct aacenc *e = aacenc_open(RATE, 1, 64000);
 	if (!f || !e)
 		return 1;
 	uint8_t asc[2];
@@ -91,7 +97,7 @@ int main(int argc, char **argv) {
 	        .key_ms = 2000,
 	        .rate = RATE,
 	        .channels = 1,
-	        .audio_bitrate = 16000,
+	        .audio_bitrate = 64000,
 	        .audio_config = asc,
 	        .audio_config_len = asc_len,
 	        .delay = atoi(argv[5]),
@@ -99,7 +105,7 @@ int main(int argc, char **argv) {
 	        .aac_ctx = e,
 	        .write = write_file,
 	        .ctx = f,
-	        .riff_max = argc == 7 ? (uint32_t)atol(argv[6]) : 0};
+	        .riff_max = argc >= 7 ? (uint32_t)atol(argv[6]) : 0};
 	size_t fragment = 256 * 1024, size = enc_rec_work(&c, fragment);
 	void *work = malloc(size);
 	if (!work)
@@ -116,13 +122,15 @@ int main(int argc, char **argv) {
 		for (unsigned k = 0; k < EVENTS; k++)
 			s.white |= t == events[k];
 		struct enc_picture im = {w, h, pair, &s};
+		if (frame >= CUTS && frame < CUTS_END)
+			enc_rec_cut(r);
 		ret = enc_rec_picture(r, &im, t);
 		for (; !ret && sound_t + BLOCK * 1000000ull / RATE <= t; block++) {
 			for (unsigned i = 0; i < BLOCK; i++)
 				pcm[i] = sample(sound_t + i * 1000000ull / RATE, &seed);
 			sound_t += BLOCK * 1000000ull / RATE;
 			jitter = (jitter * 7 + 3) % 5;
-			if (block != 120)
+			if (block != 120 && sound_t < mic_end)
 				ret = enc_rec_sound(r, pcm, BLOCK, sound_t + jitter * 1000u);
 		}
 		/* The next picture 70 to 190 ms later, or at the next event. */
@@ -142,6 +150,7 @@ int main(int argc, char **argv) {
 	        st.pictures, st.keys, st.retries, st.dropped, st.sound_frames, st.silence, st.cut,
 	        (unsigned long long)st.bytes, st.fragments,
 	        (unsigned long long)(st.duration_us / 1000), ret);
+	printf("cuts %u %u\n", CUTS, CUTS_END);
 	for (unsigned k = 0; k < EVENTS; k++)
 		printf("event %.3f\n", (double)(events[k] - T0) / 1e6);
 	aacenc_close(e);

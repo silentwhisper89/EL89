@@ -5,15 +5,9 @@
  * (test/ui/<name>.walk, shared with the emulator walk test/emu/uidemo.py) drives the keys.
  *
  *   ui_host_<board> --walk FILE --out DIR [--goldens DIR] [--prefix P] [--update]
- *              [--root DIR] [--httpd PORT | --httpd-tls PORT] [--rtc not-set]
+ *              [--root DIR]
  *
- * --httpd PORT serves the phone's test page (services/init/src/httpd.c) on the loopback port
- * for the walk (a fixed one: it is in the screenshots): "{httpd}" in a line becomes
- * "127.0.0.1:<port>". --httpd-tls PORT is the same server with --tls (httpd_tls.c: Mbed TLS
- * and the test certificate), for the browser's https://: "{https}" becomes "127.0.0.1:<port>".
  * --root DIR: "{root}" in a line becomes DIR (the source tree, for the walks' pictures).
- * --rtc not-set makes the RTC report a clock that never was set, as a phone without its time
- * does at start (the TLS client refuses then: the "clock not set" screen).
  *
  * Walk file lines (# comments):
  *   cfg KEY=VALUE...     fw89 test-cfg
@@ -23,34 +17,70 @@
  *   key NAME[:long|:MS]  a role (soft_left, center, up, end, app_switcher, volume_up, ...) or
  *                        0-9, star, hash; held 120 ms, 1500 ms with :long or MS ms, as the
  *                        emulator does
+ *   down NAME, up NAME   (host) only a key's press, or only its release: something can happen
+ *                        between them, or one of them be missing
+ *   keys NAME press|hold TARGET   (host) what a key is set to in Settings, Keys ("act:back",
+ *                        "app:files", ...); "keys forget": read from the file again, as at a start
+ *   look cards|list      (host) how the switcher looks (Settings, Display, Running apps)
  *   type DIGITS          one short key per digit
  *   wait MS              time passes (a fifth of it in real time too, for an app's thread)
  *   shot NAME            the screen must equal GOLDENS/<P>NAME.png (--update writes it)
+ *   shot-frame NAME [untitled]  for a screen whose text changes with FW89 (commands, licences):
+ *                        only the title without its count, the soft keys and how full the body is
+ *                        (tools/emu/screen.py compare_frame)
  *   expect PATH          the front path (ui-state) must be PATH
  *   await PATH           time passes until the front path is PATH (a timer), at most 10 s
- *   ui CMD ARGS...       a UI console command, on the UI thread ("ui browser fetch URL")
+ *   inbox ...            (host) what a Bluetooth device sends (inbox.c)
+ *   ui CMD ARGS...       a UI console command, on the UI thread ("ui pictures open FILE")
  *   until CMD ARGS...    time passes until the UI console command returns 0 ("until pictures
  *                        idle": an app's threads are done), at most 10 s
  *   svc speed            start with empty key 7 in the test output directory
+ *   svc contacts         start without contacts, in a directory of the test output
  *   svc telephony        a stand-in for services/telephony on the host bus: it answers the PIN,
  *                        call and radio requests with 0 and queues what it got ("radio off");
  *                        and one for powerd, which queues "screen off" (POWERD_REQ_SCREEN_OFF)
+ *                        and "vibrate STRENGTH MS" or "vibrate pattern N MS" (POWERD_REQ_VIBRATE)
  *                        and ignores the rest
  *   svc telephony refuse ERRNO|0  from now on the stand-in answers the call requests with
  *                        -ERRNO (ENETDOWN, ENETUNREACH, ENOTCONN), or 0 again
  *   saw TEXT             the stand-in's next request must be TEXT ("dial 8916", "hangup", ...);
  *                        "screen off" then sends powerd's POWERD_EVT_SCREEN off to the UI
+ *   svc sound              svc telephony, and one for audiod: "saw" also gets "ring TONE level L
+ *                        loops N", "ring off", "beep ID level L" and the ringing's vibration.
+ *   headset volume 0..20  audiod's event for a headset's own volume keys
  *   powerd battery PERCENT none|low|empty [charging]  powerd's battery event, as it publishes it
  *   powerd alert low|empty                            powerd's alert event (empty: the countdown)
  *   powerd screen off|on                              powerd's screen event
+ *   powerd autolock                                   powerd's event for the automatic lock
+ *   slider open|between|closed   the slider reaches that position
+ *   headset short|hold   the wired headset's button
+ *   headset in|out       a wired headset is plugged in, or not ("svc telephony", and an audiod
+ *                        that says only this)
+ *   autoanswer 0|1       Settings > SIM and network > Answer automatically
+ *   minute HH:MM         the fixed clock moves on by itself, unlike "cfg clock", which builds the
+ *                        screen again
+ *   sms lost             a text message couldn't be saved
  *   pin ok|wrong|blocked|error|asked TRIES            telephony's TELEPHONY_EVT_PIN
- *   heap KIB             free heap for the status bar (default 1536 KiB)
+ *   sms NUMBER WORD      a text message arrives (test/host/ui/sms.c's mailbox)
+ *   sms WHAT             its mailbox is full, or has room again; the next sends fail, or work; or
+ * one arrives with a part behind it that isn't told puk ok|wrong|blocked|error|asked TRIES
+ * telephony's TELEPHONY_EVT_PUK simcode OP ok|wrong|blocked|error TRIES          telephony's
+ * TELEPHONY_EVT_SIM_CODE phone …              Settings > SIM and network
+ * (test/host/ui/phone_model.c) heap KIB             free heap for the status bar (default 1536 KiB)
  *   cpu PCT LEVEL        from now on the CPU (platform/cpu.h's counters, for the status bar's CPU
  *                        widget) runs PCT % of the time at the cap (Settings > Processor) and
  *                        waits the rest at LEVEL (6.5, 52, 104 or 208 MHz)
+ *   sleep S OS FAST KEYS VETOES STOP  deep sleep: seconds asleep, seconds kept awake by a
+ *                        timer, 208 MHz and the keypad's light, cpu_sleep_veto bits, cpu_sleep_stop
  *   imei DIGITS|unknown  the IMEI platform/imei.h gives from now on (at first the emulator's
  *                        default test one, 490154203237518)
+ *   text @KEY|TEXT       (host) a visible label reads so: the string KEY, or TEXT; more than one
+ *                        with | between them: any of them
+ *   label WORD dots|fits|waits|moves  (host) the visible label that begins with WORD is cut off
+ *                        with dots, is whole, scrolls but is at its beginning, or has moved on
  *   host-only LINE       LINE here only (the emulator skips it); emu-only LINE is skipped here
+ * --texts LANG runs the walk in that language to look at its texts only: what the screen cuts with
+ * "…" is printed, and it fails if that is one of the interface's own strings. Nothing else fails.
  * The screen is written to OUT/<P>NAME.png either way. Exit status 1 on any mismatch.
  * Every SDK function is linked in through the API table (sdk/fw89_api_table.h).
  */
@@ -69,6 +99,7 @@
 #include <platform/input.h>
 #include <platform/logs.h>
 #include <platform/display.h>
+#include <platform/board.h>
 #include <platform/rtc.h>
 #include <platform/sgold_storage.h>
 
@@ -76,21 +107,30 @@
 #include "bus/types.h"
 #include "fw89_api_table.h"
 #include "sdk_port.h"
+#include "storaged/storaged.h"
 #include "telephony/telephony.h"
 #include "lodepng.h"
+
+void lodepng_free(void *ptr);
 #include "lvgl.h"
+#include "src/widgets/label/lv_label_private.h"
+#include "audiod/audiod.h"
 #include "powerd/powerd.h"
 #include "ui/core.h"
+#include "ui/keys.h"
 #include <fw89/ussd.h>
+#include <telephony/ussd.h>
+#include <fw89/ui.h>
 #include <fw89/system/speed.h>
 #include "ui/port.h"
 #include "ui_assert.h"
-#include "httpd.h"
 
-/* The phone's RTC state (platform/rtc.h): set, unless the walk is about a clock that isn't. */
-static enum rtc_state rtc = RTC_STATE_OK;
 enum rtc_state rtc_state(void) {
-	return rtc;
+	return RTC_STATE_OK;
+}
+
+void rtc_set_zone(const struct rtc_zone *zone) {
+	(void)zone;
 }
 
 static uint32_t now_ms;
@@ -133,6 +173,13 @@ void cpu_stats_snapshot(struct cpu_snapshot *out) {
 	*out = fake_cpu.s;
 }
 
+/* The walk's "sleep" line. */
+static struct cpu_sleep_stats fake_sleep;
+
+void cpu_sleep_stats(struct cpu_sleep_stats *out) {
+	*out = fake_sleep;
+}
+
 /* The IMEI (platform/imei.h): the emulator's default test one, or the walk's "imei" line's. */
 static char fake_imei[PLATFORM_IMEI_DIGITS + 1] = "490154203237518";
 
@@ -165,6 +212,80 @@ int platform_log_text(void (*emit)(const char *text, size_t n, void *ctx), void 
 	return (int)sizeof(text) - 1;
 }
 
+/* The exit log (platform/logs.h) for the Developer walk: turn-offs and crashes, newest first, texts
+   as platform/logs and NuttX's dump write them. */
+static const struct {
+	uint32_t time;
+	bool crash;
+	const char *name;
+} exits[] = {
+        {1798209480, false, "Switch-off"},
+        {1798209420, true, "Data Abort A0001234"},
+        {1798205000, false, "Watchdog max"},
+        {1798200000, true, "fw89_main: mm/umm_heap.c:142 panic"},
+        {1798140000, false, "Switch-off"},
+        {1798120000, false, "VBATT low"},
+        {1798060000, false, "Switch-off"},
+        {1798020000, false, "Switch-off"},
+        {1797960000, true, "Undefined Instruction 00000004"},
+        {1797940000, false, "Watchdog max"},
+        {1797900000, false, "Switch-off"},
+        {1766700000, false, "REG 2a low"},
+        {0, false, "No reason"},
+        {0, false, "Undefined"},
+};
+#define N_EXITS (sizeof(exits) / sizeof(exits[0]))
+
+int platform_exit_newest(uint32_t *ids, unsigned max) {
+	unsigned n = max < N_EXITS ? max : N_EXITS;
+	for (unsigned i = 0; i < n; i++)
+		ids[i] = 100 + i;
+	return (int)n;
+}
+
+int platform_exit_read(uint32_t id, uint32_t *time, char *name, size_t name_size, char *text,
+        size_t text_size) {
+#define AT "2026-12-25 14:37:00 up=93.210 "
+	static const char crash[] =
+	        "Data_Abort! Address: 0xA0001234\n#41 CPU fault 0x0205 counter 93210\n"
+	        "2026-12-25 14:37:00\nFW89 0.1.0 0123abcd-debug 2026-12-24 FW89 EL71\n"
+	        "addr=a0001234 id=52 cpsr=6000001f\n"
+	        "r0  00000000 a80040cc\nr2  00000008 30000000\nr4  a83c220a 00000000\n"
+	        "r6  00000002 00000000\nr8  00000000 a8019118\nr10 a05272ec 00000001\n"
+	        "r12 00000224 a83c2158\nr14 a00e3308 a0001234\n\ntask: fw89_main\n"
+	        "where: arm/arm_dataabort.c:169 panic\n\nlast lines:\n"
+	        "2026-12-25 14:36:52 up=85.020 storaged: mounted /card\n"
+	        "2026-12-25 14:36:55 up=88.410 mediad: scan 1 in 2370 ms, 214 files, 3 read\n"
+	        "2026-12-25 14:36:59 up=92.900 ui: started agave\n" AT
+	        "arm_dataabort: Data abort. PC: a0001234 FAR: 30000000 FSR: 00000005\n\ndump:\n" AT
+	        "dump_assert_info: Assertion failed panic: at file: arm/arm_dataabort.c:169 task: "
+	        "fw89_main\n" AT
+	        "up_dump_register: R0: 00000000 R1: a80040cc R2: 00000008  R3: 30000000\n" AT
+	        "up_dump_register: CPSR: 6000001f\n" AT "dump_stackinfo: User Stack:\n" AT
+	        "dump_stackinfo:   base: 0xa83ba3b0\n" AT "dump_stackinfo:   size: 00032744\n" AT
+	        "dump_stackinfo:     sp: 0xa83c2158\n" AT
+	        "stack_dump: 0xa83c2158: 0000001c a83c2174 0000001c a83c2174 00000002 a05b750f "
+	        "a83c2200 a83c2205\n" AT "stack_dump: 0xa83c2178: deadbeef deadbeef deadbeef deadbeef "
+	                                 "deadbeef deadbeef deadbeef deadbeef\n" AT
+	        "stack_dump: 0xa83c2198: deadbeef deadbeef deadbeef deadbeef 00000000 00000000 "
+	        "00000000 00000000\n" AT
+	        "dump_task:       8     8 100 FIFO     Task    -   Waiting Semaphore  0000000000000000 "
+	        "0xa81838a0      8144      4588    56.3%      0.0%   fw89_main\n";
+#undef AT
+	const unsigned i = id - 100;
+	if (time)
+		*time = exits[i].time;
+	if (name)
+		snprintf(name, name_size, "%s", exits[i].name);
+	if (text)
+		snprintf(text, text_size, "%s",
+		        exits[i].crash ? crash
+		                       : "TurnOff! Shutdown_By_Register\n#42 turn-off 0x0006 counter 1840\n"
+		                         "2026-12-25 14:38:00 (next start)\n"
+		                         "FW89 0.1.0 0123abcd-debug 2026-12-24 FW89 EL71\n");
+	return exits[i].crash;
+}
+
 static bool log_on = true;
 
 bool platform_log_enabled(void) {
@@ -183,6 +304,33 @@ unsigned fw89_storage_cut(const char *points[], unsigned max) {
 	return 0;
 }
 
+bool fw89_storage_failed(void) {
+	return false;
+}
+
+bool fw89_storage_readonly(void) {
+	return false;
+}
+
+static bool torch_lit;
+
+bool display_torch_available(void) {
+	struct platform_board_device device;
+	platform_board_device(&device);
+	return !strcmp(device.model, "EL71") || !strcmp(device.model, "S75");
+}
+
+bool display_torch_on(void) {
+	return torch_lit;
+}
+
+int display_torch_set(bool enable) {
+	if (!display_torch_available())
+		return -ENODEV;
+	torch_lit = enable;
+	return 0;
+}
+
 /* The panel (platform/display.h), for javad's frame buffer: the runner's screen. */
 void display_get_info(struct display_info *info) {
 	*info = (struct display_info){.width = UI_SCREEN_W, .height = UI_SCREEN_H, .panel = "host"};
@@ -195,19 +343,41 @@ void display_get_info(struct display_info *info) {
 #define REPEAT_MS       150
 #define LONG_PRESS_MS   700
 
-static uint16_t fb[UI_SCREEN_W * UI_SCREEN_H];
-static uint16_t buf1[UI_SCREEN_W * BUF_ROWS], buf2[UI_SCREEN_W * BUF_ROWS];
+/* Only in the runner that has Messages (sms.c). */
+__attribute__((weak)) uint32_t sms_arrive(const char *number, const char *text);
+__attribute__((weak)) uint32_t sms_command(const char *what);
+
+static uint16_t fb[UI_MAX_W * UI_MAX_H];
+static uint16_t buf1[UI_MAX_W * BUF_ROWS], buf2[UI_MAX_W * BUF_ROWS];
 static int failures;
 
 /* The telephony stand-in ("svc telephony"): its requests, in order, for "saw". */
-static struct bus *tel_bus, *powerd_bus;
+static struct bus *tel_bus, *powerd_bus, *storaged_bus, *audiod_bus;
+static bool headset_in;
+static bool sounds; /* "svc sound": what rings is told to "saw" too */
+static struct storaged_usb_status usb;
+static struct storaged_format card_format;
+static int card_format_refused;
 static char tel_ops[32][48];
 static unsigned tel_n;
 static int tel_reply; /* the call requests' answer: 0 or -errno ("svc telephony refuse") */
 static pthread_mutex_t tel_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* phone_model.c, in the runner with Settings: another part of telephony's stand-in. */
+void runner_note(const char *text);
+__attribute__((weak)) bool phone_command(int argc, char *argv[]);
+__attribute__((weak)) void phone_code_answer(unsigned op, bool ok);
+__attribute__((weak)) bool inbox_command(int argc, char *argv[]); /* inbox.c */
+
+void runner_note(const char *text) {
+	pthread_mutex_lock(&tel_lock);
+	if (tel_n < sizeof(tel_ops) / sizeof(tel_ops[0]))
+		snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "%s", text);
+	pthread_mutex_unlock(&tel_lock);
+}
+
 /* The host SDK has no USSD service. Only the call walkthrough binary wraps it. */
-static uint32_t ussd_id;
+static uint32_t ussd_id, ussd_own;
 static struct fw89_ussd ussd;
 
 static int ussd_request(const char *op, const char *text) {
@@ -224,7 +394,7 @@ static int ussd_request(const char *op, const char *text) {
 int __wrap_fw89_ussd_send(const char *code, uint32_t *id) {
 	int ret = ussd_request("ussd ", code);
 	if (!ret)
-		*id = ++ussd_id;
+		*id = ussd_id = ++ussd_own;
 	return ret;
 }
 
@@ -281,9 +451,63 @@ static void telephony_serve(void) {
 				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "pin");
 			pthread_mutex_unlock(&tel_lock);
 			bus_reply(tel_bus, &m, 0, NULL, 0);
+		} else if (m.h.type == TELEPHONY_REQ_UNBLOCK) {
+			struct telephony_unblock u;
+
+			memcpy(&u, m.data, sizeof(u));
+			pthread_mutex_lock(&tel_lock);
+			if (tel_n < sizeof(tel_ops) / sizeof(tel_ops[0]))
+				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "unblock %s %s", u.puk, u.pin);
+			pthread_mutex_unlock(&tel_lock);
+			bus_reply(tel_bus, &m, 0, NULL, 0);
+		} else if (m.h.type == TELEPHONY_REQ_SIM_CODE) {
+			struct telephony_sim_code c;
+
+			memcpy(&c, m.data, sizeof(c));
+			pthread_mutex_lock(&tel_lock);
+			if (tel_n < sizeof(tel_ops) / sizeof(tel_ops[0]))
+				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "simcode %u %s%s%s", c.op, c.now,
+				         c.next[0] ? " " : "", c.next);
+			int reply = tel_reply;
+			pthread_mutex_unlock(&tel_lock);
+			bus_reply(tel_bus, &m, reply, NULL, 0);
 		} else {
 			bus_reply(tel_bus, &m, -ENOSYS, NULL, 0);
 		}
+	}
+}
+
+static void audiod_serve(void) {
+	struct bus_msg m;
+	struct audiod_msg a;
+
+	while (bus_recv(audiod_bus, &m, BUS_FOREVER) >= 0) {
+		memcpy(&a, m.data, sizeof(a) < sizeof(m.data) ? sizeof(a) : sizeof(m.data));
+		pthread_mutex_lock(&tel_lock);
+		if (sounds && m.h.type == AUDIOD_REQ_RING && tel_n < sizeof(tel_ops) / sizeof(tel_ops[0])) {
+			if (a.u.ring.on)
+				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "ring %d level %d loops %d%s%s",
+				        a.u.ring.tone, a.u.ring.level, a.u.ring.loops,
+				        a.u.ring.flags & AUDIOD_RING_RISING ? " rising" : "",
+				        a.u.ring.flags & AUDIOD_RING_SPEAKER ? " speaker" : "");
+			else
+				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "ring off%s",
+				        a.u.ring.flags & AUDIOD_RING_RESUME ? " resume" : "");
+		} else if (m.h.type == AUDIOD_REQ_BEEP && sounds &&
+		           (a.u.value >> 8 || a.u.value == AUDIOD_BEEP_CALL_ALARM) &&
+		           (a.u.value & 0xFF) != AUDIOD_BEEP_KEY && tel_n < sizeof(tel_ops) / sizeof(tel_ops[0])) {
+			snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "beep %u level %u",
+			        (unsigned)a.u.value & 0xFF, (unsigned)a.u.value >> 8);
+		}
+		struct audiod_status st = {.volume = AUDIOD_VOLUME_DEFAULT,
+		        .output = headset_in ? AUDIOD_OUT_HEADSET : AUDIOD_OUT_SPEAKER};
+		pthread_mutex_unlock(&tel_lock);
+		if (m.h.kind != BUS_K_REQUEST && m.h.kind != BUS_K_CALL)
+			continue;
+		if (m.h.type == AUDIOD_REQ_STATUS)
+			bus_reply(audiod_bus, &m, 0, &st, sizeof(st));
+		else
+			bus_reply(audiod_bus, &m, m.h.type == AUDIOD_REQ_RING ? 0 : -ENOSYS, NULL, 0);
 	}
 }
 
@@ -301,13 +525,121 @@ static void powerd_serve(void) {
 				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "screen off");
 			pthread_mutex_unlock(&tel_lock);
 		}
-		if (m.h.kind == BUS_K_REQUEST || m.h.kind == BUS_K_CALL)
-			bus_reply(powerd_bus, &m, -ENOSYS, NULL, 0);
+		int status = -ENOSYS;
+		bool asked = m.h.kind == BUS_K_REQUEST || m.h.kind == BUS_K_CALL;
+		if (m.h.type == POWERD_REQ_VIBRATE && n >= (ssize_t)sizeof(struct powerd_req) &&
+		        (asked || sounds)) {
+			struct powerd_req req;
+
+			memcpy(&req, m.data, sizeof(req));
+			pthread_mutex_lock(&tel_lock);
+			if (tel_n < sizeof(tel_ops) / sizeof(tel_ops[0]))
+				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "vibrate %s%d %d",
+				        req.id & POWERD_VIBRATE_PATTERN ? "pattern " : "",
+				        (int)req.id & ~(POWERD_VIBRATE_PATTERN | POWERD_VIBRATE_NOTE), (int)req.value);
+			pthread_mutex_unlock(&tel_lock);
+			req.value = req.value ? 78 : 0;
+			if (asked)
+				bus_reply(powerd_bus, &m, 0, &req, sizeof(req));
+			continue;
+		}
+		if (m.h.type == POWERD_REQ_PATTERNS && asked) {
+			struct powerd_req req = {.id = POWERD_PATTERN_STANDARD, .value = 0xFC};
+
+			bus_reply(powerd_bus, &m, 0, &req, sizeof(req));
+			continue;
+		}
+		if (asked)
+			bus_reply(powerd_bus, &m, status, NULL, 0);
 	}
 }
 
+static void storaged_serve(void) {
+	struct bus_msg m;
+
+	while (bus_recv(storaged_bus, &m, BUS_FOREVER) >= 0) {
+		if (m.h.kind != BUS_K_REQUEST && m.h.kind != BUS_K_CALL)
+			continue;
+		pthread_mutex_lock(&tel_lock);
+		if (m.h.type == STORAGED_REQ_USB) {
+			bus_reply(storaged_bus, &m, 0, &usb, sizeof(usb));
+		} else if (m.h.type == STORAGED_REQ_USB_ACTION) {
+			if (tel_n < sizeof(tel_ops) / sizeof(tel_ops[0]))
+				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "usb %s",
+				        m.data[0] == STORAGED_USB_SYNC ? "sync" :
+				        m.data[0] == STORAGED_USB_ADB_ON ? "adb-on" :
+				        m.data[0] == STORAGED_USB_ADB_OFF ? "adb-off" :
+				        m.data[0] == STORAGED_USB_DISKS_ON ? "share" : "disconnect");
+			bus_reply(storaged_bus, &m, 0, NULL, 0);
+		} else if (m.h.type == STORAGED_REQ_FORMAT) {
+			if (tel_n < sizeof(tel_ops) / sizeof(tel_ops[0]))
+				snprintf(tel_ops[tel_n++], sizeof(tel_ops[0]), "format card");
+			bus_reply(storaged_bus, &m, card_format_refused, NULL, 0);
+			card_format.busy = !card_format_refused;
+		} else if (m.h.type == STORAGED_REQ_FORMAT_AT) {
+			bus_reply(storaged_bus, &m, 0, &card_format, sizeof(card_format));
+		} else {
+			bus_reply(storaged_bus, &m, -ENOSYS, NULL, 0);
+		}
+		pthread_mutex_unlock(&tel_lock);
+	}
+}
+
+/* "usb PHASE [KEY=N ...]": storaged's event; the numbers stay for the next one. "lost" as the first
+   key: the event doesn't arrive. */
+static bool usb_event(int ac, char *av[]) {
+	static const char *const phases[] = {"off", "listing", "connected", "finishing", "saving",
+	                                     "reconnecting", "disconnected", "adb"};
+	struct bus_msg m = {.h = {.sender = BUS_EP_STORAGED, .kind = BUS_K_EVENT, .type = STORAGED_EVT_USB}};
+	bool ok = false, lost = false;
+
+	pthread_mutex_lock(&tel_lock);
+	for (uint8_t i = 0; i < sizeof(phases) / sizeof(phases[0]); i++) {
+		if (!strcmp(av[1], phases[i])) {
+			if (usb.phase != i)
+				usb.percent = usb.writes = 0;
+			usb.phase = i;
+			usb.has_adb = true;
+			usb.disks = i != STORAGED_USB_ADB && i != STORAGED_USB_DISCONNECTED;
+			usb.adb = i != STORAGED_USB_DISCONNECTED;
+			ok = true;
+		}
+	}
+	for (int i = 2; ok && i < ac; i++) {
+		char *eq = strchr(av[i], '=');
+		uint32_t n = eq ? (uint32_t)strtoul(eq + 1, NULL, 10) : 0;
+		if (!strcmp(av[i], "lost"))
+			lost = true;
+		else if (!strncmp(av[i], "adb=", 4))
+			usb.adb = n;
+		else if (!strncmp(av[i], "percent=", 8))
+			usb.percent = (uint8_t)n;
+		else if (!strncmp(av[i], "writes=", 7))
+			usb.writes = n;
+		else if (!strncmp(av[i], "failures=", 9))
+			usb.failures = (uint16_t)n;
+		else if (!strncmp(av[i], "twice=", 6))
+			usb.twice = (uint16_t)n;
+		else if (!strncmp(av[i], "files=", 6))
+			usb.files = n;
+		else if (!strncmp(av[i], "read=", 5))
+			usb.read_kib = n;
+		else if (!strncmp(av[i], "written=", 8))
+			usb.written_kib = n;
+		else if (!strncmp(av[i], "unsaved=", 8))
+			usb.unsaved_kib = n;
+		else
+			ok = false;
+	}
+	memcpy(m.data, &usb, sizeof(usb));
+	pthread_mutex_unlock(&tel_lock);
+	if (ok && !lost)
+		ui_sdk_bus_in(&m);
+	return ok;
+}
+
 /* The bus's queues outlive the process unless unlinked: at exit, and on a crash or a kill. */
-static char queue_names[6][48];
+static char queue_names[10][48];
 
 static void unlink_queues(void) {
 	for (unsigned i = 0; i < sizeof(queue_names) / sizeof(queue_names[0]); i++)
@@ -323,14 +655,15 @@ static void unlink_queues_and_die(int sig) {
 
 static int standin_start(void) {
 	static const int fatal[] = {SIGINT, SIGTERM, SIGHUP, SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL};
-	static const enum bus_endpoint eps[] = {BUS_EP_TELEPHONY, BUS_EP_UI, BUS_EP_POWERD};
+	static const enum bus_endpoint eps[] = {BUS_EP_TELEPHONY, BUS_EP_UI, BUS_EP_POWERD,
+	                                          BUS_EP_STORAGED, BUS_EP_AUDIOD};
 	char prefix[32];
 	pthread_t th;
 
 	snprintf(prefix, sizeof(prefix), "/fw89uh%d.", (int)getpid());
 	if (bus_set_prefix(prefix) < 0)
 		return -1;
-	for (unsigned i = 0; i < 3; i++) {
+	for (unsigned i = 0; i < sizeof(eps) / sizeof(eps[0]); i++) {
 		snprintf(queue_names[2 * i], sizeof(queue_names[0]), "%s%s", prefix,
 		         bus_endpoint_name(eps[i]));
 		snprintf(queue_names[2 * i + 1], sizeof(queue_names[0]), "%s%s.r", prefix,
@@ -349,15 +682,62 @@ static int standin_start(void) {
 	if (!powerd_bus || pthread_create(&th, NULL, (void *(*)(void *))powerd_serve, NULL) != 0)
 		return -1;
 	pthread_detach(th);
+	storaged_bus = bus_open(BUS_EP_STORAGED, 0);
+	if (!storaged_bus || pthread_create(&th, NULL, (void *(*)(void *))storaged_serve, NULL) != 0)
+		return -1;
+	pthread_detach(th);
 	sdk_port_init(bus_open(BUS_EP_UI, 0));
 	return sdk_port_bus() ? 0 : -1;
 }
 
+/* "--data": the settings' and the apps' files are in the output directory, none at first. */
+static void data_start(const char *dir) {
+	static const char *const files[] = {"alarm.list", "app-camera", "app-sounds",
+	        "calculator.prefs", "calendar.events-v2", "calendar.reminded", "calendar.reminders",
+	        "contacts.vcf", "keys.layout", "messages.draft", "missed.unseen"};
+	for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		char path[512];
+		snprintf(path, sizeof(path), "%s/%s", dir, files[i]);
+		unlink(path);
+	}
+	sdk_port_set_dirs(dir, dir);
+}
+
+static int sound_start(bool tell) {
+	pthread_t th;
+	if (standin_start() < 0)
+		return -1;
+	audiod_bus = bus_open(BUS_EP_AUDIOD, 0);
+	if (!audiod_bus || pthread_create(&th, NULL, (void *(*)(void *))audiod_serve, NULL) != 0)
+		return -1;
+	pthread_detach(th);
+	sounds = tell;
+	return 0;
+}
+
 /* "saw TEXT": the stand-in's next request, in order. */
-static int telephony_saw(const char *text) {
+static int telephony_saw(const char *text, bool last) {
 	char got[48] = "";
 
 	pthread_mutex_lock(&tel_lock);
+	if (sounds) {
+		/* The stand-ins are threads of their own: only the order of one's requests is known. */
+		size_t word = strcspn(text, " ") + 1;
+		unsigned at = 0, left = 0;
+		while (at < tel_n && strcmp(tel_ops[at], text))
+			at++;
+		bool found = at < tel_n;
+		for (unsigned i = 0; found && i < tel_n; i++)
+			if (i > at || (i < at && strncmp(tel_ops[i], text, word)))
+				memmove(tel_ops[left++], tel_ops[i], sizeof(tel_ops[0]));
+		if (found)
+			tel_n = left;
+		else if (last)
+			for (unsigned i = 0; i < tel_n; i++)
+				printf("the stand-ins got: %s\n", tel_ops[i]);
+		pthread_mutex_unlock(&tel_lock);
+		return found ? 0 : -2;
+	}
 	if (tel_n) {
 		strcpy(got, tel_ops[0]);
 		memmove(tel_ops, tel_ops + 1, --tel_n * sizeof(tel_ops[0]));
@@ -378,9 +758,30 @@ uint32_t ui_port_us(void) {
 	return now_ms * 1000u;
 }
 
+bool ui_port_record(bool active, unsigned indicator, bool paused, unsigned seconds) {
+	(void)active;
+	(void)indicator;
+	(void)paused;
+	(void)seconds;
+	return true;
+}
 const uint16_t *ui_port_frame(uint32_t *frames) {
 	*frames = 0;
 	return NULL;
+}
+
+void ui_port_alarm(int64_t utc) {
+	(void)utc;
+}
+
+int64_t ui_port_alarm_started(void) {
+	return 0;
+}
+
+int ui_port_stock_zone(uint8_t *region, int8_t *quarters) {
+	(void)region;
+	(void)quarters;
+	return -ENOENT;
 }
 
 void ui_port_switch_off(void) {
@@ -399,6 +800,13 @@ void ui_port_lit(void) {
 }
 
 void ui_pause(void) {
+}
+
+/* 2026-12-06 14:41 UTC (apps/organizer/world_time.c). */
+time_t ui_test_time(time_t *t);
+time_t ui_test_time(time_t *t) {
+	(void)t;
+	return 1796568060;
 }
 
 static uint32_t tick(void) {
@@ -499,8 +907,8 @@ static void press(uint8_t role, uint8_t code, uint32_t hold) {
 }
 
 static int write_png(const char *path) {
-	static uint8_t rgb[UI_SCREEN_W * UI_SCREEN_H * 3];
-	for (size_t i = 0; i < sizeof(fb) / sizeof(fb[0]); i++) {
+	static uint8_t rgb[UI_MAX_W * UI_MAX_H * 3];
+	for (size_t i = 0; i < (size_t)UI_SCREEN_W * UI_SCREEN_H; i++) {
 		uint16_t c = fb[i];
 		uint8_t r = c >> 11, g = (c >> 5) & 0x3F, b = c & 0x1F;
 		rgb[i * 3] = (uint8_t)(r << 3 | r >> 2);
@@ -524,9 +932,93 @@ static bool same_png(const char *a, const char *b, unsigned *diff) {
 			(*diff)++;
 	same = *diff == 0;
 out:
-	free(pa);
-	free(pb);
+	lodepng_free(pa);
+	lodepng_free(pb);
 	return same;
+}
+
+#define SHOT_BIG    (UI_SCREEN_H == 320)
+#define SHOT_STATUS (UI_SQUARE ? 0u : SHOT_BIG ? 22u : 14u)
+#define SHOT_TITLE  (UI_SQUARE ? 18u : SHOT_BIG ? 48u : 32u)
+#define SHOT_KEYS   (UI_SCREEN_H - UI_BAR_SOFTKEY)
+
+/* --redraw: what a step left on the screen that a redraw of all of it doesn't show, or NULL. */
+static const char *stale(lv_display_t *d) {
+	static uint16_t was[UI_MAX_W * UI_MAX_H];
+	static char msg[96];
+	uint32_t px = key_px, changed = key_changed;
+	unsigned areas = key_areas, n = 0;
+	int first = -1;
+
+	lv_refr_now(d);
+	memcpy(was, fb, sizeof(was));
+	lv_obj_invalidate(lv_screen_active());
+	lv_refr_now(d);
+	key_px = px;
+	key_changed = changed;
+	key_areas = areas;
+	for (int i = 0; i < UI_SCREEN_W * UI_SCREEN_H; i++)
+		if (was[i] != fb[i]) {
+			if (first < 0)
+				first = i;
+			n++;
+		}
+	if (!n)
+		return NULL;
+	snprintf(msg, sizeof(msg), "%u stale pixels, the first at %d,%d", n, first % UI_SCREEN_W,
+	        first / UI_SCREEN_W);
+	return msg;
+}
+
+static int by_colour(const void *a, const void *b) {
+	uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+	return (x > y) - (x < y);
+}
+
+/* The pixels of rows from..to that are not of their most common colour, *paper. */
+static unsigned ink(const unsigned char *rgb, unsigned from, unsigned to, uint32_t *paper) {
+	static uint32_t colours[UI_MAX_W * UI_MAX_H];
+	unsigned n = 0, most = 0, run = 0;
+	for (size_t i = (size_t)from * UI_SCREEN_W; i < (size_t)to * UI_SCREEN_W; i++)
+		colours[n++] = (uint32_t)rgb[i * 3] << 16 | (uint32_t)rgb[i * 3 + 1] << 8 | rgb[i * 3 + 2];
+	qsort(colours, n, sizeof(colours[0]), by_colour);
+	for (unsigned i = 0; i < n; i++) {
+		run = i && colours[i] == colours[i - 1] ? run + 1 : 1;
+		if (run > most) {
+			most = run;
+			*paper = colours[i];
+		}
+	}
+	return n - most;
+}
+
+/* NULL when the frames match, or what differs. */
+static const char *frame_differs(const char *shot, const char *golden, bool titled) {
+	unsigned char *a = NULL, *b = NULL;
+	unsigned wa, ha, wb, hb;
+	const char *why = NULL;
+	if (lodepng_decode24_file(&a, &wa, &ha, shot) || lodepng_decode24_file(&b, &wb, &hb, golden) ||
+	        wa != UI_SCREEN_W || wb != wa || ha != UI_SCREEN_H || hb != ha) {
+		why = "no golden of the screen's size";
+		goto out;
+	}
+	for (unsigned y = SHOT_STATUS; titled && y < SHOT_TITLE; y++)
+		if (memcmp(a + (size_t)y * wa * 3, b + (size_t)y * wa * 3, (size_t)(wa * 3 / 5) * 3))
+			why = "the title differs";
+	size_t keys = (size_t)SHOT_KEYS * wa * 3;
+	if (memcmp(a + keys, b + keys, (size_t)(ha - SHOT_KEYS) * wa * 3))
+		why = "the soft keys differ";
+	unsigned top = titled ? SHOT_TITLE : SHOT_STATUS;
+	uint32_t paper = 0, golden_paper = 0;
+	unsigned got = ink(a, top, SHOT_KEYS, &paper), want = ink(b, top, SHOT_KEYS, &golden_paper);
+	if (paper != golden_paper)
+		why = "the background differs";
+	if (!want || 2 * got < want || got > 2 * want)
+		why = "the body is much emptier or fuller";
+out:
+	lodepng_free(a);
+	lodepng_free(b);
+	return why;
 }
 
 static int split(char *line, char *argv[], int max) {
@@ -536,15 +1028,121 @@ static int split(char *line, char *argv[], int max) {
 	return n;
 }
 
+static bool shows(const lv_obj_t *o, const char *text) {
+	if (lv_obj_is_hidden(o))
+		return false;
+	if (lv_obj_check_type(o, &lv_label_class) && !strcmp(lv_label_get_text(o), text))
+		return true;
+	for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++)
+		if (shows(lv_obj_get_child(o, (int32_t)i), text))
+			return true;
+	return false;
+}
+
+static const lv_obj_t *label_with(const lv_obj_t *o, const char *word) {
+	const lv_obj_t *found = NULL;
+	if (lv_obj_is_hidden(o))
+		return NULL;
+	if (lv_obj_check_type(o, &lv_label_class) &&
+	        !strncmp(lv_label_get_text(o), word, strlen(word)))
+		return o;
+	for (uint32_t i = 0; i < lv_obj_get_child_count(o) && !found; i++)
+		found = label_with(lv_obj_get_child(o, (int32_t)i), word);
+	return found;
+}
+
+static const char *label_state(const char *word) {
+	const lv_obj_t *o = label_with(lv_screen_active(), word);
+	if (!o)
+		return "not there";
+	if (lv_label_get_long_mode(o) == LV_LABEL_LONG_MODE_SCROLL)
+		return ((const lv_label_t *)o)->offset.x ? "moves" : "waits";
+	const char *text = lv_label_get_text(o);
+	size_t n = strlen(text);
+	return n >= 3 && !strcmp(text + n - 3, "...") ? "dots" : "fits";
+}
+
+static const char *texts; /* --texts */
+static int cut_strings;
+static bool texts_off; /* the walk's "texts off" */
+
+static bool own_string(const char *text) {
+	for (int t = 0; t < UI_STR_TABLES; t++) {
+		for (int i = 0; i < ui_str_tables[t].count; i++) {
+			const char *v = ui_str_tables[t].rows[i].values[ui_lang_get()];
+			if (v && !strcmp(v, text))
+				return true;
+		}
+	}
+	return false;
+}
+
+static void cut_texts(const lv_obj_t *o, const char *walk, int lineno) {
+	static char seen[256][96];
+	static unsigned seen_n;
+	if (lv_obj_is_hidden(o))
+		return;
+	if (!lv_obj_get_parent(o))
+		lv_obj_update_layout(o);
+	const lv_label_t *l = (const lv_label_t *)o;
+	if (lv_obj_check_type(o, &lv_label_class) && l->dot_begin != UINT32_MAX) {
+		char text[96];
+		/* LVGL keeps the bytes that its dots and their end replaced. */
+		bool more = memchr(l->dot, 0, sizeof(l->dot)) == NULL;
+		snprintf(text, sizeof(text), "%.*s%.*s%s", (int)l->dot_begin, l->text, (int)sizeof(l->dot),
+		        l->dot, more ? l->text + l->dot_begin + sizeof(l->dot) : "");
+		for (unsigned i = 0; i < seen_n; i++)
+			if (!strcmp(seen[i], text))
+				return;
+		if (seen_n < sizeof(seen) / sizeof(seen[0]))
+			strcpy(seen[seen_n++], text);
+		bool own = own_string(text);
+		cut_strings += own;
+		printf("%s %s:%d: %s\n", own ? "CUT" : "cut", walk, lineno, text);
+	}
+	for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++)
+		cut_texts(lv_obj_get_child(o, (int32_t)i), walk, lineno);
+}
+
 static void fail(const char *walk, int lineno, const char *what) {
+	if (texts)
+		return;
 	printf("FAIL %s:%d: %s\n", walk, lineno, what);
 	failures++;
 }
 
+static void check_large_icons(const char *walk, int lineno) {
+	char what[400];
+	if (!ui_icon_lost[0])
+		return;
+	snprintf(what, sizeof(what),
+	        "FW89 drew the icon \"%s\" at the hero size, which the image lacks: "
+	        "tools/ui/large_icons.py didn't find the use. Name it in [use] of "
+	        "assets/icons/large.toml: \"FILE.c: THE ICON'S ARGUMENT\" = [\"%s\"]",
+	        ui_icon_lost, ui_icon_lost);
+	fail(walk, lineno, what);
+	ui_icon_lost[0] = '\0';
+}
+
+static bool glyph_metrics(void) {
+	struct fw89_glyph g;
+	for (int style = FW89_TEXT_CAPTION; style <= FW89_TEXT_BODY_STRONG; ++style) {
+		if (!fw89_text_glyph(style, 'W', &g) || !g.w || !g.h || !g.pixels ||
+		        (g.bpp != 1 && g.bpp != 4) || !g.ascent || g.ascent > g.line ||
+		        g.line != fw89_text_line(style) || g.advance != fw89_text_width(style, "W", 1) ||
+		        !fw89_text_glyph(style, ' ', &g) || !g.advance ||
+		        g.advance != fw89_text_width(style, " ", 1))
+			return false;
+	}
+	return !fw89_text_glyph(FW89_TEXT_BODY, '\t', &g) &&
+	        !fw89_text_glyph(FW89_TEXT_BODY, 0x110000, &g) &&
+	        !fw89_text_glyph(FW89_TEXT_CLOCK, 'W', &g) &&
+	        !fw89_text_glyph(FW89_TEXT_BODY, 'W', NULL);
+}
+
 int main(int argc, char *argv[]) {
 	const char *walk = NULL, *out = NULL, *goldens = NULL, *prefix = "", *root = NULL;
-	bool update = false, tls = false, px_log = false;
-	unsigned httpd_port = 0;
+	bool data = false, update = false, px_log = false, redraw = false;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--walk") && i + 1 < argc)
 			walk = argv[++i];
@@ -556,24 +1154,22 @@ int main(int argc, char *argv[]) {
 			prefix = argv[++i];
 		else if (!strcmp(argv[i], "--root") && i + 1 < argc)
 			root = argv[++i];
+		else if (!strcmp(argv[i], "--texts") && i + 1 < argc)
+			texts = argv[++i];
 		else if (!strcmp(argv[i], "--update"))
 			update = true;
+		else if (!strcmp(argv[i], "--data"))
+			data = true;
+		else if (!strcmp(argv[i], "--data-kept"))
+			sdk_port_set_dirs(out, out); /* after --out: those of the walk before, as at a restart */
 		else if (!strcmp(argv[i], "--px"))
 			px_log = true;
-		else if ((!strcmp(argv[i], "--httpd") || !strcmp(argv[i], "--httpd-tls")) &&
-		         i + 1 < argc) {
-			if (httpd_port) {
-				fprintf(stderr, "ui_host: one test server: --httpd or --httpd-tls\n");
-				return 2;
-			}
-			tls = !strcmp(argv[i], "--httpd-tls");
-			httpd_port = (unsigned)strtoul(argv[++i], NULL, 10); /* 0: any free port */
-		} else if (!strcmp(argv[i], "--rtc") && i + 1 < argc && !strcmp(argv[++i], "not-set"))
-			rtc = RTC_STATE_NOT_SET;
+		else if (!strcmp(argv[i], "--redraw"))
+			redraw = true;
 		else {
 			fprintf(stderr,
-			        "usage: %s --walk FILE --out DIR [--goldens DIR] [--prefix P] [--root DIR] [--update] "
-			        "[--httpd PORT | --httpd-tls PORT] [--rtc not-set] [--px]\n",
+			        "usage: %s --walk FILE --out DIR [--goldens DIR] [--prefix P] [--root DIR] [--data|--data-kept] [--update] [--texts LANG] "
+			        "[--px] [--redraw]\n",
 			        argv[0]);
 			return 2;
 		}
@@ -589,25 +1185,25 @@ int main(int argc, char *argv[]) {
 		return 1;
 	}
 
+#if UI_DENSITY_COMPACT
+	if (getenv("FW89_TEST_SQUARE"))
+		ui_screen_width = ui_screen_height = 130;
+#endif
 	lv_init();
 	lv_tick_set_cb(tick);
 	lv_display_t *d = lv_display_create(UI_SCREEN_W, UI_SCREEN_H);
 	lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
 	lv_display_set_buffers(d, buf1, buf2, sizeof(buf1), LV_DISPLAY_RENDER_MODE_PARTIAL);
 	lv_display_set_flush_cb(d, flush);
+	if (data)
+		data_start(out);
 	ui_core_init();
+	if (!glyph_metrics()) {
+		fprintf(stderr, "ui_host: SDK glyph metrics mismatch\n");
+		return 1;
+	}
 	advance(100);
 
-	if (httpd_port) {
-		unsigned count;
-		bool serving_tls;
-
-		if (httpd_start(httpd_port, tls) < 0 ||
-		    httpd_status(&httpd_port, &serving_tls, &count) < 0 || serving_tls != tls) {
-			fprintf(stderr, "ui_host: the test HTTP server did not start\n");
-			return 2;
-		}
-	}
 	FILE *f = fopen(walk, "r");
 	if (!f) {
 		fprintf(stderr, "ui_host: %s: %s\n", walk, strerror(errno));
@@ -617,6 +1213,7 @@ int main(int argc, char *argv[]) {
 	int lineno = 0, shots = 0;
 	while (fgets(line, sizeof(line), f)) {
 		char *av[16], msg[1200];
+		check_large_icons(walk, lineno);
 		lineno++;
 		char *hash = strstr(line, " #");
 		if (line[0] == '#')
@@ -629,18 +1226,13 @@ int main(int argc, char *argv[]) {
 			snprintf(tail, sizeof(tail), "%s", at + 6);
 			snprintf(at, sizeof(line) - (size_t)(at - line), "%s%s", root, tail);
 		}
-		if (httpd_port) {
-			char *at;
-			const char *mark = tls ? "{https}" : "{httpd}";
-			size_t ml = strlen(mark);
-
-			while ((at = strstr(line, mark))) {
-				char tail[256];
-				snprintf(tail, sizeof(tail), "%s", at + ml);
-				snprintf(at, sizeof(line) - (size_t)(at - line), "127.0.0.1:%u%s", httpd_port,
-				         tail);
-			}
+		if (texts && !texts_off) {
+			cut_texts(lv_screen_active(), walk, lineno - 1);
+			cut_texts(lv_layer_top(), walk, lineno - 1);
 		}
+		const char *left = redraw ? stale(d) : NULL;
+		if (left)
+			fail(walk, lineno - 1, left);
 		int ac = split(line, av, 16);
 		if (ac > 1 && !strcmp(av[0], "host-only")) {
 			memmove(av, av + 1, (size_t)(ac - 1) * sizeof(av[0]));
@@ -648,10 +1240,80 @@ int main(int argc, char *argv[]) {
 		}
 		if (!ac)
 			continue;
+		if (!strcmp(av[0], "svc") && ac == 2 && !strcmp(av[1], "sound")) {
+			if (sound_start(true) < 0)
+				fail(walk, lineno, "no stand-ins");
+			continue;
+		}
+		if (!strcmp(av[0], "headset") && ac == 2 && (!strcmp(av[1], "in") || !strcmp(av[1], "out"))) {
+			if (!audiod_bus && sound_start(false) < 0)
+				fail(walk, lineno, "no stand-ins");
+			pthread_mutex_lock(&tel_lock);
+			headset_in = av[1][0] == 'i';
+			pthread_mutex_unlock(&tel_lock);
+			continue;
+		}
+		if (!strcmp(av[0], "keys") && ac == 2 && !strcmp(av[1], "forget")) {
+			ui_keys_forget();
+			continue;
+		}
+		if (!strcmp(av[0], "keys") && ac == 4) {
+			struct fw89_target t = {0};
+			uint8_t role, code;
+			snprintf(t.id, sizeof(t.id), "%s", av[3]);
+			if (!parse_key(av[1], &role, &code) || fw89_keys_set(role, !strcmp(av[2], "hold"), &t))
+				fail(walk, lineno, "the key can't be set");
+			continue;
+		}
+		if (!strcmp(av[0], "look") && ac == 2) {
+			if (fw89_sys_set(FW89_SYS_SWITCHER_LIST, !strcmp(av[1], "list")))
+				fail(walk, lineno, "the setting was refused");
+			continue;
+		}
+		if (!strcmp(av[0], "autoanswer") && ac == 2) {
+			if (fw89_sys_set(FW89_SYS_AUTO_ANSWER, av[1][0] == '1'))
+				fail(walk, lineno, "the setting was refused");
+			continue;
+		}
+		if (!strcmp(av[0], "headset") && ac == 2 && (!strcmp(av[1], "short") || !strcmp(av[1], "hold"))) {
+			struct bus_msg m = {.h = {.sender = BUS_EP_AUDIOD, .kind = BUS_K_EVENT, .type = AUDIOD_EVT_BUTTON}};
+			uint32_t value = av[1][0] == 'h' ? AUDIOD_BUTTON_HOLD : AUDIOD_BUTTON_SHORT;
+
+			memcpy(m.data, &value, sizeof(value));
+			ui_sdk_bus_in(&m);
+			advance(100);
+			continue;
+		}
+		if (!strcmp(av[0], "headset") && ac == 3 && !strcmp(av[1], "volume")) {
+			struct bus_msg m = {.h = {.sender = BUS_EP_AUDIOD, .kind = BUS_K_EVENT, .type = AUDIOD_EVT_VOLUME}};
+			memcpy(m.data, &(uint32_t){(uint32_t)atoi(av[2])}, sizeof(uint32_t));
+			ui_sdk_bus_in(&m);
+			continue;
+		}
 		if (!strcmp(av[0], "svc") && ac == 2 && !strcmp(av[1], "speed")) {
 			sdk_port_set_dirs(out, out);
-			if (speed_write(7, ""))
+			if (speed_write(7, NULL))
 				fail(walk, lineno, "could not reset test speed dial");
+			continue;
+		}
+		if (!strcmp(av[0], "svc") && ac == 2 && !strcmp(av[1], "contacts")) {
+			static char dir[320], file[360];
+			snprintf(dir, sizeof(dir), "%s/%scontacts", out, prefix);
+			snprintf(file, sizeof(file), "%s/contacts.vcf", dir);
+			mkdir(dir, 0777);
+			remove(file);
+			snprintf(file, sizeof(file), "%s/messages.draft", dir);
+			remove(file);
+			snprintf(file, sizeof(file), "%s/missed.unseen", dir);
+			remove(file);
+			for (int i = 0; i < 3; i++) {
+				snprintf(file, sizeof(file), "%s/calls.%d", dir, i);
+				remove(file);
+			}
+			sdk_port_set_dirs(dir, dir);
+			for (unsigned i = 1; i <= 9; i++)
+				if (speed_write(i, NULL))
+					fail(walk, lineno, "could not reset test speed dial");
 			continue;
 		}
 		if (!strcmp(av[0], "cfg") || !strcmp(av[0], "status") || !strcmp(av[0], "alert")) {
@@ -660,6 +1322,12 @@ int main(int argc, char *argv[]) {
 			av[0] = !strcmp(av[0], "cfg")      ? "test-cfg"
 			        : !strcmp(av[0], "status") ? "ui-status"
 			                                   : "ui-alert";
+			char forced[16];
+			for (int i = 1; texts && i < ac; i++)
+				if (!strncmp(av[i], "lang=", 5)) {
+					snprintf(forced, sizeof(forced), "lang=%s", texts);
+					av[i] = forced;
+				}
 			if (ui_core_command(ac, av) < 0)
 				fail(walk, lineno, "command failed");
 			advance(100);
@@ -684,9 +1352,16 @@ int main(int argc, char *argv[]) {
 				printf("px: %s:%d %s %s px %lu changed %lu areas %u:%s\n", walk, lineno, av[1],
 				        path, (unsigned long)key_px, (unsigned long)key_changed, key_areas, key_list);
 			}
+		} else if ((!strcmp(av[0], "down") || !strcmp(av[0], "up")) && ac == 2) {
+			uint8_t role, code;
+			if (parse_key(av[1], &role, &code))
+				key_event(av[0][0] == 'd' ? FW89_KEY_PRESS : FW89_KEY_RELEASE, role, code, 0);
+			else
+				fail(walk, lineno, "unknown key");
 		} else if (!strcmp(av[0], "px") && ac == 2) {
-			unsigned long max = !strcmp(av[1], "partial") ? UI_SCREEN_W * UI_SCREEN_H - 1
-			                                             : strtoul(av[1], NULL, 10);
+			unsigned long max = !strcmp(av[1], "partial")
+			                            ? (unsigned long)UI_SCREEN_W * UI_SCREEN_H - 1
+			                            : strtoul(av[1], NULL, 10);
 			if (key_px > max) {
 				snprintf(msg, sizeof(msg), "redrew %lu pixels in %u areas, more than %lu",
 				        (unsigned long)key_px, key_areas, max);
@@ -696,7 +1371,7 @@ int main(int argc, char *argv[]) {
 			for (const char *p = av[1]; *p; p++) {
 				char k[2] = {*p, 0};
 				uint8_t role, code;
-				if (parse_key(k, &role, &code))
+				if (parse_key(*p == '*' ? "star" : k, &role, &code))
 					press(role, code, SHORT_MS);
 			}
 		} else if (!strcmp(av[0], "svc") && ac == 2 && !strcmp(av[1], "telephony")) {
@@ -708,7 +1383,8 @@ int main(int argc, char *argv[]) {
 				const char *name;
 				int err;
 			} errs[] = {{"0", 0}, {"ENETDOWN", ENETDOWN}, {"ENETUNREACH", ENETUNREACH},
-			            {"ENOTCONN", ENOTCONN}, {"EPERM", EPERM}};
+			            {"ENOTCONN", ENOTCONN}, {"EPERM", EPERM},
+			            {"EACCES", EACCES}, {"EAGAIN", EAGAIN}};
 			unsigned i = 0;
 
 			while (i < sizeof(errs) / sizeof(errs[0]) && strcmp(av[3], errs[i].name))
@@ -720,6 +1396,25 @@ int main(int argc, char *argv[]) {
 				tel_reply = -errs[i].err;
 				pthread_mutex_unlock(&tel_lock);
 			}
+		} else if (!strcmp(av[0], "text") && ac >= 2) {
+			for (int i = 2; i < ac; i++) /* words, as split() left them */
+				av[i][-1] = ' ';
+			bool on = false;
+			char *rest = av[1];
+			for (char *one; !on && (one = strsep(&rest, "|"));) {
+				const char *text = one[0] == '@' ? ui_tr(one + 1) : one;
+				on = shows(lv_screen_active(), text) || shows(lv_layer_top(), text) ||
+				     shows(lv_layer_sys(), text);
+			}
+			if (!on)
+				fail(walk, lineno, "the text is not on the screen");
+		} else if (!strcmp(av[0], "label") && ac == 3) {
+			const char *state = label_state(av[1]);
+			if (strcmp(state, av[2])) {
+				snprintf(msg, sizeof(msg), "the label %s is \"%s\", expected \"%s\"", av[1], state,
+				        av[2]);
+				fail(walk, lineno, msg);
+			}
 		} else if (!strcmp(av[0], "ussd") && ac == 3) {
 			if (!strcmp(av[1], "expect")) {
 				const char *text = av[2][0] == '@' ? ui_tr(av[2] + 1) : av[2];
@@ -729,10 +1424,16 @@ int main(int argc, char *argv[]) {
 			}
 			struct bus_msg m = {.h = {.sender = BUS_EP_TELEPHONY, .kind = BUS_K_EVENT,
 			                          .type = TELEPHONY_EVT_USSD}};
+			/* "network", "network-ask": a session of the network's. */
+			static uint32_t network_id = TELEPHONY_USSD_NETWORK;
+			if (!strncmp(av[1], "network", 7))
+				ussd_id = ++network_id;
 			uint32_t id = ussd_id - (!strcmp(av[1], "stale") ? 1 : 0);
 			if (id == ussd_id) {
-				ussd.status = !strcmp(av[1], "timeout") ? -ETIMEDOUT : 0;
-				ussd.more = !strcmp(av[1], "prompt");
+				ussd.status = !strcmp(av[1], "timeout") ? -ETIMEDOUT :
+				              !strcmp(av[1], "gone")    ? -ECONNABORTED :
+				                                          0;
+				ussd.more = !strcmp(av[1], "prompt") || !strcmp(av[1], "network-ask");
 				snprintf(ussd.text, sizeof(ussd.text), "%s", av[2]);
 			}
 			memcpy(m.data, &id, sizeof(id));
@@ -752,7 +1453,7 @@ int main(int argc, char *argv[]) {
 			}
 			for (int i = 0; i < 200 && r == -2; i++) {
 				usleep(1000);
-				r = telephony_saw(text);
+				r = telephony_saw(text, i == 199);
 			}
 			if (r != 0) {
 				snprintf(msg, sizeof(msg), "the stand-in got another request than '%s'",
@@ -767,10 +1468,36 @@ int main(int argc, char *argv[]) {
 				ui_sdk_bus_in(&m);
 				advance(100);
 			}
-		} else if (!strcmp(av[0], "pin") && ac == 3) {
+		} else if (!strcmp(av[0], "space") && ac >= 2) {
+			/* "space KIB [ro]": storaged's answer about /data */
+			struct bus_msg m = {.h = {.sender = BUS_EP_STORAGED, .kind = BUS_K_REPLY,
+			                          .type = STORAGED_REQ_SPACE}};
+			struct storaged_space room = {.free_kib = (uint32_t)strtoul(av[1], NULL, 10),
+			                              .read_only = ac > 2};
+			memcpy(m.data, &room, sizeof(room));
+			ui_sdk_bus_in(&m);
+			advance(300);
+		} else if (!strcmp(av[0], "format") && ac == 3) {
+			/* "format refuse ERRNO", "format at PERCENT", "format done ERRNO" */
+			int n = atoi(av[2]);
+			pthread_mutex_lock(&tel_lock);
+			if (!strcmp(av[1], "refuse"))
+				card_format_refused = -n;
+			else if (!strcmp(av[1], "at"))
+				card_format.percent = (uint8_t)n;
+			else
+				card_format = (struct storaged_format){.error = (int16_t)-n};
+			pthread_mutex_unlock(&tel_lock);
+			advance(700);
+		} else if (!strcmp(av[0], "usb") && ac >= 2) {
+			if (!usb_event(ac, av))
+				fail(walk, lineno, "unknown USB state");
+			advance(300);
+		} else if ((!strcmp(av[0], "pin") || !strcmp(av[0], "puk")) && ac == 3) {
 			static const char *const results[] = {"ok", "wrong", "blocked", "error", "asked"};
 			struct bus_msg m = {.h = {.sender = BUS_EP_TELEPHONY, .kind = BUS_K_EVENT,
-			                          .type = TELEPHONY_EVT_PIN}};
+			                          .type = av[0][1] == 'u' ? TELEPHONY_EVT_PUK :
+			                                                    TELEPHONY_EVT_PIN}};
 			struct telephony_pin_result r = {.tries = (uint8_t)strtoul(av[2], NULL, 10)};
 
 			while (r.result < 5 && strcmp(av[1], results[r.result]))
@@ -778,6 +1505,46 @@ int main(int argc, char *argv[]) {
 			if (r.result == 5)
 				fail(walk, lineno, "unknown PIN result");
 			memcpy(m.data, &r, sizeof(r));
+			ui_sdk_bus_in(&m);
+			advance(100);
+		} else if (!strcmp(av[0], "inbox") && ac >= 2 && inbox_command) {
+			if (!inbox_command(ac, av))
+				fail(walk, lineno, "unknown inbox line");
+			advance(300);
+		} else if (!strcmp(av[0], "phone") && phone_command) {
+			if (!phone_command(ac, av)) {
+				fail(walk, lineno, "unknown phone line");
+			} else if (!strcmp(av[1], "network")) {
+				struct bus_msg m = {.h = {.sender = BUS_EP_TELEPHONY, .kind = BUS_K_EVENT,
+				                          .type = TELEPHONY_EVT_NETWORK}};
+				ui_sdk_bus_in(&m);
+			}
+			advance(100);
+		} else if (!strcmp(av[0], "simcode") && ac == 4) {
+			static const char *const results[] = {"ok", "wrong", "blocked", "error"};
+			struct bus_msg m = {.h = {.sender = BUS_EP_TELEPHONY, .kind = BUS_K_EVENT,
+			                          .type = TELEPHONY_EVT_SIM_CODE}};
+			struct telephony_sim_code_result r = {.op = (uint8_t)strtoul(av[1], NULL, 10),
+			        .tries = (uint8_t)strtoul(av[3], NULL, 10)};
+
+			while (r.result < 4 && strcmp(av[2], results[r.result]))
+				r.result++;
+			if (r.result == 4)
+				fail(walk, lineno, "unknown SIM code result");
+			if (phone_code_answer)
+				phone_code_answer(r.op, r.result == 0);
+			memcpy(m.data, &r, sizeof(r));
+			ui_sdk_bus_in(&m);
+			advance(100);
+		} else if (!strcmp(av[0], "sms") && (ac == 2 || ac == 3) && sms_arrive) {
+			struct bus_msg m = {.h = {.sender = BUS_EP_TELEPHONY, .kind = BUS_K_EVENT,
+			                          .type = TELEPHONY_EVT_SMS}};
+			bool lost = ac == 2 && !strcmp(av[1], "lost");
+			uint32_t id = lost ? 0 : ac == 3 ? sms_arrive(av[1], av[2]) : sms_command(av[1]);
+
+			if (lost)
+				m.h.type = TELEPHONY_EVT_SMS_LOST;
+			memcpy(m.data, &id, sizeof(id));
 			ui_sdk_bus_in(&m);
 			advance(100);
 		} else if (!strcmp(av[0], "powerd") && ac == 3 && !strcmp(av[1], "screen") &&
@@ -789,6 +1556,24 @@ int main(int argc, char *argv[]) {
 
 			memcpy(m.data, &sc, sizeof(sc));
 			ui_sdk_bus_in(&m);
+			advance(100);
+		} else if (!strcmp(av[0], "slider") && ac == 2 &&
+		           (!strcmp(av[1], "open") || !strcmp(av[1], "between") ||
+		                   !strcmp(av[1], "closed"))) {
+			ui_appmgr_slider(av[1][0] == 'o'   ? UI_SLIDER_OPEN
+			                 : av[1][0] == 'c' ? UI_SLIDER_CLOSED
+			                                   : UI_SLIDER_BETWEEN,
+			        false);
+			advance(100);
+		} else if (!strcmp(av[0], "minute") && ac == 2) {
+			int h = 0, min = 0;
+			if (sscanf(av[1], "%d:%d", &h, &min) != 2)
+				fail(walk, lineno, "minute HH:MM");
+			ui_test.clock_min = h * 60 + min;
+			advance(100);
+		} else if (!strcmp(av[0], "powerd") && ac == 2 && !strcmp(av[1], "autolock")) {
+			ui_sdk_bus_in(&(struct bus_msg){.h = {.sender = BUS_EP_POWERD, .kind = BUS_K_EVENT,
+			                                        .type = POWERD_EVT_AUTOLOCK}});
 			advance(100);
 		} else if (!strcmp(av[0], "powerd") && ac >= 3) {
 			static const char *const alerts[] = {"none", "low", "empty"};
@@ -847,10 +1632,19 @@ int main(int argc, char *argv[]) {
 				fake_cpu.pct = pct;
 				fake_cpu.level = (enum cpu_level)level;
 			}
+		} else if (!strcmp(av[0], "sleep") && ac == 7) {
+			fake_cpu.s.sleep_us = strtoull(av[1], NULL, 10) * 1000000u;
+			fake_sleep.awake_us[CPU_AWAKE_OS] = strtoull(av[2], NULL, 10) * 1000000u;
+			fake_sleep.awake_us[CPU_SLEEP_BUSY_FAST] = strtoull(av[3], NULL, 10) * 1000000u;
+			fake_sleep.awake_us[CPU_SLEEP_BUSY_KEYS] = strtoull(av[4], NULL, 10) * 1000000u;
+			fake_sleep.vetoes = (uint8_t)strtoul(av[5], NULL, 10);
+			fake_sleep.stop = (uint8_t)strtoul(av[6], NULL, 10);
 		} else if (!strcmp(av[0], "elapse") && ac == 2) {
 			/* Jump the monotonic clock between samples without playing hours of frames. */
 			now_ms += (uint32_t)strtoul(av[1], NULL, 10);
 			ui_core_tick();
+		} else if (!strcmp(av[0], "texts") && ac == 2) {
+			texts_off = !strcmp(av[1], "off");
 		} else if (!strcmp(av[0], "wait") && ac == 2) {
 			uint32_t ms = (uint32_t)strtoul(av[1], NULL, 10);
 			advance(ms);
@@ -891,8 +1685,11 @@ int main(int argc, char *argv[]) {
 				snprintf(msg, sizeof(msg), "front is %s, expected %s", path, av[1]);
 				fail(walk, lineno, msg);
 			}
-		} else if (!strcmp(av[0], "shot") && ac == 2) {
+		} else if ((!strcmp(av[0], "shot") && ac == 2) ||
+		           (!strcmp(av[0], "shot-frame") &&
+		                   (ac == 2 || (ac == 3 && !strcmp(av[2], "untitled"))))) {
 			char png[512], gold[512];
+			const char *why;
 			unsigned diff;
 			lv_refr_now(d);
 			snprintf(png, sizeof(png), "%s/%s%s.png", out, prefix, av[1]);
@@ -907,6 +1704,11 @@ int main(int argc, char *argv[]) {
 			if (update) {
 				mkdir(goldens, 0777);
 				write_png(gold);
+			} else if (!strcmp(av[0], "shot-frame")) {
+				if ((why = frame_differs(png, gold, ac == 2))) {
+					snprintf(msg, sizeof(msg), "%s differs from %s: %s", png, gold, why);
+					fail(walk, lineno, msg);
+				}
 			} else if (!same_png(png, gold, &diff)) {
 				snprintf(msg, sizeof(msg), "%s differs from %s (%u pixels)", png, gold, diff);
 				fail(walk, lineno, msg);
@@ -917,13 +1719,12 @@ int main(int argc, char *argv[]) {
 			fail(walk, lineno, "bad line");
 		}
 	}
+	check_large_icons(walk, lineno);
 	fclose(f);
-	if (httpd_port)
-		httpd_stop();
 	lv_mem_monitor_t mon;
 	lv_mem_monitor(&mon);
 	printf("ui_host %s: %d screenshots, LVGL heap max used %lu of %lu bytes\n", UI_DENSITY, shots,
 	        (unsigned long)mon.max_used, (unsigned long)mon.total_size);
 	printf("%s ui_host %s\n", failures ? "FAIL" : "PASS", UI_DENSITY);
-	return failures ? 1 : 0;
+	return failures || cut_strings ? 1 : 0;
 }

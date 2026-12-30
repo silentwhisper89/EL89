@@ -1,35 +1,34 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The microphone through the stock's voice memo recorder (doc/hw/dsp-audio-el71.md facts 56-58,
- * doc/hw/audio-scripts.md fact 62): the routing script's sound-recorder request powers the uplink,
- * VM_CMD starts the mask ROM's recorder, which copies each 20 ms block of the microphone's 8 kHz
- * PCM to D:3C0E and sets COM flag 0x4000. The ARM reads the block with READ_DSP and clears the
- * flag, as the stock does with its AMR frame. The recorder's work memory overlaps the XRAM of
- * FW89's DSP decoders, so the capture claims it.
+ * The microphone: blocks that the DSP's recorder hands over, each with a COM flag and an interrupt
+ * (INT_TOMCU3), go into a ring that a reader waits on. A block that finds the flag still set is lost,
+ * so the interrupt copies it at once. What a block holds and how the recorder is started and stopped
+ * is the family's (struct mic_port): mic_pcm.c on SGOLD2, sgold_mic.c on SGOLD.
  */
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <hal/dsp.h>
 #include <hal/os.h>
-#include <platform/audio_route.h>
 #include <platform/dsp.h>
 
 #include "dsp_internal.h"
-
-#define VM_CMD    25 /* DCONF_AUX in the bsp's names; the voice memo's command */
-#define VM_RECORD 0x4100u /* bit 8 record; bits 12-14 the AMR mode the DSP also codes (4) */
-#define VM_FLAG   0x4000u
-#define VM_PCM    0x3C0Eu
-#define POLL_MS   4u
+#include "mic_internal.h"
 
 static struct {
 	hal_mutex_t lock;
 	bool lock_ready;
 	bool running;
+	volatile bool armed; /* the interrupt takes blocks */
 	uint32_t restarts;
-	struct dsp_mic_stats stats;
+	unsigned int rate;
+	hal_sem_t ready;
+	volatile unsigned int wr, rd; /* blocks since the start */
+	unsigned int pos;             /* words read of block rd */
+	uint64_t last_us;
+	volatile struct dsp_mic_stats stats;
 } mic;
 
 static void enter(void) {
@@ -42,34 +41,76 @@ static void enter(void) {
 	hal_mutex_lock(&mic.lock);
 }
 
-static int vm_command(uint16_t mode) {
-	const uint16_t words[7] = {mode, 0x7FFF, 0, 0, 0, 0, 0};
-	return dsp_audio_command(DSP_PIPE_PCM, VM_CMD, words, 7);
+static void take(const struct mic_block *b) {
+	const uint64_t start = hal_time_us();
+	const uint64_t now = start - b->younger * (uint64_t)(mic_port->samples * 1000u / (mic.rate / 1000u));
+	const uint32_t step = mic.last_us ? (uint32_t)(now - mic.last_us) : 0;
+
+	mic.stats.lost += b->lost;
+	if (mic.wr - mic.rd < mic_port->blocks) {
+		const unsigned int at = mic.wr % mic_port->blocks;
+
+		hal_dsp_shared_read(b->at, mic_port->ring + at * mic_port->words, mic_port->words);
+		mic_port->time[at] = now;
+		mic.wr = mic.wr + 1;
+		hal_sem_post(&mic.ready);
+	} else {
+		mic.stats.lost++;
+	}
+	mic_port_taken();
+	const uint32_t took = (uint32_t)(hal_time_us() - start);
+
+	mic.stats.blocks++;
+	if (took > mic.stats.max_copy_us)
+		mic.stats.max_copy_us = took;
+	if (step > mic_port->samples * 1000u / (mic.rate / 1000u) + mic_port->late_us)
+		mic.stats.late++;
+	if (step && (!mic.stats.min_step_us || step < mic.stats.min_step_us))
+		mic.stats.min_step_us = step;
+	if (step > mic.stats.max_step_us)
+		mic.stats.max_step_us = step;
+	mic.last_us = now;
+}
+
+bool dsp_mic_request(void) {
+	struct mic_block b;
+
+	if (!mic.armed)
+		return false;
+	while (mic_port_block(&b))
+		take(&b);
+	return true;
 }
 
 static void teardown(bool command) {
-	if (command)
-		vm_command(0);
-	hal_dsp_flags_clear(VM_FLAG);
-	audio_route_close(AUDIO_ROUTE_RECORD);
-	dsp_xram_release();
-	dsp_power_release();
+	mic.armed = false;
+	mic_port_stop(command);
+	hal_sem_destroy(&mic.ready);
+	mic_port_release();
 	mic.running = false;
 }
 
-int dsp_mic_start(void) {
-	const struct audio_route_config cfg = {
-	        .output = AUDIO_SPEAKER, .rate = DSP_MIC_RATE, .channels = 1, .step = 2};
+int dsp_mic_start(unsigned int rate, enum audio_output input) {
 	enter();
-	int ret = mic.running ? -EBUSY : dsp_power_hold();
+	int ret = mic.running ? -EBUSY : !mic_port_rate(rate) ? -ENOTSUP : mic_port_hold();
 	if (ret == 0) {
-		dsp_xram_claim();
+		const uint32_t starts = mic.stats.starts;
+
 		mic.running = true;
 		mic.restarts = dsp_restart_count();
-		hal_dsp_flags_clear(VM_FLAG);
-		ret = audio_route_open(AUDIO_ROUTE_RECORD, &cfg);
-		if (ret == 0)
-			ret = vm_command(VM_RECORD);
+		mic.rate = mic_port->rate ? mic_port->rate : rate;
+		mic.wr = mic.rd = mic.pos = 0;
+		mic.last_us = 0;
+		memset((void *)&mic.stats, 0, sizeof(mic.stats));
+		mic.stats.starts = starts;
+		mic.stats.rate = mic.rate;
+		hal_sem_init(&mic.ready, 0);
+		hal_dsp_flags_clear(mic_port->flag);
+		ret = mic_port_route(rate, input);
+		if (ret == 0) {
+			mic.armed = true;
+			ret = mic_port_start();
+		}
 		if (ret < 0)
 			teardown(false);
 		else
@@ -79,42 +120,47 @@ int dsp_mic_start(void) {
 	return ret;
 }
 
-int dsp_mic_read(int16_t *pcm, uint64_t *t_us, unsigned int timeout_ms) {
+int mic_read(uint16_t *words, size_t cap, uint32_t *age_us, unsigned int timeout_ms) {
 	enter();
-	int ret = mic.running ? 0 : -EINVAL;
-	uint64_t start = hal_time_us();
+	int ret = mic.running && cap ? 0 : -EINVAL;
+	const uint64_t until = hal_time_us() + (uint64_t)timeout_ms * 1000u;
+
 	while (ret == 0) {
 		if (dsp_restart_count() != mic.restarts) {
 			ret = -EIO;
 			break;
 		}
-		if (hal_dsp_flags() & VM_FLAG) {
-			uint64_t seen = hal_time_us();
-			ret = dsp_mem_read(false, VM_PCM, (uint16_t *)pcm, DSP_MIC_BLOCK);
-			hal_dsp_flags_clear(VM_FLAG);
-			if (ret == 0) {
-				uint32_t took = (uint32_t)(hal_time_us() - seen);
-				mic.stats.blocks++;
-				if (took > mic.stats.max_read_us)
-					mic.stats.max_read_us = took;
-				if (t_us)
-					*t_us = seen;
-				ret = DSP_MIC_BLOCK;
+		if (mic.rd != mic.wr) {
+			const unsigned int at = mic.rd % mic_port->blocks;
+			const size_t left = mic_port->words - mic.pos, n = cap < left ? cap : left;
+
+			memcpy(words, mic_port->ring + at * mic_port->words + mic.pos, n * sizeof(*words));
+			mic.pos += (unsigned int)n;
+			if (age_us)
+				*age_us = (uint32_t)(hal_time_us() - mic_port->time[at]) +
+				          (mic_port->words - mic.pos) * 1000u / (mic.rate / 1000u);
+			if (mic.pos == mic_port->words) {
+				mic.pos = 0;
+				mic.rd = mic.rd + 1;
 			}
+			ret = (int)n;
 			break;
 		}
-		if (hal_time_us() - start >= (uint64_t)timeout_ms * 1000u) {
+		const uint64_t now = hal_time_us();
+
+		if (now >= until) {
 			mic.stats.timeouts++;
 			ret = -ETIMEDOUT;
 			break;
 		}
-		hal_mutex_unlock(&mic.lock);
-		hal_msleep(POLL_MS);
-		hal_mutex_lock(&mic.lock);
-		ret = mic.running ? 0 : -ECANCELED;
+		hal_sem_timedwait(&mic.ready, (uint32_t)((until - now + 999u) / 1000u));
 	}
 	hal_mutex_unlock(&mic.lock);
 	return ret;
+}
+
+int dsp_mic_read(int16_t *pcm, size_t cap, uint32_t *age_us, unsigned int timeout_ms) {
+	return mic_read((uint16_t *)pcm, cap, age_us, timeout_ms);
 }
 
 int dsp_mic_stop(void) {
@@ -127,7 +173,7 @@ int dsp_mic_stop(void) {
 }
 
 void dsp_mic_get_stats(struct dsp_mic_stats *out) {
-	enter();
-	*out = mic.stats;
-	hal_mutex_unlock(&mic.lock);
+	hal_irqstate_t irq = hal_irq_save();
+	memcpy(out, (const void *)&mic.stats, sizeof(*out));
+	hal_irq_restore(irq);
 }

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Stock parity of a RAM boot's FFS writes (doc/ramboot.md, "Writing the FFS"; D38 amended
-2026-12-11): what FW89 writes to the phone's /data, the stock firmware finds, also after a power
+"""Stock parity of a RAM boot's FFS writes (doc/ramboot.md, "Writing the FFS"; D38): what FW89 writes to the phone's /data, the stock firmware finds, also after a power
 cut in the middle of a write.
 
 For one board, on a copy of the user's fullflash ($FW89_FULLFLASH_<BOARD>; the original is not
 written):
-  1. FW89's RAM-boot debug payload (build/<board>-ram-debug, as test/emu/ramboot_test.py loads
+  1. FW89's RAM-boot payload (build/<board>-ram, as test/emu/ramboot_test.py loads
      it) writes /data/fw89-stock: files of 1,000, 60,000 and 1,500,000 bytes, a directory of three
      files, a file renamed and one deleted; then fills /data/fw89-stock-full with 64 KiB files until
      ENOSPC and removes it (/data's used space comes back); then starts a 2,000,000-byte file and
@@ -21,7 +20,7 @@ written):
 The stock idle screen the boot waits for is captured once per fullflash on a scratch copy
 (build/cache/stock-ready/, never committed: it is the phone's own picture).
 
-  test/emu/ramboot_stock_test.py --board el71|s75|s68 [--device D] [--name N] [--ballast KIB]
+  test/emu/ramboot_stock_test.py --board el71|e71|s75|s68|c81 [--device D] [--name N] [--ballast KIB]
                                  [--no-build]
 
 --device is the emulator board for every phase, the stock's too, for example
@@ -149,7 +148,7 @@ def node(*args, probe=None):
 def start_fw89(name, board, flash, payload, failures):
     rt.run(rt.EMU + ['start', name, '--device', DEVICE or f'siemens-{board}', '--flash', flash, '--rw',
                      '--serial', '--wait-serial'])
-    text = rt.boot(name, payload, rt.SPEED['fw89'], rt.UI_UP[board], 240, failures)
+    text = rt.boot(name, payload, rt.SPEED['fw89'], rt.UI_UP, 240, failures)
     if not re.search(r"data: /data /cache /config the phone's FFS, READ-WRITE", text):
         failures.append(f'{name}: no "data: ... READ-WRITE" line')
     for m in re.finditer(r'sieffs: (\d+) blocks of \d+ KiB, (\d+) records, (\d+) repaired', text):
@@ -265,7 +264,7 @@ def phase_stock(a, flash, png, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 'e71', 's75', 's68', 'c81'))
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='instance name prefix (default: rbstock-<board>)')
     p.add_argument('--device', help='emulator board (default: siemens-<board>)')
@@ -283,15 +282,16 @@ def main():
         STOCK_DEVICE = emu.board_file(a.device, ROOT / 'build/run' / f'{a.name or a.board}-board')
     a.base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not a.base:
-        sys.exit(f'set FW89_FULLFLASH_{a.board.upper()} or pass --base')
+        print(f'SKIP: set FW89_FULLFLASH_{a.board.upper()} or pass --base')
+        sys.exit(77)
     a.base = str(Path(a.base).resolve())
     a.name = a.name or f'rbstock-{a.board}'
     if not (NSF / 'node_modules/.bin/tsx').exists() or not Path(STOCK_EMU).exists():
         print(f'SKIP: no node-sie-ffs at {NSF} (NODE_SIE_FFS) or emulator at {STOCK_EMU}')
         sys.exit(77)
     if not a.no_build:
-        rt.run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--ram', '--debug'])
-    payload = ROOT / f'build/{a.board}-ram-debug/fw89-{a.board}.bin'
+        rt.run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--ram'])
+    payload = ROOT / f'build/{a.board}-ram/fw89-{a.board}.bin'
 
     # The stock's idle screen, captured once per fullflash, while the RAM boots run.
     ready = {}

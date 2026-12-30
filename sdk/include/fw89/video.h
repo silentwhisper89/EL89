@@ -2,7 +2,8 @@
 /*
  * Video files (the Video player; doc/video.md): 3GP, MP4/M4V/MOV, AVI, FLV and MKV/WebM with
  * H.264 (8-bit), MPEG-4 Part 2 (Xvid, DivX), H.263, Sorenson, DivX 3, MJPEG, VP8 and VP6, and
- * sound in AAC, MP3, AMR-NB, AMR-WB, PCM or ADPCM (other sound, such as Vorbis, plays silent).
+ * sound in AAC, MP3, AMR-NB, AMR-WB, PCM, ADPCM, Opus, Vorbis (codecs package) and other
+ * formats listed in doc/video.md. Unsupported sound plays silent.
  *
  * The picture comes as RGB565 at the size of a view: a box it fits into with its aspect kept,
  * optionally turned a quarter clockwise (landscape). Decoding runs on a thread of its own; the
@@ -70,20 +71,29 @@ bool fw89_video_name(const char *name);
 bool fw89_video_probe(const char *path);
 
 /* Opens a file, paused at its start. -ENOPKG (since 0.47): the phone plays videos only with the
-   "ffmpeg" library package installed (the S66), and it isn't. */
+   "ffmpeg" library package installed (the S66), and it isn't. -ENOEXEC: that package isn't for
+   this firmware. -EAGAIN: a package is being installed or removed. -EBUSY: another video is open.
+   Since 0.100 for a picture that needs the "ffmpeg-extra" library package: -ELIBACC, it isn't
+   installed; -ELIBBAD, it is, but not for the installed "ffmpeg". */
 int fw89_video_open(const char *path, fw89_video **out);
 /* 0.55. Flags for one open. SMOOTH permits half/quarter decoding down to a
    160-pixel long side when supported. DIRECT opts an S75 into experimental
    direct display. The app still calls fw89_video_frame_direct for each frame. */
 enum fw89_video_flags {
 	FW89_VIDEO_SMOOTH = 1,
-	FW89_VIDEO_DIRECT = 2
+	FW89_VIDEO_DIRECT = 2,
+	/* Silent preview on a worker. Use only view, play, frame, state and close there.
+	   A preview never takes the audio device or evicts packages. */
+	FW89_VIDEO_PREVIEW = 4
 };
 int fw89_video_open_ex(const char *path, unsigned flags, fw89_video **out);
 /* Whether changing FW89_VIDEO_SMOOTH would change the current decode size. */
 bool fw89_video_can_smooth(fw89_video *v);
 void fw89_video_close(fw89_video *v);
 void fw89_video_info(fw89_video *v, struct fw89_video_info *out);
+/* Since 0.100. Why the video plays without its sound when that needs the "ffmpeg-extra" package:
+   -ELIBACC or -ELIBBAD, as fw89_video_open. 0: it plays, or there is another reason. */
+int fw89_video_sound_error(fw89_video *v);
 /* The box the picture fits into and turns (0, or 1: a quarter clockwise); *w and *h get the
    picture's size, which fw89_video_frame fills from then on. */
 void fw89_video_view(fw89_video *v, int box_w, int box_h, int turns, int *w, int *h);
@@ -100,8 +110,8 @@ bool fw89_video_frame(fw89_video *v, uint16_t *px, int stride, uint32_t *seq);
 /*
  * Since 0.35. Shows the newest picture, if it isn't picture *seq, straight on the panel at x, y of
  * the image element el, when nothing is drawn over that part of it. EL71 enables this by
- * default for VUY, full-range RGB565, Motion JPEG and Microsoft Video 1. 1: shown, *seq updated, the
- * element's own pixels left as they were; 0: nothing new; -1: not possible now (always so
+ * default for VUY, full-range RGB565, Motion JPEG and Microsoft Video 1. 1: shown, *seq updated,
+ * the element's own pixels left as they were; 0: nothing new; -1: not possible now (always so
  * without the switch or S75 opt-in), take the picture with fw89_video_frame and redraw as usual.
  * Call it instead of fw89_video_frame only while the app draws nothing over the picture.
  */
@@ -110,6 +120,13 @@ int fw89_video_frame_direct(fw89_video *v, fw89_screen *s, fw89_el el, int x, in
    require or enable YUV conversion. Fall back to fw89_video_frame on -1. */
 int fw89_video_frame_rgb_direct(
         fw89_video *v, fw89_screen *s, fw89_el el, int x, int y, uint32_t *seq);
+/*
+ * Since 0.80. Text over the pictures of fw89_video_frame_direct: a mask of w x h pixels at x, y of
+ * the picture, each a gray in RGB565, or 0 for the picture darkened. It stays the app's, unchanged
+ * until the next call; NULL ends it. When it can't be drawn, fw89_video_frame_direct returns -1.
+ * Negative when this phone's video engine has no such masks. UI thread.
+ */
+int fw89_video_over(fw89_video *v, const uint16_t *mask, int x, int y, int w, int h);
 void fw89_video_stats(fw89_video *v, struct fw89_video_stats *out);
 
 /*

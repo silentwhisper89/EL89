@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include <board.h>
+#include <hal/dma.h>
 #include <hal/gpio.h>
 #include <hal/mmci.h>
 #include <hal/os.h>
@@ -30,6 +31,7 @@
 #define DATA_WAIT_MS    6000u
 #define DMA_WAIT_US     100000u
 #define DATA_TIMEOUT_MS 5000u /* the stock's (fact 7) */
+#define OSC_PHASE4      (CGU_OSC_PHASE4_POWER_UP | CGU_OSC_PHASE4_BYPASS_N)
 
 #define PIN_PARK (HAL_GPIO_MANUAL | HAL_GPIO_OUTPUT)
 #define PIN_MMCI (HAL_GPIO_IN_ALT(0) | HAL_GPIO_OUT_ALT(0))
@@ -67,14 +69,18 @@ static void mmci_clock(bool on) {
 	hal_irqstate_t s = hal_irq_save();
 
 	if (on) {
-		CGU_OSC |= CGU_OSC_PHASE4_POWER_UP | CGU_OSC_PHASE4_BYPASS_N;
+		if ((CGU_OSC & OSC_PHASE4) != OSC_PHASE4) {
+			CGU_OSC |= OSC_PHASE4;
+			/* Let phase 4 settle before routing it to MMCI (doc/hw/mmci.md fact 29). */
+			hal_udelay(1);
+		}
 		CGU_CON3 = (CGU_CON3 & ~(CGU_CON3_MMCI_CLKSEL | CGU_CON3_MMCI_CLKDIV)) |
 		           CGU_CON3_MMCI_CLKSEL_PHASE4 | CGU_CON3_MMCI_CLKDIV_DIV1;
 	} else {
 		CGU_CON3 = (CGU_CON3 & ~CGU_CON3_MMCI_CLKSEL) | CGU_CON3_MMCI_CLKSEL_DISABLE;
 		if (!(CGU_CON3 & CGU_CON3_CLKOUT2_EN) &&
 		        (CGU_CON2 & CGU_CON2_CLK48M_CLKSEL) != CGU_CON2_CLK48M_CLKSEL_PHASE4)
-			CGU_OSC &= ~(CGU_OSC_PHASE4_POWER_UP | CGU_OSC_PHASE4_BYPASS_N);
+			CGU_OSC &= ~OSC_PHASE4;
 	}
 	hal_irq_restore(s);
 }
@@ -100,10 +106,6 @@ static void cd_irq(int irq, void *arg) {
 		cd_handler(cd_arg);
 }
 
-static void dma_route(uint32_t request, uint32_t select) {
-	SCU_DMARS = (SCU_DMARS & ~BIT(request)) | (select << request);
-}
-
 int hal_mmci_init(void) {
 	if (initialized)
 		return 0;
@@ -120,8 +122,7 @@ int hal_mmci_init(void) {
 	CAPCOM_CCM0(CAPCOM0_BASE) =
 	        (CAPCOM_CCM0(CAPCOM0_BASE) & ~CAPCOM_CCM0_MOD1) | CAPCOM_CCM0_MOD1_BOTH_EDGES;
 	CC1_SRC = MOD_SRC_CLRR;
-	dma_route(MCI_DMA_RX_REQUEST, MCI_DMA_RX_SELECT);
-	dma_route(MCI_DMA_TX_REQUEST, MCI_DMA_TX_SELECT);
+	SCU_DMARS = (SCU_DMARS & ~BIT(MCI_DMA_TX_REQUEST)) | (MCI_DMA_TX_SELECT << MCI_DMA_TX_REQUEST);
 	DMAC_CONFIG |= DMAC_CONFIG_ENABLE;
 	DMAC_CH_CONFIG(DMA_CH) = 0;
 	DMAC_TC_CLEAR = BIT(DMA_CH);
@@ -191,6 +192,21 @@ bool hal_mmci_powered(void) {
 	return powered;
 }
 
+/* The stock's order (MMCI_Periph_Enable, doc/hw/mmci.md fact 1). */
+void hal_mmci_run(bool on) {
+	if (!powered)
+		return;
+	if (on) {
+		mmci_clock(true);
+		MCI_CLOCK |= MCI_CLOCK_ENABLE;
+		write_gap();
+	} else {
+		MCI_CLOCK &= ~MCI_CLOCK_ENABLE;
+		write_gap();
+		mmci_clock(false);
+	}
+}
+
 uint32_t hal_mmci_set_clock(uint32_t hz) {
 	if (hz >= mclk_hz) {
 		MCI_CLOCK = MCI_CLOCK_ENABLE | MCI_CLOCK_PWRSAVE | MCI_CLOCK_BYPASS;
@@ -215,9 +231,9 @@ uint32_t hal_mmci_set_clock(uint32_t hz) {
  * CLKOUT2's divider is a power of two: /2 and /8 become /1 and /4. */
 uint32_t hal_mmci_usb_clock(bool on, uint32_t hz) {
 	static uint32_t saved_phase, saved_clock, saved_div;
-	/* Both S75 stocks keep phase 4 at 96 MHz and divide only CLK48M.
+	/* The S75's and C81's stocks keep phase 4 at 96 MHz and divide only CLK48M.
 	 * Leave MMCI and the camera's CLKOUT2 running at their existing rates. */
-	bool div2 = fw89_board_is(FW89_PHONE_S75);
+	bool div2 = fw89_board()->usb_clk48m_div2;
 	if (!div2 && powered) {
 		MCI_CLOCK &= ~MCI_CLOCK_ENABLE;
 		write_gap();
@@ -374,6 +390,10 @@ static int data_finish(void) {
 			}
 		}
 	}
+	if (ret) {
+		stats.failed_status = data_status;
+		stats.failed_left = MCI_DATACNT;
+	}
 	data_stop();
 	return ret;
 }
@@ -383,9 +403,8 @@ static bool data_args_ok(const void *buf, unsigned int blocks) {
 	       blocks <= HAL_MMCI_MAX_BLOCKS && powered;
 }
 
-int hal_mmci_read(unsigned int index, uint32_t arg, void *buf, unsigned int blocks, uint32_t *r1) {
-	if (!data_args_ok(buf, blocks))
-		return -EINVAL;
+static int read_blocks(
+        unsigned int index, uint32_t arg, void *buf, unsigned int blocks, uint32_t *r1) {
 	hal_dcache_invalidate(buf, blocks * HAL_MMCI_BLOCK);
 	data_setup(true, (uint32_t)(uintptr_t)buf, blocks);
 	MCI_DATACTRL = MCI_DATACTRL_ENABLE | MCI_DATACTRL_DIRECTION_READ | MCI_DATACTRL_MODE_BLOCK |
@@ -403,6 +422,16 @@ int hal_mmci_read(unsigned int index, uint32_t arg, void *buf, unsigned int bloc
 	ret = data_finish();
 	/* Lines the CPU may have fetched while the DMA ran are stale. */
 	hal_dcache_invalidate(buf, blocks * HAL_MMCI_BLOCK);
+	return ret;
+}
+
+int hal_mmci_read(unsigned int index, uint32_t arg, void *buf, unsigned int blocks, uint32_t *r1) {
+	if (!data_args_ok(buf, blocks))
+		return -EINVAL;
+	if (!hal_dma_card_rx_take())
+		return -EBUSY;
+	int ret = read_blocks(index, arg, buf, blocks, r1);
+	hal_dma_card_rx_give();
 	return ret;
 }
 
@@ -433,15 +462,12 @@ bool hal_mmci_cd_level(void) {
 	return hal_gpio_read(FW89_GPIO_MMC_CD);
 }
 
-void hal_mmci_ignore_cd(bool on) {
-	(void)on;
-}
+bool hal_mmci_cd_poll(void) {
+	static bool last;
+	bool was = last;
 
-unsigned int hal_mmci_pins(uint16_t *regs, uint16_t *values, unsigned int max) {
-	(void)regs;
-	(void)values;
-	(void)max;
-	return 0;
+	last = hal_mmci_cd_level();
+	return last != was;
 }
 
 int hal_mmci_cd_attach(hal_mmci_cd_handler_t handler, void *arg) {

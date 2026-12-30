@@ -13,7 +13,7 @@
  * kept in the settings namespace "media": MEDIAD_REQ_LEGACY with u.item.flag 0 or 1 sets it,
  * MEDIAD_LEGACY_GET only reads it; the reply's u.item.flag is the setting. A change reads every
  * file again in a new scan; if that scan is cut short, the next start does it again.
- * It prints nothing: `fw89 media status` (services/init) asks it over the bus.
+ * It prints only scans that fail: `fw89 media status` (services/init) asks it over the bus.
  */
 #ifndef FW89_MEDIAD_DAEMON_H
 #define FW89_MEDIAD_DAEMON_H
@@ -36,6 +36,9 @@ struct mediad_daemon_config {
 	uint32_t thumb_bg;               /* 0xRRGGBB under transparent cover pixels */
 	int priority;                    /* SCHED_FIFO priority of the thread; 0 inherits */
 	const char *settings_dir;        /* NULL: FW89_VAR_SETTINGS */
+	bool (*card_away)(void);         /* whether a PC has the card at the start; may be NULL */
+	bool (*card_in_use)(void);       /* whether a file on the card is open; may be NULL */
+	bool (*ui_busy)(void);           /* a scan waits while the UI is; may be NULL */
 };
 
 /* Starts the thread; returns once it serves requests. 0 or a negative errno. */
@@ -46,7 +49,9 @@ void mediad_stop(void);
 /* The defaults of the firmware: /card, /data/music and the phone's own sound folder (/data is
  * its FFS, D68: the stock keeps music and ringtones in Sounds), the cache in FW89_VAR_CACHE
  * (D113). */
-#define MEDIAD_ROOT_CARD    "/card"
+#ifndef MEDIAD_ROOT_CARD /* a host test has a folder for it */
+#define MEDIAD_ROOT_CARD "/card"
+#endif
 #define MEDIAD_ROOT_DATA    "/data/music"
 #define MEDIAD_ROOT_SOUNDS  "/data/Sounds"
 #define MEDIAD_CACHE_DIR    FW89_VAR_CACHE "/mediad"

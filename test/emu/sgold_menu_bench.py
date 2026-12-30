@@ -3,9 +3,9 @@
 """Main-menu cursor moves on the SGOLD flash image, timed by the phone (doc/hw/sgold-ui-speed.md).
 
   test/emu/sgold_menu_bench.py --board s66|s65 --name N [--no-build] [--mhz 104,26] [--moves 8]
-                               [--profile] [--interval S] [--top N] [--no-memory-timing]
+                               [--profile] [--interval S] [--top N] [--no-memory-timing] [--navigation]
 
-Boots the release image on a copy of the board's fullflash with PMB887X_MEMORY_TIMING=1, caps the
+Boots the image on a copy of the board's fullflash with PMB887X_MEMORY_TIMING=1, caps the
 CPU in Settings > Processor at each --mhz (a fresh copy and boot each), opens the main menu and moves its cursor right --moves
 times. Every move prints the image's own "ui-stats:" line (ui/port/port_nuttx.c), and a summary
 line per clock:
@@ -16,6 +16,8 @@ line per clock:
 and prints the hottest functions of the image's ELF (`prof: MHZ pct name`). The emulator's memory
 model is about 8 times faster than the S66's NOR and SDRAM line fills (doc/emu-gaps), so the
 phone spends more of each move on memory than these figures show.
+--navigation also prints timings for opening the menu, entering Settings, scrolling down
+seven rows and back up three, opening Apps and returning to Settings (fresh boot at each --mhz).
 """
 import argparse
 import bisect
@@ -30,7 +32,7 @@ import sys
 import tempfile
 import time
 
-from sgold_shell import default_apps, Console, EMU, ROOT, require, run, wait
+from sgold_shell import default_apps, Console, EMU, ROOT, monitor, require, run, wait
 sys.path.insert(0, str(ROOT))
 from tools.sgold.full import package  # noqa: E402
 
@@ -86,31 +88,32 @@ def symbols(elf):
     return addrs, names
 
 
-def key(mon, con, k, pattern=r'sgold: \w+ release'):
+def key(con, k, measure=False):
     mark = len(con.text())
-    mon.cmd(f'sendkey {k} 100')
-    wait(con, pattern, mark)
+    # wait() reads the guest clock over the monitor, which accepts one client.
+    monitor(con.name, f'sendkey {k} 100')
+    wait(con, r'sgold: \w+ release', mark)
+    if measure:
+        print(wait(con, STATS, mark).group(0), flush=True)
     time.sleep(.4)
 
 
-def set_cap(mon, con, mhz):
-    """Home > menu > Settings > Processor > the rate (from the default 104); back home with End."""
-    # # opens the grid's Settings slot wherever the cursor is; Processor is its seventh row.
-    for k in ['kp_enter', 'kp_divide'] + ['down'] * 6 + ['kp_enter']:
-        key(mon, con, k)
-    step = RATES.index(mhz) - RATES.index(104)
+def set_cap(con, mhz):
+    """Home > menu > Settings > Processor > the rate (from the default 208); back home with End."""
+    # # opens the grid's Settings slot wherever the cursor is; Processor is row 8.
+    for k in ['kp_enter', 'kp_divide'] + ['down'] * 7 + ['kp_enter']:
+        key(con, k)
+    step = RATES.index(mhz) - RATES.index(208)
     mark = len(con.text())
     for _ in range(abs(step)):
-        key(mon, con, 'down' if step > 0 else 'up')
-    key(mon, con, 'kp_enter')
+        key(con, 'down' if step > 0 else 'up')
+    key(con, 'kp_enter')
     wait(con, rf'cpu: run=\d+ idle=[\d.]+ cap={mhz} by=cap', mark, 30)
-    key(mon, con, 'f4')
+    key(con, 'f4')
     time.sleep(2)
 
 
 def moves(mon, con, a, syms, mhz):
-    key(mon, con, 'kp_enter')
-    time.sleep(2)
     rows, samples = [], collections.Counter()
     for _ in range(a.moves):
         mark = len(con.text())
@@ -132,7 +135,6 @@ def moves(mon, con, a, syms, mhz):
                     {'px': int(m.group(7)), 'areas': int(m.group(8)), 'cpu': int(m.group(9))})
         print(m.group(0), flush=True)
         time.sleep(.6)
-    key(mon, con, 'f4')
     med = {f: statistics.median(r[f] for r in rows) for f in FIELDS}
     px = statistics.median(r['px'] for r in rows)
     print(f'bench: {mhz} MHz moves {len(rows)} ' +
@@ -160,6 +162,7 @@ def main():
     p.add_argument('--mhz', default='104,26')
     p.add_argument('--moves', type=int, default=8)
     p.add_argument('--profile', action='store_true')
+    p.add_argument('--navigation', action='store_true')
     p.add_argument('--interval', type=float, default=0.002)
     p.add_argument('--top', type=int, default=30)
     p.add_argument('--no-memory-timing', action='store_true')
@@ -171,14 +174,14 @@ def main():
     if not a.no_memory_timing:
         os.environ['PMB887X_MEMORY_TIMING'] = '1'
     if not a.no_build:
-        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold-132x176')
-    out = ROOT / 'build/sgold-132x176'
-    syms = symbols(out / 'fw89-sgold-132x176.elf') if a.profile else None
+        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold')
+    out = ROOT / 'build/sgold'
+    syms = symbols(out / 'fw89-sgold.elf') if a.profile else None
     for mhz in map(int, a.mhz.split(',')):
         with tempfile.TemporaryDirectory(dir=ROOT / 'build') as directory:
             flash = Path(directory) / 'guest.bin'
             package(a.board, Path(base).read_bytes(),
-                    (out / 'fw89-sgold-132x176.img').read_bytes(), flash)
+                    (out / 'fw89-sgold.img').read_bytes(), flash)
             default_apps(flash)
             subprocess.run([*EMU, 'stop', a.name], cwd=ROOT, check=False)
             run(*EMU, 'start', a.name, '--device', f'siemens-{a.board}', '--flash', flash, '--rw',
@@ -189,10 +192,18 @@ def main():
                 wait(con, 'fw89_main: ui 0', timeout=180)
                 wait(con, 'input: END released', timeout=60)
                 time.sleep(3)
+                if mhz != 208:
+                    set_cap(con, mhz)
+                key(con, 'kp_enter', a.navigation)
+                time.sleep(2)
                 mon = Monitor(a.name)
-                if mhz != 104:
-                    set_cap(mon, con, mhz)
                 moves(mon, con, a, syms, mhz)
+                mon.close()
+                mon = None
+                if a.navigation:
+                    for k in ['kp_divide'] + ['down'] * 7 + ['up'] * 3 + ['kp_enter', 'f2']:
+                        key(con, k, True)
+                key(con, 'f4')
             finally:
                 if mon:
                     mon.close()

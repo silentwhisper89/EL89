@@ -3,7 +3,7 @@
 # FW89 board overlay for the S75. Format: tools/boardgen/README.md (all keys) and
 # tools/fw89img/README.md, "Board files" (the keys fw89img reads).
 # The flash map is FW89's own (doc/decisions.md D8, doc/architecture.md section 4); only the kept
-# regions come from the stock layout (doc/research/flash-and-boot.md).
+# regions come from the stock layout (doc/hw/flash-and-boot.md).
 
 bsp = "siemens-s75"
 hardware_id = 400          # 400 + HW_DET_MOB_TYPE4..1, the only value the stock firmware accepts
@@ -15,7 +15,11 @@ size = 0x4000000           # 64 MiB, two 32 MiB Intel chips
 block = 0x20000            # 128 KiB erase blocks
 map_version = 5            # 2: the apps region (D43); 3: fw shrinks to 7.5 MiB, apps below it (D111);
                            # 4: one apps area, its second range went to /data (D114)
-                           # 5: no stock or crashlog region, apps A0800000-A0FFFFFF (D-next)
+                           # 5: no stock or crashlog region, one apps run A0800000-A17FFFFF (D136)
+# The end of the apps area may lie anywhere from apps_min to apps_max, where the user puts it
+# (Erase drives, D154); the regions below give the usual place, below which FW89 offers none.
+apps_min = 0xA1000000
+apps_max = 0xA1E00000      # below the parameter blocks at A1FE0000
 
 [[flash.region]]
 name = "BCORE"
@@ -42,7 +46,7 @@ start = 0xA0080000
 size = 0x780000
 
 # Installed packages (D111, map 5): from where fw ends to /data, read-while-write partitions
-# 4-7, within direct-call reach of fw.
+# 4-11 in two regions that are one run, within direct-call reach of fw.
 [[flash.region]]
 name = "apps_low"
 kind = "apps"
@@ -50,10 +54,16 @@ start = 0xA0800000
 size = 0x800000
 
 [[flash.region]]
+name = "apps"
+kind = "apps"
+start = 0xA1000000
+size = 0x800000
+
+[[flash.region]]
 name = "data"
 kind = "data"
-start = 0xA1000000
-size = 0x2FA0000
+start = 0xA1800000
+size = 0x27A0000
 
 [[flash.region]]
 name = "EEFULL"
@@ -83,9 +93,11 @@ version = 0x0202           # at file offset 0x200, followed by "LS"
 # The stock's PMIC writes that depend on the PMIC type, the identification's model and vendor bits
 # (doc/hw/pmic.md fact 16: types 0-4; 0x06 is unknown here). Fact 36: the S75's and S68's start-up
 # image and everything after it are the same for every type, and for an unknown identification.
+# start: [register, value] at start, in order (06 and 07 come before, hal_pmic_usb_boot()).
 [[pmic.stock]]
 types = [0, 1, 2, 3, 4]
-supply_control = 0xFF      # SUPPLY_CONTROL_1 at start
+start = [[0x09, 0xFF], [0x0B, 0x12], [0x08, 0x00], [0x0C, 0x07], [0x0D, 0x00], [0x12, 0x00], [0x13, 0x00],
+	[0x14, 0x3A]]
 light = [0x3A, 0x3E]       # LIGHT_CONTROL, boost off and on
 rf_voltage = [0x12, 0x1A]  # RF_VOLTAGE with VRF1, then VRF2
 supplies_card = [0x0D, 0x1D]  # SUPPLY_ENABLE_1, the SIM's supply off and on
@@ -93,7 +105,8 @@ switch_mux_5_mask = 0xFF
 
 [[pmic.stock]]
 unknown = true
-supply_control = 0xFF
+start = [[0x09, 0xFF], [0x0B, 0x12], [0x08, 0x00], [0x0C, 0x07], [0x0D, 0x00], [0x12, 0x00], [0x13, 0x00],
+	[0x14, 0x3A]]
 light = [0x3A, 0x3E]
 rf_voltage = [0x12, 0x1A]
 supplies_card = [0x0D, 0x1D]
@@ -101,7 +114,7 @@ switch_mux_5_mask = 0xFF
 
 [detect]
 # Any die FW89's NOR driver programs (CFI command set 0001, 0200 or 0002) in either layout the
-# stocks map, one 64 MiB die or two of 32 MiB (D84 amendment 2026-12-16): every chip of every
+# stocks map, one 64 MiB die or two of 32 MiB (D84): every chip of every
 # supported stock and other compatible ones. The timings follow the dies found
 # (doc/hw/flash-chips.md, "Timings"); a data region that the dies' erase blocks don't fit stays
 # read only (platform/flashmap).
@@ -135,17 +148,19 @@ script_sha256 = [
 script_words = [0x3B27, 0x3B90, 0x3B57, 0x3B0F]
 
 [light]                    # doc/hw/backlight.md facts 1, 6; board-s75.md facts 45-47, D46
+torch = "w2182"
 boost = "led2"
 interlock = "w2182_flash"  # VBOOST also feeds the flash LED, switched by the W2182's GPIO3
 
 [panel]
-driver = "ssd1286"         # the bsp's LCD0
+driver = "ssd1286"         # for an unknown panel strap, as in the stock (doc/hw/s75-s68-panels.md)
+other_drivers = ["lr38826", "pcf8882"]  # fitted too, chosen by the strap; the bsp's LCD0 is the latter
 backlight = "pmic"
-width = 132                # the bsp's LCD0 doesn't give the size
+width = 132
 height = 176
 
 [adc]
-battery = "M_1"            # 330k/220k divider (doc/research/hardware.md)
+battery = "M_1"            # 330k/220k divider (doc/hw/board-s75.md fact 14)
 
 # Key roles (architecture section 6, "Input"; D20): role = the bsp's key name.
 [keys]
@@ -171,6 +186,16 @@ camera = "CAMERA"
 [card]
 detect = "low"
 detect_needs_power = false
+
+[sleep]                    # doc/hw/clocks.md fact 34
+wake_external = true
+
+[usb]                      # doc/hw/usb.md, "The stock's cable driver and DCD"
+clk48m_div2 = true
+
+[radio]                    # doc/hw/gsm-l1.md fact 28
+tx = "s75"
+
 # Charging (doc/hw/charging.md, D98): enabled once this phone's stock charging is decoded;
 # how its stock writes CHARGE_CONTROL for a current code: "clear_set", a read-modify-write that
 # clears bits, then one that sets them (facts 16, 48), or "value", the whole value once (fact 66).
@@ -189,14 +214,24 @@ curve = [[3452, 1000], [3548, 986], [3613, 971], [3649, 957], [3662, 943], [3681
 	[3999, 171], [4139, 0]]
 cutoff_mv = 3450
 cutoff_floor_mv = 3190
+# The cut-offs' adapting to the drop in transmit bursts (doc/hw/battery.md facts 48-51): the default
+# loaded one, the limits, and by band (900/850, 1800, 1900) the drop expected at the six highest power
+# levels, the one below which the cut-off sinks slowly, and the one from which a drop isn't believed.
+cutoff_loaded_mv = 3350
+cutoff_loaded_max_mv = 3640
+cutoff_min_mv = 3235
+cutoff_max_mv = 4050
+burst_drop = [[249, 226, 185, 150, 125, 96], [173, 129, 121, 102, 92, 60], [172, 147, 124, 106, 94, 80]]
+burst_drop_low = [220, 160, 160]
+burst_drop_max = [380, 280, 255]
 start_min_mv = 3200
 
 # The stock firmware's FFS volumes where the phone keeps them (doc/hw/nor-flash.md, "The stock
 # file system"): a RAM boot mounts them and may program and erase their blocks and nothing else
-# (D38, amended 2026-12-11). ids: what the volume's index holds in the phone's drive table (F14),
-# a record past it stops the phone; records: index slots a block (default 128); first: the block
-# the phone's table lists first, the order of the mount's scan (W4); chunk: the piece size its
-# record 0 gives.
+# (D38). ids: what the volume's index holds in the phone's drive table (F14),
+# a record past it stops the phone; records: index room for each block (default: by size); first:
+# the block the phone's table lists first, the order of the mount's scan (W4); chunk: the piece
+# size its record 0 gives.
 
 # Its two runs as one; the phone's table lists 0xA2000000 first.
 [[stock_ffs]]

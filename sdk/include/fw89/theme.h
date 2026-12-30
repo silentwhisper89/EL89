@@ -1,27 +1,23 @@
 /* SPDX-License-Identifier: MIT */
+/*
+ * The colour schemes (doc/ui/themes.md): the built-in ones and those installed from .7cscheme
+ * files, each with a dark or a light variant or both. The calls and the tokens are 7cmOS's. Most
+ * apps need none of this: the colours of fw89/ui.h and fw89_rgb565() are the scheme's. (SDK 0.72)
+ */
 #pragma once
-#include <stdbool.h>
 
-/* Theme selection (SDK 0.72). A subset of the old 7cmOS theme API: the FW89 scheme, 13
-   built-in 7cmOS schemes and user .7cscheme files from the card or Shared/Downloads. */
+#include <stdbool.h>
+#include <stdint.h>
+
+/* The schemes in display order; an index past the end gives NULL. */
 unsigned fw89_theme_scheme_count(void);
 const char *fw89_theme_scheme_id(unsigned index);
 const char *fw89_theme_scheme_name(unsigned index);
+/* The scheme in use, and whether it is its light variant (light may be NULL). */
 unsigned fw89_theme_selected(bool *light);
-/* Apply the scheme variant and remember it for the next start. 0, or a storage error. */
+/* Shows a variant and keeps the choice: 0, -ENOENT without such a scheme or variant, or the error
+   of reading or saving it. Every screen is built again. */
 int fw89_theme_apply(unsigned index, bool light);
-/* Import a validated .7cscheme file into the phone's theme list. (SDK 0.78) */
-int fw89_theme_import(const char *path);
-
-/* Install a .el89theme pack from the card. */
-int fw89_theme_pack_install(const char *path);
-/* Install to the phone, or to the memory card when CARD is true and it is mounted. (SDK 0.85) */
-int fw89_theme_pack_install_to(const char *path, bool card);
-/* User themes (imported .7cscheme files and installed theme packs), in display order. (SDK 0.85) */
-unsigned fw89_theme_user_count(void);
-/* Delete user theme INDEX: its pack directory or its .7cscheme file. (SDK 0.85) */
-int fw89_theme_user_delete(unsigned index);
-
-/* Global UI animations (SDK 0.84): boot, charging, marquee, cursor. */
-bool fw89_animations_enabled(void);
-int fw89_animations_set(bool on);
+/* A semantic colour of the scheme in use ("list.selection.background") as 0xAARRGGBB: 0, or
+   -ENOENT for an unknown token. */
+int fw89_theme_lookup(const char *token, uint32_t *argb);

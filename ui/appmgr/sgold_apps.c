@@ -3,8 +3,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <platform/board.h>
+#include "ui/build.h"
 #include "ui/core.h"
-#include "fw89_build.h"
 
 static void info_build(fw89_screen *screen) {
 	fw89_title(screen, ui_tr("settings.about"));
@@ -12,7 +12,7 @@ static void info_build(fw89_screen *screen) {
 	static char label[32];
 	platform_board_device(&device);
 	snprintf(label, sizeof(label), "%s • %s", device.model, device.chip);
-	fw89_empty(screen, FW89_ICON_INFO, label, FW89_BUILD_COMMIT);
+	fw89_empty(screen, FW89_ICON_INFO, label, ui_build_commit);
 	fw89_softkeys(screen, NULL, FW89_ICON_NONE, ui_tr("ui.back"));
 }
 
@@ -29,10 +29,10 @@ const struct fw89_app_def *const fw89_app_table[] = {
                 .icon = FW89_ICON_INFO, .create = info_create},
         ENTRY("music", "music.name", MUSIC_NOTES),
         ENTRY("files", "files.name", FOLDER_SIMPLE),
-        ENTRY("browser", "browser.name", GLOBE),
-        ENTRY("j2me", "j2me.name", CARDS),
+        ENTRY("apps", "apps.name", SQUARES_FOUR),
         ENTRY("terminal", "terminal.name", CARET_RIGHT),
         ENTRY("settings", "settings.name", GEAR_SIX),
         ENTRY("pictures", "pictures.name", FILE_IMAGE),
         ENTRY("video", "video.name", PLAY),
         NULL};
+UI_APP_TABLE_FITS;

@@ -11,7 +11,8 @@
  *
  * PV assumes implicit SBR for AAC-LC at 24 kHz and below, so open() decodes the first access
  * units, looks at what the stream really carries, and initialises the decoder again with SBR
- * on or off. The PCM rate is the output rate (doubled when SBR is used).
+ * on or off. The PCM rate is the output rate (doubled when SBR is used). Without PV (arm_codecs.h)
+ * Helix takes an LC stream by its header, an SBR one without its upper half.
  *
  * MP4 edit lists (the encoder's priming and padding) are applied as FFmpeg applies them.
  *
@@ -20,9 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "arm_codecs.h"
 #include "internal.h"
 #include "mp4.h"
-#include "pvmp4audiodecoder_api.h"
 
 #define AAC_MAX_AU       8192
 #define AAC_AU_PAD       16 /* zeros after the access unit, for the bit reader */
@@ -48,7 +49,9 @@
 #endif
 
 struct aac {
+	const struct dec_pvaac *pv; /* held; NULL: none */
 #ifdef FW89_HELIX
+	bool lc; /* open for Helix */
 	bool helix;
 	bool direct;
 	dec_direct_sink raw;
@@ -93,19 +96,30 @@ struct aac {
 	uint8_t in_buf[AAC_IN_BUF];
 };
 
+static void pv_free(struct aac *s) {
+	free(s->mem);
+	s->mem = NULL;
+	if (s->pv)
+		dec_pvaac_close();
+	s->pv = NULL;
+}
+
+static const uint32_t rates[] = {
+        96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+
 static int init_decoder(struct aac *s, bool aac_plus) {
 	memset(&s->ext, 0, sizeof(s->ext));
 	s->ext.outputFormat = OUTPUTFORMAT_16PCM_INTERLEAVED;
 	s->ext.desiredChannels = 2;
 	s->ext.aacPlusEnabled = aac_plus;
-	if (PVMP4AudioDecoderInitLibrary(&s->ext, s->mem) != MP4AUDEC_SUCCESS)
+	if (s->pv->init(&s->ext, s->mem) != MP4AUDEC_SUCCESS)
 		return DEC_ERR_UNSUPPORTED;
 	s->ext.pInputBuffer = s->asc;
 	s->ext.inputBufferCurrentLength = (Int)s->asc_len;
 	s->ext.inputBufferMaxLength = 0;
 	s->ext.inputBufferUsedLength = 0;
 	s->ext.remainderBits = 0;
-	if (PVMP4AudioDecoderConfig(&s->ext, s->mem) != MP4AUDEC_SUCCESS)
+	if (s->pv->config(&s->ext, s->mem) != MP4AUDEC_SUCCESS)
 		return DEC_ERR_UNSUPPORTED;
 	s->aac_plus = aac_plus;
 	return DEC_OK;
@@ -210,7 +224,7 @@ static int decode_block(struct aac *s) {
 	s->ext.pOutputBuffer_plus = &s->out[2048];
 	s->ext.repositionFlag = false;
 	s->ext.transforms = NULL;
-	int e = PVMP4AudioDecodeFrame(&s->ext, s->mem);
+	int e = s->pv->frame(&s->ext, s->mem);
 	uint32_t used = (uint32_t)s->ext.inputBufferUsedLength;
 	s->au_used = used > s->au_len - s->au_used ? s->au_len : s->au_used + used;
 	if (s->blocks_left)
@@ -281,7 +295,7 @@ static long next_frame(struct aac *s) {
 	if (s->helix) {
 		unsigned char *data = s->au_buf;
 		int left = (int)s->au_len;
-		if (s->dsp) {
+		if (s->dsp || s->raw) {
 			uint32_t front = s->pcm.skip < s->spf ? s->pcm.skip : s->spf, keep = s->spf - front;
 			if (s->pcm.total) {
 				uint64_t rest = s->pcm.total > s->pcm.done ? s->pcm.total - s->pcm.done : 0;
@@ -289,8 +303,9 @@ static long next_frame(struct aac *s) {
 			}
 			if (s->raw) {
 				/* Keep the PCM cursor and index for position, preroll and
-				 * seeking. A partial AU cannot represent a sample trim. */
-				bool whole = keep == 1024 && s->blocks_left == 1 &&
+				 * seeking. A partial AU cannot represent a trim at its start.
+				 * At the track's end the encoder's padding plays. */
+				bool whole = !front && s->blocks_left == 1 &&
 				             s->au_len && s->au_len <= 1536;
 				struct dec_direct_granule g = {
 				        .codec = DEC_DIRECT_RAW_AAC, .frames = keep,
@@ -394,17 +409,37 @@ static int settle(struct aac *s) {
 	return DEC_OK;
 }
 
+#ifdef FW89_HELIX
+/* The output format of an LC stream as its AudioSpecificConfig has it. */
+static int settle_lc(struct aac *s) {
+	unsigned rate = (s->asc[0] & 7) << 1 | s->asc[1] >> 7, ch = s->asc[1] >> 3 & 15;
+
+	if (s->asc_len < 2 || s->asc[0] >> 3 != AOT_LC || rate >= sizeof(rates) / sizeof(rates[0]) ||
+	        ch < 1 || ch > 2)
+		return DEC_ERR_UNSUPPORTED;
+	s->rate = rates[rate];
+	s->ch = (uint8_t)ch;
+	s->spf = 1024;
+	s->pcm.buf = s->out;
+	s->pcm.ch = s->ch;
+	return DEC_OK;
+}
+#endif
+
 static int open_common(struct aac *s) {
+	int r = dec_pvaac_open(&s->pv);
+#ifdef FW89_HELIX
+	if (r == DEC_ERR_UNSUPPORTED && s->lc)
+		return settle_lc(s);
+#endif
+	if (r != DEC_OK)
+		return r;
 	/* PV's SBR bit reader fetches two bytes ahead, past the payload buffer that ends its
 	 * state. */
-	s->mem = calloc(1, PVMP4AudioDecoderGetMemRequirements() + 4);
-	if (!s->mem)
-		return DEC_ERR_NOMEM;
-	int r = settle(s);
-	if (r != DEC_OK) {
-		free(s->mem);
-		s->mem = NULL;
-	}
+	s->mem = calloc(1, s->pv->memory() + 4);
+	r = s->mem ? settle(s) : DEC_ERR_NOMEM;
+	if (r != DEC_OK)
+		pv_free(s);
 	return r;
 }
 
@@ -506,8 +541,6 @@ static int m4a_open(void *state, const struct dec_reader *rd, const struct dec_p
 		s->asc_len = s->trk.asc_len;
 	} else {
 		/* MPEG-2 AAC without a decoder config: LC from the sample entry. */
-		static const uint32_t rates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
-		        16000, 12000, 11025, 8000, 7350};
 		unsigned i;
 		for (i = 0; i < 13 && rates[i] != s->trk.sample_rate; i++)
 			;
@@ -526,8 +559,7 @@ static int m4a_open(void *state, const struct dec_reader *rd, const struct dec_p
 	/* Edit list: priming at the start, padding at the end (in output samples). */
 	uint64_t frames = s->aus * s->spf;
 	if (!edit_start(s, frames, &s->start_skip)) {
-		free(s->mem);
-		s->mem = NULL;
+		pv_free(s);
 		return DEC_ERR_CORRUPT;
 	}
 	if (s->trk.edit_duration && s->trk.movie_timescale) {
@@ -539,13 +571,18 @@ static int m4a_open(void *state, const struct dec_reader *rd, const struct dec_p
 	}
 	uint64_t len = s->total ? s->total : frames;
 	s->duration_ms = (uint32_t)(len * 1000 / s->rate);
-	if (s->duration_ms)
-		s->bitrate = (uint32_t)(p->size * 8000 / s->duration_ms);
+	/* Cover art and other tracks don't take up any of an AAC sink's bitrate. */
+	s->bitrate = s->trk.avg_bitrate;
+	if (s->duration_ms) {
+		uint64_t bytes = !s->bitrate && s->trk.media_bytes ? s->trk.media_bytes : p->size;
+		uint64_t file_rate = bytes * 8000 / s->duration_ms;
+		if (!s->bitrate || s->bitrate > file_rate)
+			s->bitrate = (uint32_t)file_rate;
+	}
 	if (s->start_skip / s->spf > AAC_START_AUS) {
 		s->au = s->start_skip / s->spf - preroll(s);
 		if (!mp4_seek_sample(rd, &s->trk, &s->cur, (uint32_t)s->au)) {
-			free(s->mem);
-			s->mem = NULL;
+			pv_free(s);
 			return mp4_read_failed(&s->trk) ? DEC_ERR_IO : DEC_ERR_CORRUPT;
 		}
 	}
@@ -660,6 +697,11 @@ static void adts_seek_au(struct aac *s, uint64_t target) {
 static long aac_seek(void *state, uint32_t ms) {
 	struct aac *s = state;
 	uint64_t sample = (uint64_t)ms * s->rate / 1000 + s->start_skip;
+#ifdef FW89_HELIX
+	/* A sink can't start inside a frame it decodes itself. */
+	if (s->raw)
+		sample -= sample % s->spf;
+#endif
 	uint64_t target = sample / s->spf;
 
 	if (s->aus && target >= s->aus) {
@@ -711,7 +753,7 @@ static void aac_close(void *state) {
 		return;
 	}
 #endif
-	free(((struct aac *)state)->mem);
+	pv_free(state);
 }
 
 #ifdef FW89_HELIX
@@ -724,10 +766,11 @@ static int helix_open(void *state, const struct dec_reader *rd, const struct dec
 		if (dec_pread(rd, b, sizeof(b), p->audio_start) && !memcmp(b, "ADIF", 4))
 			return DEC_ERR_UNSUPPORTED;
 	}
+	s->lc = true;
 	int r = p->format == TAGS_FMT_M4A ? m4a_open(state, rd, p) : adts_open(state, rd, p);
 	if (r != DEC_OK)
 		return r;
-	free(s->mem);
+	pv_free(s);
 	if (s->asc_len < 2 || (s->asc[0] >> 3) != AOT_LC || s->aac_plus || s->spf != 1024 ||
 	        ((s->asc[1] >> 3) & 15) != s->ch || (!s->mp4 && s->h0.raw_blocks != 1))
 		return DEC_ERR_UNSUPPORTED;
@@ -740,36 +783,6 @@ static int helix_open(void *state, const struct dec_reader *rd, const struct dec
 		return DEC_ERR_UNSUPPORTED;
 	}
 	s->helix = true;
-	return DEC_OK;
-}
-
-const struct dec_backend dec_helix_aac = {
-        .name = "helix-aac",
-        .rank = DEC_RANK_ARM,
-        .format = TAGS_FMT_AAC,
-        .state_size = sizeof(struct aac),
-        .open = helix_open,
-        .info = aac_info,
-        .decode = aac_decode,
-        .seek = aac_seek,
-        .close = aac_close,
-};
-
-static int dsp_open(void *state, const struct dec_reader *rd, const struct dec_probe *p) {
-	struct aac *s = state;
-
-	if (!dec_aac_dsp_ready())
-		return DEC_ERR_UNSUPPORTED;
-	int ret = helix_open(state, rd, p);
-	if (ret != DEC_OK)
-		return ret;
-	s->dsp = aac_dsp_new();
-	if (!s->dsp) {
-		AACFreeDecoder(s->mem);
-		s->mem = NULL;
-		return DEC_ERR_NOMEM;
-	}
-	aac_dsp_attach(s->dsp, s->mem, s->ch);
 	return DEC_OK;
 }
 
@@ -790,9 +803,44 @@ static int passthrough(void *state, dec_direct_sink sink, void *ctx, unsigned li
 static int aac_direct(void *state, dec_direct_sink sink, void *ctx) {
 	struct aac *s = state;
 
+	if (sink && !s->dsp)
+		return DEC_ERR_UNSUPPORTED;
 	s->raw = NULL;
-	aac_dsp_direct(s->dsp, sink, ctx);
+	if (s->dsp)
+		aac_dsp_direct(s->dsp, sink, ctx);
 	s->direct = sink != NULL;
+	return DEC_OK;
+}
+
+const struct dec_backend dec_helix_aac = {
+        .name = "helix-aac",
+        .rank = DEC_RANK_ARM,
+        .format = TAGS_FMT_AAC,
+        .state_size = sizeof(struct aac),
+        .open = helix_open,
+        .info = aac_info,
+        .decode = aac_decode,
+        .seek = aac_seek,
+        .close = aac_close,
+        .passthrough = passthrough,
+        .direct = aac_direct,
+};
+
+static int dsp_open(void *state, const struct dec_reader *rd, const struct dec_probe *p) {
+	struct aac *s = state;
+
+	if (!dec_aac_dsp_ready())
+		return DEC_ERR_UNSUPPORTED;
+	int ret = helix_open(state, rd, p);
+	if (ret != DEC_OK)
+		return ret;
+	s->dsp = aac_dsp_new();
+	if (!s->dsp) {
+		AACFreeDecoder(s->mem);
+		s->mem = NULL;
+		return DEC_ERR_NOMEM;
+	}
+	aac_dsp_attach(s->dsp, s->mem, s->ch);
 	return DEC_OK;
 }
 
@@ -834,6 +882,8 @@ const struct dec_backend dec_helix_m4a = {
         .decode = aac_decode,
         .seek = aac_seek,
         .close = aac_close,
+        .passthrough = passthrough,
+        .direct = aac_direct,
 };
 #endif
 

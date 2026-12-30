@@ -6,6 +6,7 @@
 #include <board.h>
 #include <hal/board.h>
 #include <hal/clock.h>
+#include <hal/dma.h>
 #include <hal/sgold.h>
 #include <hal/stm.h>
 #include <hal/usart.h>
@@ -108,6 +109,8 @@ static const struct fw89_board *sgold_generic(const struct hal_board_facts *f, b
 		/* Nothing phone-specific (the S66's battery, light, card) on another phone. */
 		generic.phone = FW89_PHONE_SGOLD;
 		generic.has_card = false;
+		generic.eelite = generic.eefull = 0;
+		generic.speaker_route = FW89_SPEAKER_NONE;
 	}
 	generic_info.active = true;
 	generic_info.unstable = unstable;
@@ -123,12 +126,13 @@ bool hal_sgold_generic(void) {
 }
 
 void hal_sgold_generic_bridge(uint8_t bridge, bool wide, uint8_t panel) {
-	if (!generic_info.active)
+	/* A board with the phone's own model already has its display path. */
+	if (!generic_info.active || generic_info.from == FROM_MODEL)
 		return;
 	generic.bridge = bridge;
 	generic.bridge_wide = wide;
 	generic.panel = panel;
-	generic.panel_name = panel == FW89_PANEL_SSD1286 ? "ssd1286" : generic.panel_name;
+	generic.panel_name = panel == FW89_PANEL_SSD1286 ? "ssd1286" : "lr38826";
 }
 
 void hal_sgold_ram_probed(uint32_t bytes) {
@@ -257,8 +261,8 @@ static bool stable_memory_clock(void) {
 	return (SCU_EBUCLC2 & 0x11) == 0x11 &&
 	       (CGU_CON2 & CGU_CON2_EBU_CLKSEL) == CGU_CON2_EBU_CLKSEL_PLL &&
 	       !(EBU_CON & (EBU_CON_SDCMSEL | EBU_CON_BUSCLK)) &&
-	       EBU_ADDRSEL(1) == 0xA8000041 && EBU_BUSCON(1) == 0x30700200 &&
-	       s66_loader_timing(EBU_SDRMCON(0)) && EBU_SDRMOD(0) == 0x33 &&
+	       s66_ram_window(EBU_ADDRSEL(1)) && EBU_BUSCON(1) == 0x30700200 &&
+	       s66_loader_timing(EBU_SDRMCON(0), EBU_ADDRSEL(1)) && EBU_SDRMOD(0) == 0x33 &&
 	       (EBU_SDRMREF(0) & EBU_SDRMREF_REFRESHC) == 6 &&
 	       EBU_ADDRSEL(4) == 0xA0000011 && EBU_BUSCON(4) == 0x80520637;
 }
@@ -291,9 +295,16 @@ static HAL_RAMFUNC bool phase2_select(bool on, uint32_t base) {
 	return !on;
 }
 
+static bool phase2(bool on) {
+	uint32_t channels = hal_dma_halt();
+	bool ok = phase2_select(on, saved_con0);
+	hal_dma_resume(channels);
+	return ok;
+}
+
 bool hal_s66_set_cpu_mhz(unsigned mhz) {
 	uint32_t mask = CGU_CON2_CPU_DIV | CGU_CON2_CPU_DIV_EN;
-	/* The bridge's 32 kHz clock (hal_s66_bridge_clk32) may be on, as in the stock (2100E122). */
+	/* The bridge's 32 kHz clock (hal_clk32_request) may be on, as in the stock (2100E122). */
 	uint32_t ignore = mask | CGU_CON2_CLK32K_EN;
 	uint32_t old = CGU_CON2;
 	bool fast = CGU_CON1 == 0x00420002;
@@ -302,14 +313,14 @@ bool hal_s66_set_cpu_mhz(unsigned mhz) {
 	        (old & ~ignore) != (0x2000E122 & ~ignore) ||
 	        (!fast && CGU_CON1 != 0x00220002))
 		return false;
-	if (fast && mhz != 208 && !phase2_select(false, saved_con0))
+	if (fast && mhz != 208 && !phase2(false))
 		return false;
 	if (!fast && mhz == 208) {
 		if (CGU_OSC != 0x00030101 || !stable_memory_clock() ||
 		        hal_clock_ahb_hz() != 104000000)
 			return false;
 		saved_con0 = CGU_CON0;
-		if (!phase2_select(true, saved_con0))
+		if (!phase2(true))
 			return false;
 	}
 	uint32_t next = (old & ~mask) | (mhz >= 104 ? 0x100u : mhz == 52 ? 0x1100u : 0x1300u);
@@ -320,7 +331,7 @@ bool hal_s66_set_cpu_mhz(unsigned mhz) {
 	if (CGU_CON2 != next || hal_clock_cpu_hz() != mhz * 1000000u ||
 	        (mhz == 208 && !stable_memory_clock())) {
 		if (mhz == 208)
-			phase2_select(false, saved_con0);
+			phase2(false);
 		CGU_CON2 = old;
 		return false;
 	}
@@ -367,8 +378,8 @@ HAL_RAMFUNC void hal_sgold_clocks(void) {
  * CGU_CON2's divider alone, 0100 for / 1, 1100 for / 2 and 1300 for / 4. 208 MHz is the community
  * PMB8875 patches' (doc/hw/sgold-208-evidence.md): the AHB on phase shifter 2 at 208 MHz with the
  * CPU undivided. At every level the EBU stays on the PLL's 104 MHz, the source hal_sgold_clocks()
- * gave it, so the external bus, SDRAM refresh (SDRMREF) and the NOR burst timings (BUSCON/BUSAP)
- * never change; the DSP, FPI1, FPI2 and fSYS keep their sources too.
+ * gave it. The NOR read profiles below leave SDRAM refresh (SDRMREF) alone.
+ * The DSP, FPI1, FPI2 and fSYS keep their sources too.
  */
 #define PSR_IF      (BIT(7) | BIT(6))
 #define CON2_CPU    (CGU_CON2_CPU_DIV_EN | CGU_CON2_CPU_DIV)
@@ -417,6 +428,16 @@ static void irq_restore(uint32_t psr) {
 	__asm__ volatile("msr cpsr_c, %0" : : "r"(psr) : "memory");
 }
 
+/* As the stock's clock_domain_apply() does it (S66 A082DB18), in one write from the running code. */
+void hal_sgold_ebu_follow_ahb(void) {
+	uint32_t psr = irq_mask();
+
+	if ((CGU_CON1 & CGU_CON1_AHB_CLKSEL) == CGU_CON1_AHB_CLKSEL_PLL &&
+	        (CGU_CON2 & CGU_CON2_EBU_CLKSEL) != CGU_CON2_EBU_CLKSEL_AHB)
+		CGU_CON2 = (CGU_CON2 & ~CGU_CON2_EBU_CLKSEL) | CGU_CON2_EBU_CLKSEL_AHB;
+	irq_restore(psr);
+}
+
 /* The stock's idle routine (A14B78B0): the divider for the wait, the write buffer drained, wait
  * for interrupt, the saved CGU_CON2 back. At 208 MHz the divider's / 4 gives 52 MHz at most. */
 void hal_clock_wait(enum hal_clock_level level, struct hal_clock_wait *out) {
@@ -425,9 +446,11 @@ void hal_clock_wait(enum hal_clock_level level, struct hal_clock_wait *out) {
 	uint32_t want = level_mhz[level < HAL_CLOCK_LEVELS ? level : HAL_CLOCK_208M];
 
 	if (ahb && want < ahb / run) {
+		/* The stocks' limit while DMA runs (doc/hw/sgold-s66-peripherals.md D6). */
+		unsigned most = DMAC_EN_CHAN ? 2 : 4;
 		div = ahb / want;
-		if (div > 4)
-			div = 4;
+		if (div > most)
+			div = most > run ? most : run;
 	}
 	uint32_t low = div == run ? con2 : con2_with(con2, div);
 	uint32_t t0 = STM_TIM0;
@@ -480,14 +503,14 @@ static HAL_RAMFUNC bool sdram_clock_mode(bool sdcmsel) {
 /* The NOR at 208 MHz: profile 0 as the CF75/C75 patches leave it; profile 1 with BFCON's EXTCLOCK
  * one divider step slower, for a burst flash clock that follows the AHB (doc/hw/sgold-s66-clocks.md
  * "208 MHz"). SDRAM keeps its clocks: slower, its refresh would be too. */
-#define EBU_PROFILES 2
+#define EBU_PROFILES 4
 
 static struct {
 	const volatile uint32_t *flash[FLASH_LINES];
 	uint32_t want[FLASH_LINES][8];
 	uint32_t sdrmod[2];
-	uint32_t bfcon;
-	bool sdcmsel;
+	uint32_t bfcon, busap0, buscon0;
+	bool sdcmsel, intel_880d;
 	uint8_t profile, first;
 	struct hal_clock_bus bus;
 } sw HAL_SRAM_NOINIT;
@@ -534,18 +557,19 @@ static HAL_ALWAYS_INLINE void bus_read(struct hal_clock_bus *b) {
 /* NOR through fresh line fills against what they read before the switch; SDRAM by single writes
  * (the D-cache doesn't allocate on a write miss) read back by line fills, then by a cleaned line's
  * burst write; the guard lines around them unchanged. */
-static HAL_ALWAYS_INLINE uint32_t check(uint32_t seed) {
+static HAL_ALWAYS_INLINE uint32_t check(uint32_t seed, unsigned first_word) {
 	uint32_t fault = 0;
 	for (unsigned l = 0; l < FLASH_LINES; l++) {
 		line_invalidate(sw.flash[l]);
-		for (unsigned i = 0; i < 8; i++) {
+		for (unsigned j = 0; j < 8; j++) {
+			unsigned i = (first_word + j) & 7;
 			uint32_t got = sw.flash[l][i];
 			if (got == sw.want[l][i])
 				continue;
-			if (!(fault & HAL_CLOCK_FAULT_FLASH) && !sw.bus.nor_addr) {
-				sw.bus.nor_addr = (uint32_t)(uintptr_t)&sw.flash[l][i];
-				sw.bus.nor_want = sw.want[l][i];
-				sw.bus.nor_got = got;
+			if (!(fault & HAL_CLOCK_FAULT_FLASH) && !sw.bus.nor[sw.bus.profile].addr) {
+				sw.bus.nor[sw.bus.profile].addr = (uint32_t)(uintptr_t)&sw.flash[l][i];
+				sw.bus.nor[sw.bus.profile].want = sw.want[l][i];
+				sw.bus.nor[sw.bus.profile].got = got;
 			}
 			fault |= HAL_CLOCK_FAULT_FLASH;
 		}
@@ -608,8 +632,8 @@ static HAL_RAMFUNC uint32_t nor_slow(void) {
  * The AHB to phase shifter 2 or back to the PLL, in the patches' order: the EBU's clock handshake
  * once (SCU_EBUCLC2, as the SGOLD2 stock before its 208 MHz), EBU_CON's SDCMSEL cleared under the
  * EBUCLC1 handshake and SDRMOD's burst length 1 (all three PMB8875 patches), phase 2 set to 208 MHz
- * and powered, the CPU undivided, then the AHB selector; profile 1 also slows the burst flash
- * clock (nor_slow). Back: the AHB on the PLL, BFCON, phase 2 off, SDRMOD and SDCMSEL as they were.
+ * and powered, the CPU undivided, then the AHB selector; the retries adjust the burst flash timing.
+ * Back: the AHB on the PLL, BFCON and BUSAP0 restored, phase 2 off, SDRMOD and SDCMSEL as they were.
  */
 static HAL_RAMFUNC uint32_t ahb_select_phase2(bool on, unsigned profile) {
 	drain();
@@ -620,6 +644,10 @@ static HAL_RAMFUNC uint32_t ahb_select_phase2(bool on, unsigned profile) {
 			return HAL_CLOCK_FAULT_CGU;
 		if (profile)
 			EBU_BFCON = sw.bfcon;
+		if (profile >= 2 || (profile && sw.intel_880d))
+			EBU_BUSAP(0) = sw.busap0;
+		if (EBU_BUSCON(0) != sw.buscon0 || EBU_BUSAP(0) != sw.busap0 || EBU_BFCON != sw.bfcon)
+			fault |= HAL_CLOCK_FAULT_EBU;
 		CGU_OSC &= ~OSC_PHASE2;
 		for (unsigned n = 0; n < 2; n++)
 			if (!sdram_mode(n, sw.sdrmod[n]))
@@ -630,9 +658,14 @@ static HAL_RAMFUNC uint32_t ahb_select_phase2(bool on, unsigned profile) {
 	}
 	/* Before anything can fail: the way back after a failure writes them. */
 	sw.bfcon = EBU_BFCON;
+	sw.busap0 = EBU_BUSAP(0);
+	sw.buscon0 = EBU_BUSCON(0);
 	sw.sdcmsel = (EBU_CON & EBU_CON_SDCMSEL) != 0;
 	sw.sdrmod[0] = EBU_SDRMOD(0);
 	sw.sdrmod[1] = EBU_SDRMOD(1);
+	/* After a deep sleep it follows the AHB (hal_sgold_ebu_follow_ahb()). */
+	if ((CGU_CON2 & CGU_CON2_EBU_CLKSEL) == CGU_CON2_EBU_CLKSEL_AHB)
+		CGU_CON2 = (CGU_CON2 & ~CGU_CON2_EBU_CLKSEL) | CGU_CON2_EBU_CLKSEL_PLL;
 	if (!(CGU_OSC & CGU_OSC_PLL_BYPASS_N) || !(CGU_STAT & CGU_STAT_LOCK) ||
 	        (CGU_CON1 & CGU_CON1_AHB_CLKSEL) != CGU_CON1_AHB_CLKSEL_PLL ||
 	        (CGU_CON2 & CGU_CON2_EBU_CLKSEL) != CGU_CON2_EBU_CLKSEL_PLL)
@@ -648,10 +681,26 @@ static HAL_RAMFUNC uint32_t ahb_select_phase2(bool on, unsigned profile) {
 	for (unsigned n = 0; n < 2; n++)
 		if (!sdram_mode(n, (sw.sdrmod[n] & ~EBU_SDRMOD_BURSTL) | EBU_SDRMOD_BURSTL_1))
 			return HAL_CLOCK_FAULT_EBU;
-	if (profile) {
+	if (sw.intel_880d && profile) {
+		/* BSP flash_bench L18 profiles for RCR 20CF. Match the burst
+		 * period to the external clock divider, keeping feedback at four.
+		 * Compute these here while NOR reads are unsafe. */
+		if (sw.bfcon != 0x4b43 || sw.busap0 != 0x89321220 || sw.buscon0 != 0xa2520e00)
+			return HAL_CLOCK_FAULT_EBU;
+		uint32_t ap = 0x80801222u | ((profile + 1) << EBU_BUSAP_BURSTC_SHIFT);
+		uint32_t bf = (sw.bfcon & ~EBU_BFCON_EXTCLOCK) | (profile << EBU_BFCON_EXTCLOCK_SHIFT);
+		EBU_BUSAP(0) = ap;
+		EBU_BFCON = bf;
+		if (EBU_BUSAP(0) != ap || EBU_BFCON != bf)
+			return HAL_CLOCK_FAULT_EBU;
+	} else if (profile) {
 		uint32_t fault = nor_slow();
 		if (fault)
 			return fault;
+		/* Other burst banks: extend CS0 address, read and recovery times. */
+		if (profile >= 2)
+			EBU_BUSAP(0) = sw.busap0 | EBU_BUSAP_ADDRC | EBU_BUSAP_AHOLDC |
+			                EBU_BUSAP_WAITRDC | EBU_BUSAP_BURSTC | EBU_BUSAP_RDRECOVC;
 	}
 	uint32_t con0 = (CGU_CON0 & ~CGU_CON0_PHASE2_CONFIG) | PHASE2_208;
 	if ((CGU_OSC & OSC_PHASE2) && CGU_CON0 != con0)
@@ -681,15 +730,18 @@ static HAL_RAMFUNC uint32_t switch_phase2(uint32_t on) {
 	if (!on) {
 		fault = ahb_select_phase2(false, sw.profile);
 		bus_read(&sw.bus);
-		return fault ? fault : check(0x10400001u);
+		return fault ? fault : check(0x10400001u, 0);
 	}
 	for (unsigned l = 0; l < FLASH_LINES; l++) {
 		line_invalidate(sw.flash[l]);
 		for (unsigned i = 0; i < 8; i++)
 			sw.want[l][i] = sw.flash[l][i];
 	}
-	sw.bus.nor_addr = sw.bus.nor_want = sw.bus.nor_got = 0;
-	fault = check(0x10400000u);
+	sw.bus.profile = 0;
+	sw.bus.tried = 0;
+	for (unsigned i = 0; i < EBU_PROFILES; i++)
+		sw.bus.nor[i].addr = sw.bus.nor[i].want = sw.bus.nor[i].got = 0;
+	fault = check(0x10400000u, 0);
 	if (fault) {
 		bus_read(&sw.bus);
 		return fault | HAL_CLOCK_FAULT_BEFORE;
@@ -699,8 +751,11 @@ static HAL_RAMFUNC uint32_t switch_phase2(uint32_t on) {
 		fault = ahb_select_phase2(true, p);
 		bus_read(&sw.bus);
 		sw.bus.profile = (uint8_t)p;
-		if (!fault)
-			fault = check(0x20800000u + p);
+		/* A line fill can start in either half of a burst. Exercise every
+		 * starting word before running code from a new read profile. */
+		unsigned starts = sw.intel_880d ? 8 : 1;
+		for (unsigned i = 0; !fault && i < starts; i++)
+			fault = check(0x20800000u + p + 16 * i, i);
 		if (!fault) {
 			sw.profile = (uint8_t)p;
 			sw.first = (uint8_t)p;
@@ -709,9 +764,14 @@ static HAL_RAMFUNC uint32_t switch_phase2(uint32_t on) {
 		}
 		tried |= fault << (8 * p);
 		uint32_t back = ahb_select_phase2(false, p);
-		if (back || check(0x10400002u))
+		if (back || check(0x10400002u, 0))
 			return fault | HAL_CLOCK_FAULT_BACK;
 		if (fault != HAL_CLOCK_FAULT_FLASH)
+			break;
+		if (p == 2 && !sw.intel_880d)
+			break;
+		if (!sw.intel_880d && p >= 1 && (sw.bfcon != 0x4b43 || sw.busap0 != 0x89321220 ||
+		                 sw.buscon0 != 0xa2520e00))
 			break;
 	}
 	sw.bus.tried = tried;
@@ -729,6 +789,7 @@ static HAL_RAMFUNC __attribute__((naked)) uint32_t on_sram_stack(
 }
 
 static uint32_t run_phase2(bool on) {
+	uint32_t channels = hal_dma_halt();
 	if (on) {
 		/* Code, read-only data and the vectors' neighbourhood: lines the flash serves. */
 		sw.flash[0] = (const volatile uint32_t *)((uintptr_t)hal_clock_run & ~31u);
@@ -737,10 +798,13 @@ static uint32_t run_phase2(bool on) {
 		sw.flash[3] = (const volatile uint32_t *)((uintptr_t)hal_clock_cpu_hz & ~31u);
 		for (unsigned i = 0; i < 32; i++)
 			probe[i] = GUARD;
+		const struct hal_boot_flash_id *die = &hal_board_facts()->die[0];
+		sw.intel_880d = die->vendor == 0x89 && die->device == 0x880d;
 		if (!switched)
 			sw.first = sw.profile = 0;
 	}
 	uint32_t fault = on_sram_stack(on, switch_phase2, sw_stack + SW_STACK);
+	hal_dma_resume(channels);
 	switched = true;
 	return fault;
 }
@@ -801,7 +865,7 @@ uint32_t hal_clock_level_hz(enum hal_clock_level level) {
  * (hal_sgold_start) changes controllers and mode and would destroy the payload.
  * Preserve the BSP layout and use its live-SDRAM handshake. See sgold-startup.md. */
 static HAL_ALWAYS_INLINE bool s66_ram_layout(uint32_t expected) {
-	return EBU_ADDRSEL(1) == 0xA8000041 && EBU_BUSCON(1) == 0x30700200 &&
+	return s66_ram_window(EBU_ADDRSEL(1)) && EBU_BUSCON(1) == 0x30700200 &&
 	       EBU_SDRMCON(0) == expected && EBU_SDRMOD(0) == 0x33 &&
 	       (EBU_SDRMREF(0) & EBU_SDRMREF_REFRESHC) == 6 &&
 	       !(EBU_SDRSTAT(0) & EBU_SDRSTAT_SDRM_BUSY);
@@ -826,13 +890,11 @@ bool hal_s66_ram_ready(const struct fw89_board *board, uint32_t *expected) {
 	uint32_t cpu_hz = hal_clock_cpu_hz(), ebu = EBU_CON;
 	hal_usart0_puts("S66 board=");
 	hal_usart0_puts(board->name);
-	bool ok = report_reg(" hwid", board->hardware_id,
-	        (board->phone == FW89_PHONE_S66 && board->hardware_id == 333) ||
-	                (board->phone == FW89_PHONE_S65 && board->hardware_id == 323) ||
-	                (board->phone == FW89_PHONE_SL65 && board->hardware_id == 324));
-	ok &= report_reg(" ram", board->ram_size, board->ram_size == (8u << 20));
+	/* The hardware ID is 0 on a board that is told by its straps and model name. */
+	bool ok = report_reg(" hwid", board->hardware_id, !hal_sgold_generic());
+	ok &= report_reg(" ram", board->ram_size, board->ram_size == (8u << 20) || board->ram_size == (16u << 20));
 	ok &= report_reg(" cpu_hz", cpu_hz, cpu_hz == 26000000);
-	ok &= report_reg("\r\nS66 chip", chip, (chip & 0xFFFF) == 0x1A05);
+	ok &= report_reg("\r\nS66 chip", chip, (chip & SCU_CHIPID_CHIPD) == board->chip);
 	ok &= report_reg(" osc", osc, !(osc & CGU_OSC_PLL_BYPASS_N));
 	ok &= report_reg(" con1", con1, con1 == 0);
 	ok &= report_reg(" con2", con2, con2 == 0);
@@ -845,10 +907,11 @@ bool hal_s66_ram_ready(const struct fw89_board *board, uint32_t *expected) {
 	/* The handset reads 68 (arbitration fields, apparently the reset value), the emulator 0.
 	 * Only the bus clock divider and SDRAM clock select matter for the switch. */
 	switch_ok &= report_reg(" ebu", ebu, !(ebu & (EBU_CON_SDCMSEL | EBU_CON_BUSCLK)));
-	ok &= report_reg("\r\nS66 cs1", cs1, cs1 == 0xA8000041);
+	ok &= report_reg("\r\nS66 cs1", cs1,
+	        cs1 == (board->ram_size > FW89_BOARD_RAM_SIZE ? S66_RAM_WINDOW_16M : S66_RAM_WINDOW_8M));
 	ok &= report_reg(" bus1", bus1, bus1 == 0x30700200);
 	ok &= report_reg(" cs5", cs5, !(cs5 & 1));
-	ok &= report_reg("\r\nS66 timing", timing, s66_loader_timing(timing));
+	ok &= report_reg("\r\nS66 timing", timing, s66_loader_timing(timing, cs1));
 	ok &= report_reg(" mode", mode, mode == 0x33);
 	ok &= report_reg(" ref", ref, (ref & EBU_SDRMREF_REFRESHC) == 6);
 	ok &= report_reg(" stat", stat, !(stat & EBU_SDRSTAT_SDRM_BUSY));

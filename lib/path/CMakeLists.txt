@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
-# lib/path: POSIX only. Used by the host tests now and by the firmware build (T2.2) later.
+# lib/path: POSIX only. Used by the host tests and the firmware build.
 add_library(fw89_path STATIC
+	src/changed.c
 	src/path.c
 )
 target_include_directories(fw89_path PUBLIC include)

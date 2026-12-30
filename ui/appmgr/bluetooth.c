@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Authorization and PIN entry belong to the system, not the requesting app. */
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <bluetooth/service.h>
@@ -15,9 +16,14 @@ static struct {
 static char completed[18], completed_name[64];
 
 static const char *const modes[] = {
-	"settings.bt_allow_read", "settings.bt_allow_write", "settings.bt_local_name",
-	"settings.bt_reverse_name", "settings.bt_pad", "settings.bt_audio_name"
+	"ui.bt_receive", "settings.bt_allow_read", "settings.bt_allow_write", "settings.bt_local_name",
+	"settings.bt_reverse_name", "settings.bt_pad", "settings.bt_audio_name", "settings.bt_speaker_name"
 };
+
+/* The bluetooth_answer mode of entry I of modes[]. */
+static unsigned allowed(unsigned i) {
+	return i == BT_AUDIO + 1 ? BT_SPEAKER : i ? BT_BROWSE + i - 1 : BT_RECEIVE;
+}
 
 static void build(fw89_screen *s) {
 	fw89_title(s, ui_tr(prompt.pin_entry ? "settings.bt_pin" : "ui.bt_request"));
@@ -76,7 +82,7 @@ static bool key(fw89_screen *s, const struct fw89_key *k) {
 			return true;
 		if (accept && prompt.pin_entry && !prompt.used)
 			return true;
-		unsigned mode = prompt.paired && !prompt.pin_entry ? BT_BROWSE + prompt.mode : BT_PAIR_ONLY;
+		unsigned mode = prompt.paired && !prompt.pin_entry ? allowed(prompt.mode) : BT_PAIR_ONLY;
 		int rc = bluetooth_answer(prompt.id, mode, accept ? prompt.pin : NULL);
 		if (rc && rc != -ENOENT)
 			ui_error_show(ui_tr(rc == -ENOSPC ? "settings.bt_full" : "settings.bt_invalid"));
@@ -126,6 +132,7 @@ fw89_screen *ui_bt_screen(void) {
 }
 
 uint32_t ui_bt_tick(void) {
+	uint32_t next = ui_receive_tick();
 	char peer[18];
 	bool paired, enabled;
 	unsigned id = bluetooth_offer(peer, &paired, &enabled);
@@ -157,5 +164,5 @@ uint32_t ui_bt_tick(void) {
 		else
 			ui_show_front();
 	}
-	return enabled ? 300 : UI_TICK_NONE;
+	return enabled ? 300 : next;
 }

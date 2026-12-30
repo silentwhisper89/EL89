@@ -49,6 +49,8 @@ struct fw89_timer {
 static fw89_app the_app;
 static struct fw89_timer *timers[8];
 static void (*sheet_chosen)(fw89_screen *s, int index); /* of the last sheet */
+static char sheet_title[64];
+static char empty_line[64];
 
 void *fw89_app_data(fw89_app *a) {
 	return a->data;
@@ -92,6 +94,12 @@ void fw89_screen_pop(fw89_screen *s) {
 	free(s);
 }
 
+fw89_screen *fw89_screen_first(fw89_app *a, const struct fw89_screen_def *def, void *ctx) {
+	while (a->top)
+		fw89_screen_pop(a->top);
+	return fw89_screen_push(a, def, ctx);
+}
+
 void fw89_list(fw89_screen *s, unsigned count, int kind, fw89_row_fn row, unsigned focus) {
 	(void)kind;
 	(void)focus;
@@ -101,7 +109,7 @@ void fw89_list(fw89_screen *s, unsigned count, int kind, fw89_row_fn row, unsign
 
 void fw89_empty(fw89_screen *s, uint16_t icon, const char *line, const char *hint) {
 	(void)icon;
-	(void)line;
+	snprintf(empty_line, sizeof(empty_line), "%s", line ? line : "");
 	(void)hint;
 	s->empty = true;
 }
@@ -116,8 +124,8 @@ void fw89_softkeys(fw89_screen *s, const char *left, uint16_t centre, const char
 void fw89_sheet(fw89_screen *s, const char *title, const char *const *items, unsigned count,
         unsigned focus, void (*chosen)(fw89_screen *s, int index)) {
 	sheet_chosen = chosen;
+	snprintf(sheet_title, sizeof(sheet_title), "%s", title ? title : "");
 	(void)s;
-	(void)title;
 	(void)items;
 	(void)count;
 	(void)focus;
@@ -133,12 +141,14 @@ void fw89_title_data(fw89_screen *s, const char *title) {
 	(void)title;
 }
 
+static char last_error[64];
 void fw89_error(const char *text) {
-	(void)text;
+	snprintf(last_error, sizeof(last_error), "%s", text);
 }
 
+static __attribute__((unused)) char last_toast[64];
 void fw89_toast(const char *text, uint16_t icon) {
-	(void)text;
+	snprintf(last_toast, sizeof(last_toast), "%s", text);
 	(void)icon;
 }
 
@@ -183,4 +193,9 @@ static inline void fire_timers(void) {
 			fw89_timer_stop(t);
 		fn(ctx);
 	}
+}
+
+void fw89_screen_style(fw89_screen *s, unsigned flags) {
+	(void)s;
+	(void)flags;
 }

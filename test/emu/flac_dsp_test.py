@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Acceptance run of the DSP FLAC decoder (T5.1d, doc/audiod-decoders.md "FLAC on the DSP").
+"""Acceptance run of the DSP FLAC decoder (doc/audiod-decoders.md "FLAC on the DSP").
 
 EL71 and E71 enable DSP FLAC. S75 and S68 keep the ARM decoder. The fixtures are
 test/fixtures/audio/gen.sh's FLAC streams and a 1 kHz sine at 44.1 kHz stereo, in /data/flac.
@@ -26,7 +26,7 @@ Second instance, /data/fw89var/fw89-test.cfg with `audio.dsp_decoders = 0`:
 
   test/emu/flac_dsp_test.py [--board el71|e71] [--base FULLFLASH] [--name N] [--no-build]
 
-Exits 77 (skipped) without a fullflash. Report: build/<board>-debug/flac-dsp-test/report.json.
+Exits 77 (skipped) without a fullflash. Report: build/<board>/flac-dsp-test/report.json.
 """
 import argparse
 import hashlib
@@ -59,7 +59,7 @@ GAP_MAX_MS = 5.0
 PURITY_MIN = 0.98  # per 20 ms window; 0.93 is a 100-sample jump, 0.996 a single sample
 TIME_FIXTURE = 'flac_16_44k_st.flac'
 SINE_PAD_S = 0.25  # silence before and after, so two plays are apart in the capture
-FIXTURE_VERSION = 2  # bump when the sine or the selection changes
+FIXTURE_VERSION = 3  # bump when the sine, the selection or the test settings change
 DECODE = re.compile(r'decode: backend=(\S+) us=(\d+) dsp_frames=(\d+) dsp_refused=(\d+) '
                     r'dsp_us=(\d+) dsp_run_us=(\d+) slices=(\d+) max_slice_us=(\d+)')
 FLAC_INFO = re.compile(r'dsp-info: flac available=(\d) frames=(\d+) refused=(\d+) slices=(\d+) '
@@ -67,8 +67,11 @@ FLAC_INFO = re.compile(r'dsp-info: flac available=(\d) frames=(\d+) refused=(\d+
 
 
 def run(cmd, **kw):
-    print('+', ' '.join(str(c) for c in cmd), flush=True)
-    return subprocess.run([str(c) for c in cmd], cwd=ROOT, check=True, **kw)
+    # Relative paths: newlib's semihosting takes 255 bytes of arguments, few in a worktree.
+    cmd = [str(c.relative_to(ROOT) if isinstance(c, Path) and c.is_relative_to(ROOT) else c)
+           for c in cmd]
+    print('+', ' '.join(cmd), flush=True)
+    return subprocess.run(cmd, cwd=ROOT, check=True, **kw)
 
 
 def emu(*args, capture=False):
@@ -103,6 +106,9 @@ def fixtures(work):
     shutil.rmtree(work, ignore_errors=True)
     gen, flac = work / 'gen', work / 'data/flac'
     flac.mkdir(parents=True)
+    # The DSP decodes and plays directly on the phone's own outputs only when told to.
+    (work / 'data/fw89var').mkdir()
+    (work / 'data/fw89var/fw89-test.cfg').write_text('audio.dsp_decoders = 2\n')
     run(['bash', GEN, gen], stdout=subprocess.DEVNULL)
     for f in sorted(gen.glob('flac_*.flac')):
         shutil.copy(f, flac / f.name)
@@ -128,7 +134,7 @@ def flac_bps(path):
 def flash(a, data):
     """The image with DATA in /data, next to DATA; emu.py copies it when an instance starts."""
     out = data.with_name(f'{data.name}-flash.bin')
-    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
          '--base', Path(a.base).resolve(), '--data-dir', data, '--no-samples', '--out', out])
     return out
 
@@ -367,13 +373,13 @@ def main():
         print(f'flac_dsp_test: skipped: set {key} or --base')
         sys.exit(77)
     if not a.no_build:
-        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board, '--debug'])
+        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
         if not (HOST / 'CMakeCache.txt').exists():
             run(['cmake', '-S', ROOT / 'test/host', '-B', HOST], stdout=subprocess.DEVNULL)
         run(['cmake', '--build', HOST, '--target', 'pcmdec'], stdout=subprocess.DEVNULL)
     elif not PCMDEC.exists():
         sys.exit(f'flac_dsp_test: {PCMDEC.relative_to(ROOT)} is missing (--no-build)')
-    work = ROOT / f'build/{a.board}-debug/flac-dsp-test'
+    work = ROOT / f'build/{a.board}/flac-dsp-test'
     ref = fixtures(work)
     off = work / 'data-off'
     shutil.rmtree(off, ignore_errors=True)

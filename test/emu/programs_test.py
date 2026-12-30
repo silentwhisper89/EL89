@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: MIT
 """Programs and apps from .elf files run from RAM (D111 step 3, fw89/program.h).
 
-Flashes build/<board>-debug/ with the SDK's examples and test/emu/programs/ in /data/bin, boots
+Flashes build/<board>/ with the SDK's examples and test/emu/programs/ in /data/bin, boots
 it and, through the terminal (its debug command mirrors its output to the console) and Files:
   - hello with arguments greets each, echoes a typed line, and Ctrl-C ends it;
   - spin, which loops without calling anything, is forced out by Ctrl-C within a second;
-  - fault null, stack, undef and code (a write to its own code, which is read-only) each end
+  - fault null, stack, undef, code (a write to its own code, which is read-only) and paged (the
+    addresses of a RAM boot's paged section; paging_test.py runs it in one) each end
     with the reason on the terminal and status 128+signal, and the terminal goes on; so does
     fault threads, where a second thread faults while the first one's fault ends the program;
   - huge (24 MiB of data) fails with "not enough memory";
@@ -18,7 +19,7 @@ it and, through the terminal (its debug command mirrors its output to the consol
 No assertion, no unclaimed fault and no "program: ... did not reach its own code" in the run.
 The instance is always stopped; the serial log is build/run/<name>/serial.log.
 
-  test/emu/programs_test.py --board el71 [--name NAME] [--no-build]
+  test/emu/programs_test.py --board el71 [--name NAME] [--no-build] [--update-goldens]
 """
 
 import argparse
@@ -59,9 +60,11 @@ def same_below_status(shot, golden):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 's75', 'c81', 's68', 'c81'))
     p.add_argument('--name', help='emulator instance (default: programs-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
+    p.add_argument('--update-goldens', action='store_true',
+                   help="save counter's screen as the golden instead of comparing it")
     a = p.parse_args()
     board, name = a.board, a.name or f'programs-{a.board}'
     out = ROOT / 'build/check' / f'programs-{board}'
@@ -113,10 +116,11 @@ def main():
         return int(found[-1].group(1)) if found else 0
 
     if not a.no_build:
-        if run([PY, 'tools/fw89.py', 'build', '--board', board, '--debug']).returncode != 0:
+        if run([PY, 'tools/fw89.py', 'build', '--board', board]).returncode != 0:
             sys.exit(f'FAIL {board}: programs: the build failed')
-    gen = {'el71': 'sgold2-240x320', 's75': 'sgold2-132x176', 's68': 'sgold2-132x176'}[board]
-    examples = ROOT / f'build/{gen}-debug/sdk/examples'
+    gen = {'el71': 'sgold2-240x320', 's75': 'sgold2-132x176', 's68': 'sgold2-132x176',
+           'c81': 'sgold2-132x176'}[board]
+    examples = ROOT / f'build/{gen}/sdk/examples'
     roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
     keys = {role: QEMU_KEYS[roles[role]] for role in ('center', 'soft_right')}
     data = Path(tempfile.mkdtemp(prefix='programs-data-'))
@@ -128,7 +132,7 @@ def main():
                 sys.exit(f'FAIL {board}: programs: no {src}')
             shutil.copyfile(src, data / 'bin' / f'{prog}.elf')
         flash = out / 'flash.bin'
-        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
                 '--no-samples', '--out', flash]).returncode != 0:
             sys.exit(f'FAIL {board}: programs: the flash failed (is FW89_FULLFLASH_'
                      f'{board.upper()} set?)')
@@ -164,11 +168,14 @@ def main():
             send('fw89 terminal ctrl-c', r'terminal: OK')
             ok = ok and wait(r'program: spin ended, status 130', start, 5)
             check(ok and clock.elapsed() < 3, 'Ctrl-C forces spin out of its loop')
+            check(wait(r'terminal\| \[ended: 130\]', start, 5), 'the terminal says "[ended: 130]"')
 
             for how, reason, sig in (('null', r'segmentation fault at 00000000', 139),
                                      ('stack', r'stack overflow', 139),
                                      ('undef', r'illegal instruction', 132),
                                      ('code', r'segmentation fault at [0-9a-f]{8}', 139),
+                                     ('paged', r'segmentation fault at a97ff000', 139),
+                                     ('paged-write', r'segmentation fault at a9000000', 139),
                                      # Another thread faults while the first exits.
                                      ('threads', r'segmentation fault at 00000000', 139)):
                 ok, start = term(f'/data/bin/fault.elf {how}', rf'terminal\| fault: {reason}')
@@ -208,8 +215,11 @@ def main():
             emu('key', name, keys['center'])
             phone_sleep(name, 1)
             shot = out / 'counter.png'
-            check(emu('shot', name, shot) and same_below_status(
-                shot, ROOT / f'test/emu/{board}/goldens/programs-counter.png'),
+            golden = ROOT / f'test/emu/{board}/goldens/programs-counter.png'
+            taken = emu('shot', name, shot)
+            if taken and a.update_goldens:
+                shutil.copyfile(shot, golden)
+            check(taken and same_below_status(shot, golden),
                   'counter counts with Centre (goldens/programs-counter.png, below the status bar)')
             emu('key', name, keys['soft_right'])
             check(wait(r'program: counter unloaded', start, 10), 'counter is unloaded when closed')

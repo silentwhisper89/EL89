@@ -1,45 +1,18 @@
-# SGOLD (PMB8875): status and the remaining phones
+# SGOLD phones: what runs where
 
-FW89 runs on the S66 in the emulator. The other x65/x75 phones are not ported; they are the
-open part of D2 and D92. This file lists what is left; the results of the port are in the
-documents it points to.
+FW89 on the phones with the PMB8875 (SGOLD): which models the image knows, what is tested, and where
+each part is described. What these phones lack compared with the SGOLD2 phones is in
+[sgold-parity.md](sgold-parity.md); installing is in [sgold-install.md](sgold-install.md).
 
-## The S66
+One image, `sgold`, serves every model below and finds the phone at start from the
+bootcore's model text, the hardware straps and the flash chip
+([hw/sgold-hwid.md](hw/sgold-hwid.md)). Another PMB8875 phone starts as "detected-generic" on a
+template ([hw/sgold-generic.md](hw/sgold-generic.md)). There is no common executable for PMB8875 and
+PMB8876 ([D92](decisions.md)).
 
-Done in the emulator, 2026-12-13 (D92, D93):
+## Phones
 
-- Images: `sgold-132x176` installed, `--ram` cable boot, the `s66` diagnostic shell, the bare
-  and NSH diagnostics ([development.md](development.md), [ramboot.md](ramboot.md)).
-- Startup and detection, 8 MiB SDRAM, 104 MHz: [hw/sgold-startup.md](hw/sgold-startup.md),
-  [hw/boot-handover.md](hw/boot-handover.md).
-- Storage on the stock's volumes, Erase drives: [hw/sgold-ffs.md](hw/sgold-ffs.md),
-  [hw/sgold-flash.md](hw/sgold-flash.md), D96.
-- DSP, audio and Java in 8 MiB: [spikes/sgold-full.md](spikes/sgold-full.md),
-  [hw/sgold-s66-dsp.md](hw/sgold-s66-dsp.md).
-- Flasher kit, install and restore: [s66-flasher.md](s66-flasher.md),
-  [s66-installation.md](s66-installation.md).
-
-The S66 does not share an executable with the S75 and S68 (D93): the 132×176 kit carries two.
-Only the bare diagnostic is one file for all three ([spikes/sgold-bare.md](spikes/sgold-bare.md)).
-
-Open on the S66:
-
-| Item | Where it stands |
-|---|---|
-| Hardware | Nothing was run on a physical phone; installation, the cable-loader bypass and recovery from an interrupted write are unverified ([s66-installation.md](s66-installation.md), [s66-flasher.md](s66-flasher.md)). |
-| Card | The stock reaches its MMC through the S1D13716; the emulator has no card on PMB8875 ([emu-gaps](emu-gaps/2026-12-13-s66-mmc.md), [hw/sgold-s66-card.md](hw/sgold-s66-card.md)). No card driver, so no card paging (D89). |
-| Charging, power policy, restart | Charging on the S66 and S65 as their stock does, emulator-tested, not yet on hardware ([hw/sgold-s66-charging.md](hw/sgold-s66-charging.md), D120); no low or empty alerts or charge-only mode on SGOLD; power policy and restart otherwise unqualified ([spikes/sgold-full.md](spikes/sgold-full.md), Integration). |
-| Telephony, radio | Messages and the SIM menu are hidden on the S66; GSM layer 1 is not ported to PMB8875. |
-| Audio | Headset detection and output, MIDI, voice routing and simultaneous streams are unqualified ([hw/sgold-s66-power.md](hw/sgold-s66-power.md), [hw/sgold-s66-dsp.md](hw/sgold-s66-dsp.md)). |
-| Browser, Video | Left out of the 8 MiB build; whether they fit is unmeasured. |
-
-## The other SGOLD phones
-
-Since 2026-12-17 the full image (sgold-132x176) carries a board for every SGOLD model of the
-owner's dumps and starts the rest as detected-generic ([hw/sgold-generic.md](hw/sgold-generic.md)).
-`test/emu/sgold_boards.py` (check.sh `sgold-boards`) boots each phone's stock with FW89 installed.
-
-| Phones | SDRAM | Display transport | Panel (visible) | Stock volume map |
+| Phones | SDRAM | Display path | Panel (visible) | Stock volume map |
 |---|---:|---|---|---|
 | S66, S65, SP65, CX65, CX70, M65 | 8 MiB | DIF → Epson S1D13716 | LR38826 (132×176) | a |
 | C75, ME75 | 8 MiB | DIF → Epson S1D13716 | SSD1286 (132×176) | b88 |
@@ -48,26 +21,102 @@ owner's dumps and starts the rest as detected-generic ([hw/sgold-generic.md](hw/
 | SL65 | 8 MiB | DIF → Epson S1D13716 | L2F50250 (130×130) | a |
 | CX75 | 16 MiB | DIF → Epson S1D13732 | PCF8882 (132×176) | b72 |
 | M75 | 16 MiB | DIF → Epson S1D13732 | SSD1286 (132×176) | b72 |
-| SK65, SK65 RU | 16 MiB | Direct serial DIF | LR38826 (132×176) | sk65 |
+| SK65, SK65 RU | 16 MiB | direct serial DIF | LR38826 (132×176) | sk65 |
 
-- The UI is 132×176 on every phone; a smaller panel shows its top-left part
-  ([hw/sgold-small-panels.md](hw/sgold-small-panels.md)).
-- Storage: the stock's own FFS volumes where its table keeps them ([hw/sgold-ffs.md](hw/sgold-ffs.md)
-  facts 4-8), read-only where FW89's NOR driver doesn't write the die (the CF75's Spansion part,
-  the SK65's second die). The S66 pool stays S66-only.
-- Board facts per stock (card, keypad, battery calibration, light): [hw/sgold-board-facts.md](hw/sgold-board-facts.md).
+The image uses the detected panel's visible width and height for LVGL and the SDK
+([small panels](hw/sgold-small-panels.md)). The 130×130 phones use the compact fonts and icons,
+a [three-row main menu](ui/README.md#main-menu) by default and a status bar on the idle screen.
+Every stock's own volumes are used where its partition table keeps them, and written: also on the
+CF75's Spansion part and the SK65's second die ([hw/sgold-flash.md](hw/sgold-flash.md)), where no write
+has run on a phone yet.
 
-Open:
+The S66, S65, SP65, CX75, M75 and SK65 have Bluetooth ([bluetooth.md](bluetooth.md)): file transfer,
+the network to and from a PC or phone, SSH once its [package](pan-ssh.md#the-package) is installed, the app store, and the time from a server. The other ten
+have no controller, so Settings, Files, the app store and the browser leave all of it out.
 
-1. **Battery, charging and sound** outside the S66, S65 and CX70 (emulator only,
-   [hw/sgold-s66-charging.md](hw/sgold-s66-charging.md) "CX70"): powerd refuses (`powerd -19`); the calibration
-   block and EELITE base of every stock are known (sgold-board-facts.md facts 15-20), and every
-   stock's charging data is the S65's (`R65_CHARGE`).
-2. **Panel variants**: the C65 straps also select codes 29 and 2F, the C72 36 and the CF75 37,
-   whose controllers FW89 doesn't drive; the start-up log names the straps read.
-3. **Side keys** of the CX75, M75 and CF75 (stock codes 14 and 15, sgold-board-facts.md).
-4. **Card** on the CX75 and M75 (their stocks drive it through the S1D13732).
-5. Writable storage on the CF75 (AMD command set with the stock's geometry) and the SK65's
-   second die; the Flasher kit and rehearsal for each model ([s66-installation.md](s66-installation.md)).
+Music plays to a Bluetooth headset in stereo, decoded and encoded by the ARM ([bluetooth.md](bluetooth.md)).
+The camera works on 14 of them ([camera.md](camera.md#sgold)); the SP65 and SK65 have none, so the Camera, its
+key and its package are hidden there. The RAM image leaves it out.
+Every one of the 16 phones has a USB device and lends its disk, and the card, to a PC ([usb.md](usb.md)).
 
-Not planned: one executable for PMB8875 and PMB8876 (D93).
+## Tested
+
+| Phone | On hardware | In the emulator |
+|---|---|---|
+| S66 | started from the cable and installed; card detection, power and commands answer, no log shows a card mounted yet | everything FW89 has on SGOLD |
+| CX70 | started; battery readings plausible; charged at 400 mA from a data cable with charging in a test build, never from a wall charger | start, charging, network |
+| S65 | – | start, card, charging, sound, MIDI |
+| The others | – | start, screen, keys, light, battery level, vibrator, sound and switch-off (`test/emu/phone_smoke.py`) |
+
+### Telephony in the emulator
+
+From `scripts/check.sh` ([gsm.md](gsm.md)); the third row by hand (`test/emu/sim_puk_test.py --board s66 --phone
+cx70`, `sim_menu_test.py`). None of the phones has been on a live network.
+
+| Phones | Proven |
+|---|---|
+| S66 | registration with a PIN and without, calls both ways, messages both ways, the network's time, GSM off and on, switch-off with a detach, pages over GPRS, the PUK, the card's menu, its data and messages, fixed dialling, the camera while registered |
+| S66, S65, SP65, CX75, M75, SK65 | with Bluetooth on: sleep between the paging blocks, a message, a call with sound, and the controller's calls in between |
+| CX70, C75, CX75, SK65 | the PIN, the PUK and the card's menu |
+| C75, S65, CX70 | registration with the stock's radio programs; the C75 a call with sound |
+
+The battery's level, charging, the vibrator and sound work on all of them ([hardware
+coverage](hw/coverage.md)). On a phone no board knows, the battery can't be read (powerd answers
+`-19`), and there is no sound.
+
+## Where each part is described
+
+| Part | Document |
+|---|---|
+| Start, straps, SDRAM, clocks | [hw/sgold-startup.md](hw/sgold-startup.md), [hw/sgold-s66-clocks.md](hw/sgold-s66-clocks.md), [hw/boot-handover.md](hw/boot-handover.md) |
+| Flash map, volumes, EXIT | [storage.md](storage.md#flash-maps-of-the-sgold-phones), [hw/sgold-flash.md](hw/sgold-flash.md), [hw/sgold-ffs.md](hw/sgold-ffs.md) |
+| Display, keys, light | [hw/sgold-s66-peripherals.md](hw/sgold-s66-peripherals.md), [hw/sgold-r65-peripherals.md](hw/sgold-r65-peripherals.md), [hw/sgold-sirius.md](hw/sgold-sirius.md), [hw/sgold-sk65.md](hw/sgold-sk65.md) |
+| Board data read from every stock | [hw/sgold-board-facts.md](hw/sgold-board-facts.md), [hw/sgold-stock.md](hw/sgold-stock.md) |
+| Battery, charging | [hw/sgold-s66-power.md](hw/sgold-s66-power.md), [hw/sgold-s66-charging.md](hw/sgold-s66-charging.md) |
+| Sound | [hw/sgold-s66-dsp.md](hw/sgold-s66-dsp.md), [audiod.md](audiod.md), in calls [hw/audio-scripts.md](hw/audio-scripts.md#a-call-on-sgold) |
+| Phone | [hw/gsm-l1-sgold.md](hw/gsm-l1-sgold.md), [gsm.md](gsm.md) |
+| Card | [hw/sgold-s66-card.md](hw/sgold-s66-card.md) |
+| Bluetooth | [hw/bluetooth.md](hw/bluetooth.md#the-sgold-phones), [bluetooth.md](bluetooth.md) |
+
+## Working in the emulator
+
+```sh
+python3 tools/fw89.py build --board sgold            # installed image; adds the console
+python3 tools/fw89.py build --board sgold --ram      # cable image
+python3 tools/fw89.py flash --board s66 --out tmp/s66-full.bin
+python3 tools/emu/emu.py start s66-full --device siemens-s66 --flash tmp/s66-full.bin --rw --serial --sim none
+```
+
+The [vendor resources](../third_party/stock-resources) supply S66 audio, all
+[DSP streams](hw/sgold-s66-dsp.md) and each phone's [routing script](hw/audio-scripts.md#a-call-on-sgold).
+Set `FW89_FULLFLASH_<PHONE>` or `FW89_SGOLD_DUMPS` for stock overrides.
+Use an untouched S66 backup for private install and undo files.
+
+`tools/sgold/full.py --base … --image … --out … --restore …` packs and unpacks a disposable copy and
+checks it. **Never write the flat `.img` or an emulator file to a phone:** both have a hole over the
+stock's volume table and data that the flasher would fill.
+
+Tests run by name:
+`CHECK_BOARDS=s66 CHECK_TESTS="sgold-full sgold-audio sgold-storage sgold-format" scripts/check.sh emu`;
+`scripts/check.sh` lists the others (`sgold-*`).
+
+Small diagnostics for bringing up another board, never installed on a phone:
+
+| Diagnostic | Build | Test |
+|---|---|---|
+| Bare metal, one flash file for the S66, S75 and S68 | `os/bare/build.sh 132x176-bare`; cable: `os/bare/build.sh --ram s66` | `sgold-bare` |
+| NuttX shell over the cable, no flash driver | `fw89.py build --board s66 --config nsh --ram` | `sgold-nsh` |
+| UI shell, flash or cable, with every R65, CX75/M75 and SK65 profile | `fw89.py build --board s66 [--ram]` | `sgold-shell`, `sgold-r65`, `sgold-sirius`, `sgold-sk65` |
+
+`test/emu/sgold_shell.py --profile NAME|r65|sirius|sk|all --all-keys --cycles N` runs one or more
+profiles; each needs its `FW89_FULLFLASH_<PHONE>` ([hw/sgold-stock.md](hw/sgold-stock.md) names the
+versions). `tools/sgold/package.py` makes the disposable flash file; `--board sk65ru` or `sk65`
+picks the SK65's keyboard through a tag after the payload. The SK65's slider is driven with
+`qom-set /machine/peripheral/SLIDER open false|true`. The SL65's is in [hw/sl65-slider.md](hw/sl65-slider.md);
+the emulator has it with `--device siemens-sl65+slider`, without its interrupts
+([emu-gaps](emu-gaps/2026-12-27-sl65-slider.md)).
+
+## Open
+
+1. A first charge from a wall charger on any SGOLD phone
+   ([hw/sgold-s66-charging.md](hw/sgold-s66-charging.md#the-phones)).

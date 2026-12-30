@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The idle screen's END menu in the emulator (doc/ui/README.md, "power-menu"), on one board.
+"""The idle screen's Phone menu in the emulator (doc/ui/README.md, "power-menu"), on one board.
 
-Builds the debug image (unless --no-build), makes a flash from the user's fullflash with UI
+Builds the image (unless --no-build), makes a flash from the user's fullflash with UI
 traces on, boots it with the serial console and checks, each step after the one before:
   menu:    END on the idle screen opens the menu ("ui: shown home+sheet");
   gsm off: once services/telephony reports a registration state, Turn GSM off (the third row)
@@ -40,7 +40,7 @@ IDLE = rb'ui: shown home keys'
 SHEET = rb'ui: shown home\+sheet'
 STATUS = rb'telephony: (searching|unregistered|registered|roaming|pin required) '
 CRASH = re.compile(rb'up_assert|PANIC|ui: FAIL|Assertion failed')
-REPORT = re.compile(rb'telephony: l1 requests [^|\r\n]*\| indications ([^\r\n]*)')
+REPORT = re.compile(rb'telephony: l1 requests [^|\r\n]*\| indications ([^\r\n]*)\r?\n')
 
 
 class Failed(Exception):
@@ -143,7 +143,7 @@ def switch_off(phone):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance name (default: power-menu-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -152,9 +152,9 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'power_menu_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     name = a.name or f'power-menu-{a.board}'
     data = out / f'{name}-data'
     shutil.rmtree(data, ignore_errors=True)
@@ -162,7 +162,7 @@ def main():
     (data / 'fw89var').mkdir()
     (data / 'fw89var' / 'fw89-test.cfg').write_text('trace=1\n')
     flash = out / f'flash-{name}.bin'
-    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board, '--debug',
+    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board,
          '--base', str(Path(base).resolve()), '--data-dir', data, '--out', flash])
     phone = Phone(name, a.board, Path(a.shots))
     failures = []

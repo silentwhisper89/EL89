@@ -13,23 +13,32 @@
  *   clock=HH:MM      fixed clock ("off" for the real one)
  *   date=YYYY-MM-DD  fixed date
  *   lang=en|ru       interface language
- *   theme=dark|light
+ *   theme=dark|light FW89's own colours (Settings has the other schemes)
  *   build=fixed|real fw89_device_info's commit and build date fixed (About's goldens), or real
  *   free=fixed|real  fw89_fs_space gives half of each volume as free (Files' and the switcher's
  *                    goldens: logs written meanwhile moved the figure), or the real figure
  *   audio.*          ignored: audiod's (services/audiod/src/out_dsp.c)
  * Status ("fw89 ui-status KEY=VALUE ..."; batt and charging override powerd's from then on,
  * card storaged's until its next event, play until audiod publishes playback):
- *   batt=0..100  charging=0|1  card=0|1  play=none|paused|playing  locked=0|1  h24=0|1
+ *   batt=0..100|unknown  charging=0|1  card=0|1  play=none|paused|playing  locked=0|1  h24=0|1
+ *   message=0|1  a message came since Messages was opened
+ *   msgfull=0|1  a message waits for room in the mailbox
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include <fw89/settings.h>
+
+#include "../sdk/alarm_time.h"
+#include "../sdk/clock.h"
+#include "../sdk/zone.h"
 #include "ui/core.h"
 
 struct ui_test_cfg ui_test = {.clock_min = -1};
-struct ui_status ui_status = {.battery = 100, .playing = -1, .h24 = true};
+struct ui_status ui_status = {
+        .battery = 100, .playing = -1, .h24 = true, .battery_percent = FW89_PERCENT_INSIDE};
 
 static bool parse_bool(const char *v, bool *out) {
 	if (!strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "yes"))
@@ -115,9 +124,9 @@ static bool set_test(const char *k, const char *v) {
 	}
 	if (!strcmp(k, "theme")) {
 		if (!strcmp(v, "dark"))
-			ui_theme_set(UI_THEME_DARK);
+			ui_theme_show("builtin.fw89/dark");
 		else if (!strcmp(v, "light"))
-			ui_theme_set(UI_THEME_LIGHT);
+			ui_theme_show("builtin.fw89/light");
 		else
 			return false;
 		return true;
@@ -128,20 +137,38 @@ static bool set_test(const char *k, const char *v) {
 static bool set_status(const char *k, const char *v) {
 	int n;
 	if (!strcmp(k, "batt")) {
-		if (!parse_int(v, 0, 100, &n))
+		if (!strcmp(v, "unknown"))
+			n = FW89_BATTERY_UNKNOWN;
+		else if (!parse_int(v, 0, 100, &n))
 			return false;
 		ui_status.battery = (uint8_t)n;
 		ui_power.batt_override = true;
+		return true;
+	}
+	if (!strcmp(k, "percent")) { /* enum fw89_battery_percent */
+		if (!parse_int(v, FW89_PERCENT_OFF, FW89_PERCENT_INSIDE, &n))
+			return false;
+		ui_status.battery_percent = (uint8_t)n;
 		return true;
 	}
 	if (!strcmp(k, "charging")) {
 		ui_power.batt_override = true;
 		return parse_bool(v, &ui_status.charging);
 	}
+	if (!strcmp(k, "alarm-mode"))
+		return parse_bool(v, &ui_power.alarm_mode);
 	if (!strcmp(k, "card"))
 		return parse_bool(v, &ui_status.card);
 	if (!strcmp(k, "locked"))
 		return parse_bool(v, &ui_status.locked);
+	if (!strcmp(k, "usb"))
+		return parse_bool(v, &ui_status.usb);
+	if (!strcmp(k, "message"))
+		return parse_bool(v, &ui_status.message);
+	if (!strcmp(k, "msgfull"))
+		return parse_bool(v, &ui_status.message_full);
+	if (!strcmp(k, "voicemail"))
+		return parse_bool(v, &ui_status.voicemail);
 	if (!strcmp(k, "h24"))
 		return parse_bool(v, &ui_status.h24);
 	if (!strcmp(k, "signal")) {
@@ -157,6 +184,7 @@ static bool set_status(const char *k, const char *v) {
 		                                    "roaming", "pin", "gsm-off"};
 		for (uint8_t i = 0; i < 7; i++) {
 			if (!strcmp(v, names[i])) {
+				ui_status.gsm = true;
 				ui_status.registration = i;
 				return true;
 			}
@@ -177,6 +205,18 @@ static bool set_status(const char *k, const char *v) {
 		if (strlen(v) >= sizeof(ui_status.operator))
 			return false;
 		strcpy(ui_status.operator, v);
+		snprintf(ui_status.network, sizeof(ui_status.network), "%s", v);
+		return true;
+	}
+	/* A _ stands for a space. */
+	if (!strcmp(k, "network") || !strcmp(k, "provider")) {
+		char *to = *k == 'n' ? ui_status.network : ui_status.provider;
+		if (strlen(v) >= sizeof(ui_status.network))
+			return false;
+		strcpy(to, v);
+		for (; *to; to++)
+			if (*to == '_')
+				*to = ' ';
 		return true;
 	}
 	if (ui_call_status_set(k, v))
@@ -231,8 +271,34 @@ uint32_t ui_next_minute_ms(void) {
 	return 60000u - (uint32_t)(ts.tv_sec % 60) * 1000u - (uint32_t)(ts.tv_nsec / 1000000);
 }
 
+int ui_zone_offset(int64_t utc_min) {
+	return zone_offset(&ui_status.zone, utc_min);
+}
+
+int64_t ui_zone_utc(int64_t local_min) {
+	return alarm_utc(local_min, ui_zone_offset);
+}
+
+int64_t ui_utc_min(void) {
+	struct tm day = {.tm_year = ui_test.year - 1900,
+	        .tm_mon = ui_test.mon,
+	        .tm_mday = ui_test.mday,
+	        .tm_hour = 12};
+	return (ui_test.year ? timegm(&day) : time(NULL)) / 60;
+}
+
+void ui_zone_tick(void) {
+	if (zone_follow(&ui_status.zone, ui_utc_min())) {
+		printf("clock: zone %d by its region\n", ui_status.zone.min);
+		ui_clock_zone_changed();
+		ui_setting_event(FW89_SYS_TIMEZONE_MIN);
+		ui_status_changed();
+	}
+}
+
 void ui_now(int *hour, int *min, int *wday, int *mday, int *mon, int *year) {
-	time_t t = time(NULL) + (time_t)ui_status.tz_min * 60;
+	time_t t = time(NULL);
+	t += (time_t)ui_zone_offset(t / 60) * 60;
 	struct tm tm;
 	gmtime_r(&t, &tm);
 	if (ui_test.clock_min >= 0) {

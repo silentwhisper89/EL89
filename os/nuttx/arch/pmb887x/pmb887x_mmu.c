@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Page tables, high vectors and MMU/cache enable (doc/architecture.md section 4, "Memory map at
- * run time", and section 5 step 5; the shape follows the S0.1 spike).
+ * run time", and section 5 step 5).
  *
  * pmb887x_mmu_init() runs once from fw89_os_start() with the MMU and D-cache off and before
  * .data and .bss exist, so it keeps its state on the stack. Everything in the board's
@@ -40,13 +40,11 @@
 #if defined(CONFIG_PMB887X_SGOLD_FULL) && !defined(CONFIG_FW89_RAMBOOT)
 /* S66 mixed MiB pages at the bootcore, EEFULL, EELITE and DSP. */
 #define L2_POOL    7
-#elif defined(CONFIG_PMB887X_SGOLD_FULL)
-/* S66 RAM boot: the MiB holding the first stock FFS sector is split. */
-#define L2_POOL    4
 #else
 #define L2_POOL    3
 #endif
 #define VECTORS_VA 0xFFFF0000u
+#define DEVICES_VA 0xF0000000u
 #define PAGE_SIZE  4096u
 
 static uint32_t g_l1[L1_ENTRIES] __attribute__((aligned(16384), section(".pgtable.l1")));
@@ -172,8 +170,9 @@ void pmb887x_mmu_init(void) {
 
 	uint32_t sctlr;
 	__asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
-	sctlr &= ~(CR_R | CR_A);
-	sctlr |= CR_M | CR_C | CR_I | CR_V | CR_S;
+	sctlr &= ~CR_R;
+	/* A: an unaligned access aborts, as in the stock, instead of moving rotated data. */
+	sctlr |= CR_A | CR_M | CR_C | CR_I | CR_V | CR_S;
 	__asm__ volatile("mcr p15, 0, %0, c1, c0, 0\n\t"
 	                 "nop\n\t"
 	                 "nop"
@@ -210,7 +209,13 @@ static bool in_ram(uint32_t va, uint32_t size) {
 		        va - m->base <= m->size - size)
 			return true;
 	}
+#ifdef CONFIG_PMB887X_SGOLD_DIAG
+	/* The part the image isn't linked for, mapped at start and in the heap. */
+	const uint32_t ram = fw89_board()->ram_size, at = va - CONFIG_RAM_START;
+	return ram > CONFIG_RAM_SIZE && at < ram && size <= ram - at;
+#else
 	return false;
+#endif
 }
 
 /* The small-page entry that maps PA like section entry SECT does. */
@@ -230,6 +235,10 @@ static uint32_t *split(uint32_t va) {
 	if ((*l1 & PMD_TYPE_MASK) == PMD_TYPE_COARSE)
 		return (uint32_t *)(*l1 & PMD_COARSE_TEX_MASK);
 	if ((*l1 & PMD_TYPE_MASK) != PMD_TYPE_SECT)
+		return NULL;
+	/* g_l2dyn is in SDRAM. The code that runs while SDRAM refreshes itself uses device registers, so
+	   their sections stay whole; the SRAM's MiB has its table in g_l2 (doc/sleep.md). */
+	if (va >= DEVICES_VA)
 		return NULL;
 	for (unsigned i = 0; i < L2_DYN; i++) {
 		if (g_l2dyn_used & (1u << i))
@@ -407,8 +416,8 @@ void memprot_unmap(uint32_t va, size_t size) {
 	__asm__ volatile("mcr p15, 0, %0, c7, c5, 0" : : "r"(0) : "memory");
 }
 
-/* Flash memprot_flash_cache() made cached at run time (the SGOLD's apps area, once the storage
- * knows the layout): a code bank from then on. */
+/* Flash memprot_flash_cache() made cached at run time (the apps area, once the storage knows where
+ * it lies): a code bank from then on. */
 #define CACHED_FLASH 4
 static struct {
 	uint32_t start, end;
@@ -468,7 +477,7 @@ static void merge_same(uint32_t va) {
 	g_l2dyn_used &= ~(1u << idx);
 }
 
-/* Flash mapped uncached (the SGOLD's data banks, where its apps area lies): already writable. */
+/* Flash mapped uncached (the data banks, where an apps area may lie): already writable. */
 static bool in_uncached_flash(uint32_t va, uint32_t size) {
 	for (size_t i = 0; i < g_pmb887x_nmap; i++) {
 		const struct pmb887x_map *m = &g_pmb887x_map[i];
@@ -525,6 +534,44 @@ void memprot_flash_close(uint32_t addr, size_t size) {
 	flash_pages(addr, size, false);
 }
 
+/* Pages of flash in a data bank: cached and read-only, or uncached and writable again. Whole MiB
+ * change their section, so that only the range's two ends may need a page table. */
+static int recache(uint32_t addr, uint32_t size, bool cached) {
+	irqstate_t flags = up_irq_save();
+	unsigned need = 0, free = 0;
+	for (uint32_t va = addr; va < addr + size; va = (va | (SECTION_SIZE - 1)) + 1)
+		need += (g_l1[va >> 20] & PMD_TYPE_MASK) == PMD_TYPE_SECT &&
+		        ((va & (SECTION_SIZE - 1)) || addr + size - va < SECTION_SIZE);
+	for (unsigned i = 0; i < L2_DYN; i++)
+		free += !(g_l2dyn_used & (1u << i));
+	if (need > free) {
+		up_irq_restore(flags);
+		return -ENOMEM;
+	}
+	dacr(DACR_MANAGER);
+	for (uint32_t va = addr; va < addr + size;) {
+		uint32_t *l1 = &g_l1[va >> 20];
+		if (!(va & (SECTION_SIZE - 1)) && addr + size - va >= SECTION_SIZE &&
+		        (*l1 & PMD_TYPE_MASK) == PMD_TYPE_SECT) {
+			*l1 = va | section_flags(cached ? PMB887X_ROM_CACHED : PMB887X_RAM_UNCACHED);
+			clean_line(l1);
+			va += SECTION_SIZE;
+			continue;
+		}
+		uint32_t *pte = &split(va)[(va >> 12) & 0xFF];
+		*pte = va | page_flags(cached ? PMB887X_ROM_CACHED : PMB887X_RAM_UNCACHED);
+		clean_line(pte);
+		va += PAGE_SIZE;
+		if (!(va & (SECTION_SIZE - 1)) || va == addr + size)
+			merge_same(va - PAGE_SIZE);
+	}
+	drain_and_flush_tlb();
+	dacr(DACR_CLIENT);
+	up_irq_restore(flags);
+	invalidate_lines(addr, size);
+	return 0;
+}
+
 int memprot_flash_cache(uint32_t addr, size_t size) {
 	if (!size || ((addr | size) & (PAGE_SIZE - 1)) || addr + size < addr)
 		return -EINVAL;
@@ -536,32 +583,34 @@ int memprot_flash_cache(uint32_t addr, size_t size) {
 		slot++;
 	if (slot == CACHED_FLASH)
 		return -ENOMEM;
-	irqstate_t flags = up_irq_save();
-	unsigned need = 0, free = 0;
-	for (uint32_t mib = addr >> 20; mib <= (addr + size - 1) >> 20; mib++)
-		need += (g_l1[mib] & PMD_TYPE_MASK) == PMD_TYPE_SECT;
-	for (unsigned i = 0; i < L2_DYN; i++)
-		free += !(g_l2dyn_used & (1u << i));
-	if (need > free) {
-		up_irq_restore(flags);
-		return -ENOMEM;
-	}
-	dacr(DACR_MANAGER);
-	for (uint32_t off = 0; off < size; off += PAGE_SIZE) {
-		uint32_t *l2 = split(addr + off);
-		uint32_t *pte = &l2[((addr + off) >> 12) & 0xFF];
-		*pte = (*pte & PTE_SMALL_TEX_MASK) | PTE_TYPE_SMALL | PTE_CACHEABLE | PTE_BUFFERABLE |
-		       PTE_SMALL_AP_UNO_SRO;
-		clean_line(pte);
-	}
-	for (uint32_t mib = addr >> 20; mib <= (addr + size - 1) >> 20; mib++)
-		merge_same(mib << 20);
+	int ret = recache(addr, size, true);
+	if (ret)
+		return ret;
 	g_cached_flash[slot].start = addr;
 	g_cached_flash[slot].end = addr + size;
-	drain_and_flush_tlb();
-	dacr(DACR_CLIENT);
-	up_irq_restore(flags);
-	invalidate_lines(addr, size);
+	return 0;
+}
+
+int memprot_flash_data(uint32_t addr, size_t size) {
+	if (!size || ((addr | size) & (PAGE_SIZE - 1)) || !in_code_banks(addr, size))
+		return -EINVAL;
+	return recache(addr, size, false);
+}
+
+int memprot_flash_uncache(uint32_t addr, size_t size) {
+	if (!size || ((addr | size) & (PAGE_SIZE - 1)) || !in_cached_flash(addr, size))
+		return -EINVAL;
+	unsigned slot = 0;
+	while (addr < g_cached_flash[slot].start || addr >= g_cached_flash[slot].end)
+		slot++;
+	if (addr + size != g_cached_flash[slot].end)
+		return -EINVAL;
+	int ret = recache(addr, size, false);
+	if (ret)
+		return ret;
+	g_cached_flash[slot].end = addr;
+	if (addr == g_cached_flash[slot].start)
+		g_cached_flash[slot].start = g_cached_flash[slot].end = 0;
 	return 0;
 }
 

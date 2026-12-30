@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 #
-# Builds the bare-metal images on os/bare until T2.2's build replaces this script.
+# Builds the bare-metal images on os/bare.
 # Usage:
-#   os/bare/build.sh 132x176-bare                  shared flash diagnostic (S66/S75/S68)
+#   os/bare/build.sh 132x176-bare                  shared flash diagnostic (S66/S75/S68/C81)
 #   os/bare/build.sh --ram s66                     S66 cable diagnostic, 8 MiB
-#   os/bare/build.sh el71|s75                      the first light of task T1.3:
+#   os/bare/build.sh el71|e71|s75|s68|c81              the first light:
 #                                                  build/<board>/fw89-bare.elf and .img
-#   os/bare/build.sh [--name NAME] el71|s75 haltest SUITE.c...
-#                                                  the HAL test program of task T2.3 with the
+#   os/bare/build.sh [--name NAME] el71|e71|s75|s68|c81 haltest SUITE.c...
+#                                                  the HAL test program with the
 #                                                  given suites, in that order:
 #                                                  build/<board>/NAME.elf and .img (default
 #                                                  NAME haltest)
 #   os/bare/build.sh --ram el71|s75 haltest SUITE.c...  the same as a RAM-boot payload, for the
 #                                                  suites in ram_suites only:
 #                                                  build/<board>-ram/haltest.elf and .bin
-#   os/bare/build.sh --ram el71|s75                the first light as a RAM-boot payload for the
+#   os/bare/build.sh --ram el71|e71|s75|s68|c81        the first light as a RAM-boot payload for the
 #                                                  bsp's boot.sh (doc/ramboot.md):
 #                                                  build/<board>-ram/fw89-bare.elf and .bin;
 #                                                  it stops serving the PMIC watchdog after
@@ -107,27 +107,28 @@ cflags=(-mcpu=arm926ej-s -marm -mfloat-abi=soft -std=c17 -O2 -g -ffreestanding -
 # and for the HAL tests in test/hal/, which check register state.
 # boardgen's directory comes before the bsp's gen/, which has a board.h of its own.
 gsm=third_party/siegsm
+python3 tools/prepare_libnor.py "$gen"
 hal_inc=(-Ihal/include -I"$gen" -Ihal/regs -Ithird_party/bsp/lib/gen)
 os_inc=(-Ihal/include -I"$gen")
 test_inc=("${hal_inc[@]}" -Ios/bare -Iplatform/include -I"$gsm/include" -Iplatform/gsm
-	-Iplatform/power -Iplatform/dsp -Itest/hal)
+	-Iplatform/power -Iplatform/dsp -Itest/hal -I"$gsm/platform/gsm-l1" -I"$gsm/platform/gsm-l1/sgold2")
 
 hal_src=(hal/src/boot/head.S hal/src/boot/boot.c hal/src/boot/wdt.c hal/src/boot/clock.c
 	hal/src/boot/ebu.c hal/src/boot/flash_id.S hal/src/boot/flash_otp.S
 	hal/src/boot/hwid.c hal/src/board/board_detect.c hal/src/board/board_match.c
-	hal/src/stm/stm.c hal/src/usart/usart.c hal/src/usart/bt_uart.c
+	hal/src/stm/stm.c hal/src/usart/usart.c hal/src/usart/bt_uart.c hal/src/gpio/clk32.c
 	hal/src/vic/vic.c hal/src/dif/dif.c hal/src/dif/w2182.c hal/src/w2182/w2182_chip.c
 	hal/src/dma/dma.c
 	hal/src/w2182/w2182_seq.c hal/src/i2c/i2c.c
 	hal/src/light/light.c hal/src/gpio/gpio.c hal/src/keypad/keypad.c hal/src/dsp/dsp.c
 	hal/src/pmic/pmic.c hal/src/pmic/pmic_audio.c hal/src/pmic/pmic_charger.c
-	hal/src/pmic/pmic_type.c
+	hal/src/pmic/pmic_common.c hal/src/pmic/pmic_type.c
 	hal/src/rtc/rtc.c hal/src/adc/adc.c hal/src/mmci/mmci.c
-	hal/src/{tpu/tpu,sccu/sccu,rf/rf,rf/rf_bright,afc/afc,sim/sim}.c "$gen/board.c")
+	hal/src/{tpu/tpu,sccu/sccu,rf/rf,rf/rf_channels,rf/rf_bright,afc/afc,sim/sim}.c "$gen/board.c")
 # platform/sim, the SIM card's protocol on hal/sim, for the sim suite, with the governor it asks
 # for the clock (platform/cpu): the platform sources of the bare build, compiled with the platform
 # headers instead of the registers.
-platform_src=("$gsm"/platform/sim/{card,pps}.c platform/cpu/cpu.c platform/cpu/cpu_policy.c
+platform_src=("$gsm"/platform/sim/{card,pps,sim_info}.c platform/cpu/cpu.c platform/cpu/cpu_policy.c
 	platform/gsm/siegsm_{os,cpu,simhw}.c platform/accessory/accessory.c)
 platform_inc=(-Ihal/include -Iplatform/include -I"$gsm/include" -Ithird_party/sieeeprom/include)
 # The Layer 1 suite replaces the PCM player, which normally dispatches its DSP commands.

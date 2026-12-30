@@ -36,6 +36,8 @@ enum tags_format {
 	TAGS_FMT_AMR,
 	TAGS_FMT_AMR_WB,
 	TAGS_FMT_MIDI, /* Standard MIDI File: title (the first track's name) and duration */
+	TAGS_FMT_SRT,  /* the stock phones' tone format (doc/hw/srt.md): duration */
+	TAGS_FMT_IMY,
 	TAGS_FMT_COUNT
 };
 
@@ -150,6 +152,17 @@ int tags_read(const struct tags_io *io, const struct tags_options *opt, struct t
 /* Convenience wrappers over pread(2). */
 int tags_read_fd(int fd, const struct tags_options *opt, struct tags *out);
 int tags_read_path(const char *path, const struct tags_options *opt, struct tags *out);
+
+/* Whether a file of this name (a path or its last part) plays as sound in this build. */
+enum tags_sound {
+	TAGS_SOUND_NO,
+	TAGS_SOUND_MUSIC,
+	TAGS_SOUND_TONE, /* MIDI: a ringtone, not in the library */
+	TAGS_SOUND_LOOK, /* tags_sound_only() tells: a tone or subtitles, sound or a video */
+};
+enum tags_sound tags_sound_name(const char *name);
+/* The file is one of the stock's tones (.srt), or an MP4 or 3GP without a picture track. */
+bool tags_sound_only(const char *path);
 
 const char *tags_format_name(enum tags_format format);
 

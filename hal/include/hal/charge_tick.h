@@ -30,13 +30,26 @@ uint32_t hal_charge_tick_hz(void);
  * edge, as the stock re-arms its timer.
  */
 void hal_charge_pulse(unsigned int on, unsigned int off);
+/*
+ * How the SGOLD stocks' pulses differ (doc/hw/sgold-s66-charging.md fact 15), set once before the first pulse.
+ * off_first: every hal_charge_pulse() with an off phase starts it at the next tick, whatever the
+ * level was. every (0 never): once in so many ticks an off phase shorter than rest ticks lasts rest,
+ * which leaves the battery a moment without current.
+ */
+void hal_charge_pulse_form(bool off_first, unsigned int rest, unsigned int every);
 /* Stops the pulses and leaves PM_CHARGE_UC high or low, in one step. */
 void hal_charge_pulse_stop(bool high);
+/* A crash: the pulses stop and PM_CHARGE_UC goes low, if FW89 has driven it (doc/hw/pmic.md fact 38), and
+   stays low until the reset, whatever is asked for after it.
+   True when it was high. */
+bool hal_charge_crash_stop(void);
 
 /*
  * Battery conversions in the tick's interrupt, before it switches the level, so each one ends
  * the tick it measures. Slot k of a lap of lap ticks converts when bit k of mask is set; the tick
  * counts slots from its start. on false: none. The mask is copied.
+ * The tick is as long as a GSM frame, so a tick that meets a transmit burst would meet every one:
+ * after such a sample one tick is 2 ms short, which moves the next samples out of the burst.
  */
 #define HAL_CHARGE_LAP_MAX 96u
 void hal_charge_tick_sampling(const uint32_t *mask, unsigned int lap, bool on);
@@ -45,8 +58,10 @@ struct hal_charge_sample {
 	uint32_t tick;      /* the tick whose end it measured */
 	uint16_t normal, inverted;
 	int16_t err;        /* 0, or the conversion's errno (-EBUSY: a thread was converting) */
-	bool level;         /* PM_CHARGE_UC was high during the tick */
-	uint32_t since_off; /* ticks since the last falling edge at the sample; UINT32_MAX none */
+	bool level;         /* in a pulse: PM_CHARGE_UC was high during the tick */
+	bool burst;         /* a transmit burst overlapped the conversion (hal_tpu_transmitting()) */
+	uint32_t since_off; /* ticks since PM_CHARGE_UC last fell, after a pulse or a steady current;
+	                       0 while it is high; UINT32_MAX never high */
 };
 
 /* Takes up to max queued samples, oldest first; *lost gets those dropped since the last call. */

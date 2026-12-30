@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Keypad acceptance run (doc/tasks/T3.3-keypad.md) in the emulator.
+"""Keypad acceptance run (doc/hw/keypad.md) in the emulator.
 
-Builds FW89's debug image (tools/fw89.py build --debug: the debug commands, services/init) and a
+Builds FW89's image (tools/fw89.py build: the debug commands, services/init) and a
 flash from the user's fullflash, and boots it in the emulator's ONLINE startup scenario (END held
 for the first 5 s, as a phone switched on with END). As early as the console answers, it turns on
 `fw89 key-log`, waits --settle seconds for the hold to end, then presses every key of the board's
@@ -208,9 +208,9 @@ def check_end_at_start(lines, failures):
 def check(a, base):
     failures = []
     board = a.board
-    out = ROOT / 'build' / f'{board}-debug'
+    out = ROOT / 'build' / board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', board])
     flashmap = out / 'gen/flashmap.json'
     flash = out / 'flash-test-keylog.bin'
     run([FW89IMG, 'build-flash', '--flashmap', flashmap, '--base', base,
@@ -271,7 +271,7 @@ def check(a, base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: keypad-keylog-<board>)')
     p.add_argument('--settle', type=float, default=6,

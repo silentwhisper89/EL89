@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -44,7 +45,10 @@
 #include "java/java.h"
 #include "java_internal.h"
 #include "inflate.h"
+#include "keyscan.h"
+#include "output_rate.h"
 #include "path_text.h"
+#include "siemens_property.h"
 #include "vm_heap.h"
 #include "vm_report.h"
 #include "stock_version.h"
@@ -63,7 +67,7 @@ extern void interpreter_jazelle_throw_ArrayIndexOutOfBoundsException(void);
    InterpreterSkeleton). Nothing clears it when the slice ends. */
 extern void *_primordial_sp;
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 #if !FW89_VM_PRODUCT
 /* The VM's own report of an internal error (phoneME's utilities/Debug.cpp), by its C++ name:
    it prints it and hits its BREAKPOINT. */
@@ -80,19 +84,16 @@ static struct {
 	bool stopped; /* stop_vm() ran */
 	bool exited; /* JVMSPI_Exit was called: a fatal error, the VM cannot go on */
 	int exit_code;
+	bool live; /* a CLDC program: its output is announced while it runs. Nobody reads a MIDlet's. */
+	struct java_output_rate output;
 } running;
 
-#define BODY_STACK_BYTES (JAVA_VM_STACK_BYTES + 64u * 1024u) /* the VM's frames and its own */
-
-/* The free memory and the largest hole while a block of BYTES is held. */
-static struct java_heap_room heap_probe(size_t bytes) {
-	void *block = malloc(bytes);
-	if (!block)
-		return (struct java_heap_room){0};
-	struct mallinfo mi = mallinfo();
-	free(block);
-	return (struct java_heap_room){.free_bytes = mi.fordblks, .largest = mi.mxordblk};
+static void output(const char *s, size_t n) {
+	java_output_write(s, n);
+	running.output.fresh = running.live;
 }
+
+#define BODY_STACK_BYTES (JAVA_VM_STACK_BYTES + 64u * 1024u) /* the VM's frames and its own */
 
 #define NATIVE_SAMPLE_MS 250
 static size_t native_low; /* the run's least free native memory seen */
@@ -111,7 +112,11 @@ static bool siemens_platform;
 static int run(const jchar *classpath, const char *main, bool midlet, char *argv[]) {
 	int code;
 
-	size_t heap = midlet ? java_heap_capacity(BODY_STACK_BYTES, heap_probe) : JAVA_HEAP_BYTES;
+	size_t heap = JAVA_HEAP_BYTES;
+	if (midlet)
+		heap = java_heap_capacity(BODY_STACK_BYTES, heap_probe);
+	else if (!heap_probe(heap).free_bytes)
+		heap = 0;
 	if (!heap) {
 		static const char message[] = "Not enough memory to start Java. Close other apps.\n";
 		java_output_write(message, sizeof(message) - 1);
@@ -170,8 +175,13 @@ static int run(const jchar *classpath, const char *main, bool midlet, char *argv
 	code = JVM_CleanUp();
 	if (running.stop)
 		code = -EINTR;
-	else if (running.exited)
-		code = running.exit_code;
+	else {
+		if (running.exited)
+			code = running.exit_code;
+		/* The program's own: a negative one would be an errno of vm_run()'s. */
+		if (code < 0)
+			code = code & 0xff ? code & 0xff : 1;
+	}
 	return code;
 }
 
@@ -210,7 +220,7 @@ struct vm_body {
 	int code;
 };
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 /* The VM prints a character at a time; the console gets whole lines, so that other threads'
    lines (the telephony stack's log) never land inside one. */
 static char console_line[128];
@@ -251,7 +261,7 @@ static void jazelle_fatal(int reason, uint32_t lr) {
 	abort(); /* not under vm_run(): there is nothing to go back to */
 }
 
-/* The run uses Jazelle: the CPU has it (or a debug image, whose emulator runs exercise the
+/* The run uses Jazelle: the CPU has it (or a application image, whose emulator runs exercise the
    switch's way without it), JAVA_JAZELLE_FILE is there and JAVA_NOJAZELLE_FILE is not. */
 static bool jazelle_wanted(void) {
 #ifdef FW89_SGOLD_FULL
@@ -260,7 +270,7 @@ static bool jazelle_wanted(void) {
 #endif
 	if (access(JAVA_JAZELLE_FILE, F_OK) != 0 || access(JAVA_NOJAZELLE_FILE, F_OK) == 0)
 		return false;
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	return true;
 #else
 	return jazelle_present();
@@ -313,7 +323,7 @@ static int guarded(void *(*fn)(void *), struct vm_body *body, pthread_t *thread)
 	}
 	pthread_join(*thread, NULL);
 	vm_armed = false;
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	console_flush(); /* a last line without its newline */
 #endif
 	return vm_ended ? body->code : -EIO;
@@ -325,9 +335,9 @@ void vm_stop(void) {
 }
 
 void JVMSPI_PrintRaw(const char *s, int length) {
-	java_output_write(s, (size_t)length);
-#ifdef FW89_DEBUG
-	/* Debug images also log what the VM says: its error reports stop the phone, and the
+	output(s, (size_t)length);
+#ifdef FW89_DIAGNOSTICS
+	/* Application images also log what the VM says: its error reports stop the phone, and the
 	 emulator tests expect a program's lines on the console. */
 	for (int i = 0; i < length; i++) {
 		console_line[console_len++] = s[i];
@@ -358,6 +368,7 @@ static const char *const java_properties[][2] = {
 	   midp20.jar (phoneME patch 0008). */
 	{"javax.microedition.io.Connector.protocolpath.fallback", "fw89"},
 	{"microedition.profiles", "MIDP-2.0"},
+	{"microedition.jtwi.version", "1.0"},
 	/* MIDP lets it be null, but stock jars build their locale from it (Blog2Go). */
 	{"microedition.locale", "en-US"},
 	{"microedition.io.file.FileConnection.version", "1.0"},
@@ -370,15 +381,6 @@ static const char *const java_properties[][2] = {
 	{"supports.audio.capture", "false"},
 	{"supports.video.capture", "false"},
 	{"supports.recording", "false"},
-	/* The stock phones' folders, as "file:///" + the value: their FFS is FW89's /data. */
-	{"com.siemens.mp.systemfolder.pictures", "0:/Pictures/"},
-	{"com.siemens.mp.systemfolder.pictures.frames", "0:/Pictures/Frames/"},
-	{"com.siemens.mp.systemfolder.pictures.icons", "0:/Pictures/Icons/"},
-	{"com.siemens.mp.systemfolder.ringingtone", "0:/Sounds/"},
-	{"com.siemens.mp.systemfolder.videos", "0:/Videos/"},
-	{"com.siemens.mp.systemfolder.misc", "0:/Misc/"},
-	{"com.siemens.mp.systemfolder.java.games", "0:/Games/"},
-	{"com.siemens.mp.systemfolder.java.applications", "0:/Java/"},
 };
 
 /* The stock phones give their 15-digit IMEI, and stock games parse it without a null check
@@ -413,20 +415,21 @@ char *JVMSPI_GetSystemProperty(const char *name) {
 		snprintf(text, sizeof(text), "SIE-%s/%s", model, java_stock_version(model));
 		return text;
 	}
-	if (strcmp(name, "com.siemens.OSVersion") == 0)
-		return (char *)java_stock_version(stock_model());
 	/* The stock's spelling, and the only one phoneME's ISO 8859-1 fast path takes. */
 	if (strcmp(name, "microedition.encoding") == 0)
 		return "ISO8859_1";
 	if (strcmp(name, "microedition.hostname") == 0)
 		return "fw89";
-	if (strcmp(name, "com.siemens.IMEI") == 0)
-		return java_imei();
 	for (size_t i = 0; i < sizeof(java_properties) / sizeof(java_properties[0]); i++) {
 		if (strcmp(name, java_properties[i][0]) == 0)
 			return (char *)java_properties[i][1];
 	}
-	return NULL;
+	if (strncasecmp(name, "com.siemens.", 12) != 0)
+		return NULL;
+	const struct java_locale locale = java_locale_get();
+	const struct siemens_phone phone = {.imei = java_imei(), .version = java_stock_version(stock_model()),
+	        .language = locale.russian ? "ru" : "en", .h24 = !locale.h12};
+	return (char *)siemens_property(name, &phone);
 }
 
 void JVMSPI_SetSystemProperty(const char *name, const char *value) {
@@ -438,10 +441,6 @@ void JVMSPI_FreeSystemProperty(const char *value) {
 	(void)value;
 }
 
-/* Everything Java is waiting. The VM's own timer may want the thread back in timeout ms
-   (-1: no limit); a MIDlet's event loop that waits in getEvent() is unblocked by its event or
-   its deadline; a stop request or an event wakes the wait. The VM's scheduler is checked
-   again before the VM runs on. */
 /* JVM_Stop() between two time slices. It is meant for native code, where the stack of a Java
    thread runs on top of the slice's: with _primordial_sp set it switches back to the frame the
    slice saved there, which is gone once JVM_TimeSlice() has returned (the phone then branched
@@ -454,7 +453,7 @@ static void stop_vm(void) {
 }
 
 static void take_stop(void) {
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	if (hang_test) {
 		/* As native code that does not return would: javad finds the run stuck, and it ends
 		   afterwards. */
@@ -466,10 +465,13 @@ static void take_stop(void) {
 	stop_vm();
 }
 
+/* After every time slice. The VM's own timer may want the thread back in timeout ms
+   (-1: no limit); a MIDlet's event loop that waits in getEvent() is unblocked by its event or
+   its deadline; a stop request or an event wakes the wait. */
 void JVMSPI_CheckEvents(JVMSPI_BlockedThreadInfo *blocked_threads, int blocked_threads_count,
         jlong timeout) {
 	midp_events_check(blocked_threads, blocked_threads_count);
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	if (fatal_test) {
 		/* With the VM started, as a damaged one would: the guard ends the run, and the
 		   clean-up is tried afterwards. */
@@ -490,6 +492,15 @@ void JVMSPI_CheckEvents(JVMSPI_BlockedThreadInfo *blocked_threads, int blocked_t
 	long ms = midp_next_deadline();
 	if (timeout >= 0 && (ms < 0 || timeout < ms))
 		ms = timeout;
+	if (running.output.fresh) {
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		long due = java_output_due(&running.output, now.tv_sec * 1000LL + now.tv_nsec / 1000000);
+		if (due == 0)
+			java_output_notify(running.bus);
+		else if (ms < 0 || due < ms)
+			ms = due;
+	}
 	/* The wait ends by itself at least every second: a deadline the VM keeps to itself
 	   must not be missed. */
 	if (ms < 0 || ms > 1000)
@@ -507,8 +518,8 @@ void JVMSPI_CheckEvents(JVMSPI_BlockedThreadInfo *blocked_threads, int blocked_t
 static void report(const char *class_name, int class_len, const char *message) {
 	char line[160];
 	vm_report_line(line, sizeof(line), class_name, class_len, message);
-	java_output_write(line, strlen(line));
-	java_output_write("\n", 1);
+	output(line, strlen(line));
+	output("\n", 1);
 }
 
 int JVMSPI_HandleUncaughtException(const int isolate_id, const char *exception_class_name,
@@ -527,21 +538,33 @@ int JVMSPI_HandleOutOfMemory(const int isolate_id, const int limit, const int re
         const int used, const int alloc_size, const int flags, int *exit_code) {
 	char line[160];
 	(void)isolate_id;
+	(void)flags;
+	(void)exit_code;
 	snprintf(line, sizeof(line), "Out of memory: limit %d reserve %d used %d asked %d\n", limit,
 	        reserve, used, alloc_size);
-	java_output_write(line, strlen(line));
-	if ((flags & JVMSPI_LAST_THREAD) && (flags & JVMSPI_ABORT)) {
-		*exit_code = 1;
-		return JVMSPI_ABORT;
-	}
+	output(line, strlen(line));
 	/* We have freed no Java memory. RETRY just collects the same live objects forever,
 	   preventing the VM from returning to the host for a stop. Let the thread handle
-	   OutOfMemoryError instead (the default action in ObjectHeap::handle_out_of_memory). */
+	   OutOfMemoryError instead (the default action in ObjectHeap::handle_out_of_memory): games
+	   catch it. One that doesn't ends in JVMSPI_HandleUncaughtException(). */
 	return JVMSPI_IGNORE;
 }
 
+/* The VM (patch 0027), before it takes a class from the first jar of the class path. */
+int jvm_fw89_suite_class(const char *name, int len) {
+	return java_suite_class(name, (size_t)len);
+}
+
+void vm_prepare(void) {
+	memset(&running, 0, sizeof(running));
+	midp_events_clear();
+	java_suite_classes_clear();
+}
+
 int vm_run(struct bus *bus, const char *path, const char *main) {
-	/* The jar's path and FW89's MIDP classes after it. */
+	/* FW89's MIDP classes come before the jar's: a suite can't replace the platform's (MIDP 2.0),
+	   and games bring empty copies of the vendors' APIs that would. jvm_fw89_suite_class() names
+	   the exceptions. */
 	jchar classpath[JAVA_PATH_MAX + sizeof(JAVA_MIDP_JAR) + 2];
 	char cp[sizeof(classpath) / sizeof(classpath[0])];
 	char suite[40];
@@ -559,14 +582,11 @@ int vm_run(struct bus *bus, const char *path, const char *main) {
 		code = -ENAMETOOLONG;
 		goto out;
 	}
-	strcpy(suite, base);
-	if (n > 4 && strcmp(suite + n - 4, ".jar") == 0)
-		suite[n - 4] = 0;
+	snprintf(suite, sizeof(suite), "%.*s", (int)java_suite_len(base), base);
+	midp_set_suite(midlet ? suite : "", midlet ? path : "");
 
-	if (midlet) {
-		midp_set_suite(suite);
-		snprintf(cp, sizeof(cp), "%s;%s", path, JAVA_MIDP_JAR);
-	}
+	if (midlet)
+		snprintf(cp, sizeof(cp), "%s;%s", JAVA_MIDP_JAR, path);
 	else
 		snprintf(cp, sizeof(cp), "%s", path);
 	if (strlen(cp) >= sizeof(classpath) / sizeof(classpath[0])) {
@@ -575,10 +595,9 @@ int vm_run(struct bus *bus, const char *path, const char *main) {
 	}
 	java_path_utf16(cp, classpath);
 
-	memset(&running, 0, sizeof(running));
 	running.bus = bus;
-	midp_events_clear();
-#ifdef FW89_DEBUG
+	running.live = !midlet;
+#ifdef FW89_DIAGNOSTICS
 	/* A file named "trace" in JAVA_OWN_DIR switches on the VM's trace of the classes and the
 	   jars it loads; the debug console shows it (JVMSPI_PrintRaw). */
 #if !FW89_VM_PRODUCT
@@ -647,6 +666,7 @@ int vm_run(struct bus *bus, const char *path, const char *main) {
 		        (unsigned long)st.spills, (unsigned long)st.nulls, (unsigned long)st.bounds);
 	}
 	midp_files_close();
+	midp_vibra_stop();
 	midp_midi_stop();
 	floor_running(false);
 out:
@@ -654,5 +674,6 @@ out:
 	vm_last_ms = (uint32_t)(end.tv_sec - start.tv_sec) * 1000u + end.tv_nsec / 1000000u -
 	        start.tv_nsec / 1000000u;
 	java_output_notify(bus);
+	vm_prepare();
 	return code;
 }

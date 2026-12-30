@@ -27,12 +27,16 @@ struct fw89_store_item {
 	const char *name, *version, *bundle, *missing;
 	const char *title; /* friendly name, English (files: their package's), or NULL */
 	int kind, state;
+	uint16_t icon; /* an app's, from its struct fw89_app_def, or FW89_ICON_NONE */
+	bool hidden;   /* not in the Apps menu (FW89_HIDDEN) */
+	bool system;   /* a library that the firmware itself opens (codecs, fonts, T9, icon packs) */
 	uint32_t size;      /* in the apps area */
 	uint32_t code_size; /* code and read-only data */
 	uint32_t hot_size;  /* hot code, in RAM while open */
 	uint32_t data_size; /* variables, in RAM while open */
 	unsigned files;     /* FW89_STORE_FILES: how many */
 	bool open;          /* running (or a library of something running) */
+	bool memory;        /* run from its file, not installed: gone at a restart */
 	bool flasher_only;  /* in flash the phone doesn't write: only the flasher replaces it */
 };
 
@@ -55,31 +59,87 @@ struct fw89_store_pin {
 	unsigned count;
 	void **addrs;
 	void (*changed)(bool open);
+	/* With a single requested export, optionally accept an older name instead.
+	 * Supply two address slots. Only the matching one will be non-NULL. */
+	const char *fallback;
 };
 int fw89_store_pin(const struct fw89_store_pin *pin);
 /* Whether the phone has an apps area (none in a RAM boot). */
 bool fw89_store_available(void);
-/* Installed packages, libraries and bundles' files, by name. */
+/* Installed packages, libraries and bundles' files, by name, and those in memory
+ * (FW89_STORE_JOB_RUN), which hide installed ones of the same name. */
 int fw89_store_count(void);
 int fw89_store_item(int index, struct fw89_store_item *out);
 /* The friendly name (fw89/package.h FW89_TITLE, English), into OUT: of a package or
- * module as fw89_store_uninstall names it, of an installed file under /app, or of an .elf or a
+ * module as fw89_store_uninstall names it, of an installed file under /app, or of a module's file or a
  * .pkg89 elsewhere (read from the file). 0, or -ENOENT for none: show the name then. */
 int fw89_store_title(const char *what, char *out, size_t len);
+/* About how much of the apps area the module or .pkg89 at PATH takes once installed, or 0: its
+ * package doesn't say. */
+uint32_t fw89_store_needs(const char *path);
 /* The index of NAME (a program, app or library), or -ENOENT. */
 int fw89_store_find(const char *name);
+/* NAME is installed. Without the ordered walk of fw89_store_find, so a screen can ask for every tile.
+ * True while packages are written, when nobody can tell. */
+bool fw89_store_has(const char *name);
+/* First ready UI module by name that declares this extension. */
+bool fw89_store_handler(const char *ext, char *name, size_t len);
 /* Requirement K of item INDEX: 1 with the provider and its minimum version, 0 past the last. */
 int fw89_store_requires(int index, unsigned k, char *provider, size_t plen, char *min, size_t mlen);
+/* The K-th library that item INDEX links to or opens while it runs: 1, or 0 past the last ("core" is
+ * among them). */
+int fw89_store_library(int index, unsigned k, char *name, size_t len);
+
+/*
+ * What a user sees as one thing (sdk/src/store_packages.c), of the items above: a package with its
+ * programs, libraries and files. A library that another package uses too is one of its own while its
+ * package has an app or a program, since it stays when that is uninstalled.
+ */
+#define FW89_STORE_PARTS 16
+struct fw89_store_package {
+	char name[32];   /* the package's, or such a library's */
+	char target[40]; /* for fw89_store_uninstall and its job: "NAME.pkg89", "NAME.so" */
+	char title[64];  /* the friendly name, or NAME */
+	char version[16];
+	char app[32];    /* the app or program that opening it runs, "" for libraries */
+	char users[96];  /* the titles of the packages that use its libraries, "A, B" */
+	char missing[32];
+	int kind, state; /* of that app or program, else FW89_MODULE_LIBRARY or FW89_STORE_FILES; the first
+	                  * state of its parts that isn't READY */
+	uint16_t icon;
+	uint32_t size; /* in the apps area, all its parts */
+	bool system, open, memory, flasher_only; /* of any of its parts */
+	uint8_t parts, part[FW89_STORE_PARTS];   /* the items' numbers; more than those aren't listed */
+};
+/* All of them, those with an app or a program first, then by title, in *OUT (free it; NULL to count
+ * them only): how many, 0 while a job runs, or -ENOMEM. */
+int fw89_store_packages(struct fw89_store_package **out);
+/* The one of this name, else the one that has a module of it: 0, -ENOENT or -ENOMEM. */
+int fw89_store_package(const char *name, struct fw89_store_package *out);
+/* An uninstall's line WHY with TITLE for the name of TARGET in front: "Java uninstalled", not "j2me ...".
+ * In OUT, which it returns. */
+const char *fw89_store_titled(const char *title, const char *target, const char *why, char *out, size_t len);
+/* Nothing needs it: no app or program, no other package and not the firmware. */
+bool fw89_store_unused(const struct fw89_store_package *p);
+
 /* Bytes free and in all of the apps area. */
 void fw89_store_space(uint32_t *free_bytes, uint32_t *total);
 
-/* Installs an .elf (one module) or a .pkg89 (a zip of modules and share/ files, one bundle named
- * after the file). 0 or a negative errno, with a line for the user in WHY either way. */
+/* Installs an .elf or .so (one module) or a .pkg89: a zip of modules and share/ files, one bundle
+ * named after the file, or one of packages, each installed as itself. A failure among those leaves
+ * the ones before it installed. 0 or a negative errno, with a line for the user in WHY either way. */
 int fw89_store_install(const char *path, char *why, size_t len);
 /* Uninstalls package NAME ("NAME.pkg89", or a bare NAME a package has: its modules, its libraries
- * no other package uses, its files), else module NAME ("NAME.elf": with an app or a program go
+ * no other package uses, its files), else module NAME ("NAME.elf", "NAME.so": with an app or a program go
  * its bundle's libraries nothing else uses). */
 int fw89_store_uninstall(const char *name, char *why, size_t len);
+/* What an uninstall of library NAME, or of a package NAME of libraries only, would leave without
+ * it: how many modules, their packages whole, and in LIST their apps' names, "A, B, C". 0 for
+ * anything else. FW89_STORE_JOB_UNINSTALL_USERS uninstalls them with it. UI thread. */
+unsigned fw89_store_users(const char *name, char *list, size_t len);
+/* The text of the question before an uninstall of NAME: those users and what is closed first.
+ * Returns fw89_store_users'. */
+unsigned fw89_store_uninstall_text(const char *name, char *text, size_t len);
 
 /*
  * The two calls above keep the store, in the caller's thread, for as long as the flash takes:
@@ -89,7 +149,7 @@ int fw89_store_uninstall(const char *name, char *why, size_t len);
  * job runs, the other calls answer at once as if nothing were installed (count 0, -ENOENT, -EBUSY
  * for a program or /app), so that no thread waits for the flash.
  *
- * A job first closes every installed app and program that runs (D111, owner 2026-12-19): an app
+ * A job first closes every installed app and program that runs (D111): an app
  * as the switcher closes it, a console program as Ctrl-C stops it, then it waits up to 10 s for
  * them to be unloaded ("Couldn't close X" and nothing written if one isn't). FW89's own apps are
  * not installed and are never closed. Then what in the image still holds an installed library is
@@ -100,7 +160,28 @@ int fw89_store_uninstall(const char *name, char *why, size_t len);
  * A confirmation of a write says so with fw89_store_close_note; the
  * terminal names what it closed and stopped (fw89_store_job_closed).
  */
-enum fw89_store_job_kind { FW89_STORE_JOB_INSTALL, FW89_STORE_JOB_UNINSTALL, FW89_STORE_JOB_RELINK };
+enum fw89_store_job_kind {
+	FW89_STORE_JOB_INSTALL,
+	FW89_STORE_JOB_UNINSTALL,
+	FW89_STORE_JOB_RELINK,
+	FW89_STORE_JOB_UNINSTALL_USERS, /* with fw89_store_users */
+	/* Loads the .pkg89 at PATH into memory without installing it, or "PATH\nNAME" package NAME of
+	 * a collection: it is then as if installed, before one that is, until the phone restarts or
+	 * it is uninstalled. A library it needs that isn't there comes from the collection or from
+	 * <library>.pkg89 in the file's folder. Works without an apps area (a RAM boot). It closes only
+	 * what runs of that package. */
+	FW89_STORE_JOB_RUN,
+	FW89_STORE_JOB_UPDATE, /* fw89_release_run only */
+};
+/* The program or app of the last FW89_STORE_JOB_RUN that worked, and its FW89_MODULE_*; "" when it
+ * had only libraries. It runs by path: /app/bin/<name>. */
+const char *fw89_store_ran(int *kind);
+/* The packages with an app or a program in the collection at PATH, in *OUT (free it): how many, 0
+ * for a file that isn't a collection, or a negative errno. */
+struct fw89_store_member {
+	char name[32], title[48];
+};
+int fw89_store_members(const char *path, struct fw89_store_member **out);
 /* Starts a job on PATH (an install) or NAME (an uninstall): 0, -EBUSY while another runs, or
  * -ENOMEM. */
 int fw89_store_job_start(int kind, const char *arg);
@@ -123,3 +204,9 @@ int fw89_store_run(fw89_screen *s, int kind, const char *arg,
         void (*done)(fw89_screen *s, int ret, const char *why));
 /* On successful start, the job owns this temporary file and removes it even if S closes. */
 int fw89_store_install_temporary(fw89_screen *s, const char *path);
+/* Install a downloaded .pkg89 into the apps area. On success the job owns ram->data. */
+struct fw89_download_buffer;
+int fw89_store_install_ram(
+        fw89_screen *s, const struct fw89_download_buffer *ram, const char *title);
+/* A job of fw89_store_run() goes on. UI thread. */
+bool fw89_store_running(void);

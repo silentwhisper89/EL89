@@ -2,18 +2,33 @@
 /*
  * The SCCU's sleep (hal/sccu.h), from doc/hw/clocks.md "SCCU sleep": the set-up of fact 34, the
  * reference measurement of facts 28 and 41, the idle task's mode 3 of fact 29 and the routine of
- * facts 31-33, in the stock's order and with its values.
+ * facts 31-33, in the stock's order and with its values. The SGOLD's routine is in sccu_sgold.c, its
+ * set-up and its idle task differ as doc/hw/sgold-sleep.md says ("sleep fact N" here).
  */
 #include <stdint.h>
 
 #include <board.h>
+#ifdef FW89_BOARD_CPU_PMB8875
+#define FW89_REGS_PMB8875
+#endif
 #include <pmb887x.h>
+#include <hal/board.h>
 #include <hal/clock.h>
 #include <hal/os.h>
+#include <hal/rtc.h>
 #include <hal/sccu.h>
 #include <hal/stm.h>
 
 #include "../hal-internal.h"
+
+/* An operand of the asm below. */
+#define R(name) "%[" #name "]"
+#include "sccu_steps.h"
+#ifdef FW89_BOARD_CPU_PMB8875
+#include <hal/sgold.h>
+
+#include "sccu_sgold.h"
+#endif
 
 #define PSR_IF (BIT(7) | BIT(6))
 
@@ -28,60 +43,65 @@ _Static_assert(HWWAKEUP == 0x00010700 && HWWAKEUP_S75 == 0x00011700, "fact 34's 
 #define REF_POS_VALID BIT(23)
 #define REF_OUT_MIN   0x10u
 
-/* Register offsets for the asm below (the bsp's pmb8876_regs.h). */
-#define CGU_OSC_OFF        0xA0
-#define CGU_CON1_OFF       0xA8
-#define CGU_CON2_OFF       0xAC
-#define CGU_STAT_OFF       0xB0
-#define CGU_SRC_OFF        0xCC
-#define SCCU_TDMINI_OFF    0x14
-#define SCCU_SLPCTRL_OFF   0x1C
-#define SCCU_SCCTRL_OFF    0x2C
-#define SCCU_CLKSTA_OFF    0x40
-#define SCCU_WAKE_SRC_OFF  0xA0
-#define TPU_SRC0_OFF       0xF8
+static bool stick;
 
-/* The routine's flag: the EL71's D-cache steps (fact 31). */
-#define FLAG_DCACHE 1
+#ifdef FW89_BOARD_CPU_PMB8875
+/* The ITCM, where hal/src/boot/head.S put it; nothing else uses it. */
+#define ITCM      ((volatile uint32_t *)0x01000000)
+#define ITCM_SIZE 0x2000u
+/* The type of the RF part among the straps (sgold-hwid.md fact 4). */
+#define STRAP_RF BIT(5)
 
-/* Bits as plain numbers for the asm, checked against the bsp's. */
-#define N_SELFREN   0x1000
-#define N_SELFRENST 0x800
-#define N_SELFREX   0x400
-#define N_SELFREXST 0x200
-#define N_SLPEN     0x2
-#define N_SLPSTP    0x8
-#define N_GSMCLK    0x2
-#define N_CPUCLK    0x1
-#define N_UCSLP     0x1
-#define N_UCWUP     0x2
-#define N_SRE       0x1000
-#define N_SRR       0x2000
-#define N_CLRR      0x4000
-#define N_PLLUP     0x1
-#define N_BYPN      0x100
-#define N_LOCK      0x2000
-_Static_assert(N_SELFREN == EBU_SDRMREF_SELFREN && N_SELFRENST == EBU_SDRMREF_SELFRENST &&
-                       N_SELFREX == EBU_SDRMREF_SELFREX && N_SELFREXST == EBU_SDRMREF_SELFREXST,
-        "EBU_SDRMREF");
-_Static_assert(N_SLPEN == SCCU_SLPCTRL_SLPEN && N_SLPSTP == SCCU_SLPCTRL_SLPSTP &&
-                       N_GSMCLK == SCCU_SCCUCLKSTA_GSMCLK && N_CPUCLK == SCCU_SCCUCLKSTA_CPUCLK &&
-                       N_UCSLP == SCCU_SCCTRL_UCSLP && N_UCWUP == SCCU_SCCTRL_UCWUP,
-        "SCCU");
-_Static_assert(N_SRE == MOD_SRC_SRE && N_SRR == MOD_SRC_SRR && N_CLRR == MOD_SRC_CLRR, "SRC");
-_Static_assert(N_PLLUP == CGU_OSC_PLL_POWER_UP && N_BYPN == CGU_OSC_PLL_BYPASS_N &&
-                       N_LOCK == CGU_STAT_LOCK,
-        "CGU");
-#define S_(x) #x
-#define S(x)  S_(x)
+/* Sleep fact 6: order A has no second variant. */
+static uint32_t routine_flags(void) {
+	uint32_t second = hal_board_facts()->straps & STRAP_RF ? SGOLD_SLEEP_SECOND : 0;
 
-#define END_FULL_N      1
-#define END_EARLY_N     2
-#define END_ABANDONED_N 3
+	switch (fw89_board()->sleep_order) {
+		case FW89_SLEEP_ORDER_B:
+			return SGOLD_SLEEP_ORDER_B | second;
+		case FW89_SLEEP_ORDER_C:
+			return SGOLD_SLEEP_ORDER_C | second;
+		default:
+			return 0;
+	}
+}
 
-/* CGU_CON1, CGU_CON2 and CGU_OSC as the routine found them: SRAM, which it may touch while SDRAM
-   self-refreshes. */
-static uint32_t HAL_SRAM_NOINIT saved[3];
+static bool routine_load(void) {
+	const size_t words = (size_t)(sgold_sleep_routine_end - sgold_sleep_routine);
+
+	if (words * sizeof(uint32_t) > ITCM_SIZE)
+		return false;
+	for (size_t i = 0; i < words; i++)
+		ITCM[i] = sgold_sleep_routine[i];
+	for (size_t i = 0; i < words; i++)
+		if (ITCM[i] != sgold_sleep_routine[i])
+			return false;
+	return true;
+}
+
+const char *hal_sccu_routine(void) {
+	const uint32_t f = routine_flags();
+	const bool second = f & SGOLD_SLEEP_SECOND;
+
+	return f & SGOLD_SLEEP_ORDER_B ? (second ? "B2" : "B") : f & SGOLD_SLEEP_ORDER_C ? (second ? "C2" : "C") : "A";
+}
+
+uint32_t hal_sccu_busy(void) {
+	uint32_t busy = 0;
+
+	if ((CGU_CON2 & CGU_CON2_DSP_CLKSEL) != CGU_CON2_DSP_CLKSEL_DISABLE)
+		busy |= HAL_SCCU_BUSY_DSP;
+	if (!(GPTU_CLC(GPTU1) & MOD_CLC_DISS) && (GPTU_T012RUN(GPTU1) & GPTU_T012RUN_T2ARUN))
+		busy |= HAL_SCCU_BUSY_CHARGE;
+	if ((CGU_CON1 & CGU_CON1_AHB_CLKSEL) != CGU_CON1_AHB_CLKSEL_PLL)
+		busy |= HAL_SCCU_BUSY_FAST;
+	return busy;
+}
+#else
+const char *hal_sccu_routine(void) {
+	return "-";
+}
+#endif
 
 static void wake_irq(int irq, void *arg) {
 	(void)irq;
@@ -97,17 +117,62 @@ static void rtc_wake_irq(int irq, void *arg) {
 	RTC_SRC = MOD_SRC_SRE | MOD_SRC_CLRR;
 }
 
-void hal_sccu_init(void) {
+/* The CGU's interrupt: the PLL lost its lock (clocks.md fact 51). Off with the PLL (hal_sccu_sleep). */
+static volatile uint32_t lock_lost;
+
+#define LOCK_LOGS  4u
+#define LOCK_LIMIT 100u
+
+static void cgu_irq(int irq, void *arg) {
+	(void)irq;
+	(void)arg;
+	uint32_t stat = CGU_STAT, n = ++lock_lost;
+
+	CGU_SRC |= MOD_SRC_CLRR;
+	if (n <= LOCK_LOGS)
+		hal_log(HAL_LOG_ERR, "clock: PLL lock lost, count=%lu CGU_STAT=%08lx OSC=%08lx", (unsigned long)n,
+		        (unsigned long)stat, (unsigned long)CGU_OSC);
+	if (n >= LOCK_LIMIT)
+		hal_irq_disable(VIC_CGU_IRQ);
+}
+
+void hal_sccu_lock_watch(void) {
+	if (hal_irq_attach(VIC_CGU_IRQ, cgu_irq, NULL) < 0)
+		return;
+	CGU_SRC &= ~MOD_SRC_SRE;
+	CGU_SRC |= MOD_SRC_CLRR;
+	CGU_SRC |= MOD_SRC_SRE;
+	hal_irq_enable(VIC_CGU_IRQ);
+}
+
+uint32_t hal_sccu_lock_lost(void) {
+	return lock_lost;
+}
+
+bool hal_sccu_init(void) {
+#ifdef FW89_BOARD_CPU_PMB8875
+	/* Sleep fact 1. */
+	const uint32_t wakeup = HWWAKEUP_S75;
+	const uint32_t spcr = fw89_board()->sleep_order == FW89_SLEEP_ORDER_C ? SCCU_SPCR_DREN : 0;
+
+	if (!routine_load())
+		return false;
+#else
+	const uint32_t wakeup = fw89_board()->wake_external ? HWWAKEUP_S75 : HWWAKEUP;
+	const uint32_t spcr = SCCU_SPCR_DREN;
+#endif
 	/* The SCCU's clock: FPI2 / 2, 13 MHz, which the reference measurement counts (SCU_CLC, the
 	   SCCU's CLC; fact 34). */
 	SCU_CLC = 2u << MOD_CLC_RMC_SHIFT;
 	/* HWACTDI: a sleep starts at SLPEN, not at the TPU's next frame end. */
 	SCCU_SLPCTRL = SCCU_SLPCTRL_HWACTDI;
-	SCCU_HWWAKEUP = fw89_board()->phone == FW89_PHONE_S75 ? HWWAKEUP_S75 : HWWAKEUP;
-	SCCU_SPCR = SCCU_SPCR_DREN;
+	SCCU_HWWAKEUP = wakeup;
+	SCCU_SPCR = spcr;
 	SCCU_WAIT = WAIT_STOCK;
+#ifndef FW89_BOARD_CPU_PMB8875
 	SCCU_SPCR = SCCU_SPCR_DREN | BIT(7);
 	SCCU_SPCR = SCCU_SPCR_DREN | BIT(4);
+#endif
 	SCCU_WAKE_SRC = MOD_SRC_SRE;
 	SCCU_WAKE_SRC = MOD_SRC_SRE | MOD_SRC_CLRR;
 	if (hal_irq_attach(VIC_SCCU_WAKE_IRQ, wake_irq, NULL) == 0)
@@ -116,6 +181,7 @@ void hal_sccu_init(void) {
 		RTC_SRC = MOD_SRC_SRE | MOD_SRC_CLRR;
 		hal_irq_enable(VIC_RTC_IRQ);
 	}
+	return true;
 }
 
 /* Fact 28's restart (the stock's A054ED34): SLPRST, SLPSTP and REFEN cleared, then REFEN. */
@@ -143,197 +209,107 @@ enum hal_sccu_ref hal_sccu_ref_state(void) {
 	return HAL_SCCU_REF_FAILED;
 }
 
+#ifdef FW89_BOARD_CPU_PMB8875
+static uint32_t run_routine(uint32_t frames) {
+	sgold_sleep_fn asleep = (sgold_sleep_fn)(uintptr_t)ITCM;
+
+	return asleep(frames, routine_flags() | (stick ? SGOLD_SLEEP_STICK : 0));
+}
+#else
 /*
  * Facts 31-33 in one asm block, from SRAM: between the self-refresh entry and exit nothing reads or
- * writes SDRAM or the flash. Returns the end (END_*) and leaves TDMOUT for the caller.
+ * writes SDRAM or the flash. CGU_CON1, CGU_CON2 and CGU_OSC as found stay in registers, as in the
+ * stock's routine: no data memory at all is used while the clocks are down. Returns the end (END_*)
+ * and leaves TDMOUT for the caller.
  */
 HAL_RAMFUNC static uint32_t sleep_routine(uint32_t frames, uint32_t flags) {
-	uint32_t t, u, end;
+	uint32_t t, u, end, con1, con2, osc;
 
 	__asm__ volatile(
 	        /* EL71: D-cache cleaned, off, cleaned again (A07FD48C, A07FD524). */
-	        "tst %[fl], #" S(FLAG_DCACHE) "\n\t"
+	        "tst " R(fl) ", #" S(FLAG_DCACHE) "\n\t"
 	        "beq 10f\n"
-	        "1:\tmrc p15, 0, APSR_nzcv, c7, c10, 3\n\t"
-	        "bne 1b\n\t"
-	        "mrc p15, 0, %[t], c1, c0, 0\n\t"
-	        "bic %[t], %[t], #4\n\t"
-	        "mcr p15, 0, %[t], c1, c0, 0\n"
-	        "2:\tmrc p15, 0, APSR_nzcv, c7, c10, 3\n\t"
-	        "bne 2b\n"
+	        DCACHE_OFF("c10")
 	        /* (a) the write buffer drained */
-	        "10:\tmov %[t], #0\n\t"
-	        "mcr p15, 0, %[t], c7, c10, 4\n\t"
+	        "10:\t" DRAIN
 	        "nop\n\tnop\n\tnop\n\t"
 	        /* (b) SDRAM into self-refresh */
-	        "ldr %[t], [%[ref]]\n\t"
-	        "orr %[t], %[t], #" S(N_SELFREN) "\n\t"
-	        "str %[t], [%[ref]]\n"
-	        "3:\tldr %[t], [%[ref]]\n\t"
-	        "tst %[t], #" S(N_SELFRENST) "\n\t"
-	        "beq 3b\n\t"
-	        "bic %[t], %[t], #" S(N_SELFREN) "\n\t"
-	        "str %[t], [%[ref]]\n\t"
-	        /* (c) CGU_CON1 &= ~0x03700003 */
-	        "ldr %[t], [%[cgu], #" S(CGU_CON1_OFF) "]\n\t"
-	        "str %[t], [%[sv], #0]\n\t"
-	        "bic %[t], %[t], #0x03700000\n\t"
-	        "bic %[t], %[t], #3\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_CON1_OFF) "]\n\t"
+	        SDRAM_IN(end)
+	        /* (c) */
+	        CON1_LOW
 	        /* (d) CGU_CON2 = (CON2 & ~0x300) | 0x30001377 */
-	        "ldr %[t], [%[cgu], #" S(CGU_CON2_OFF) "]\n\t"
-	        "str %[t], [%[sv], #4]\n\t"
-	        "bic %[t], %[t], #0x300\n\t"
-	        "orr %[t], %[t], #0x30000000\n\t"
-	        "orr %[t], %[t], #0x1300\n\t"
-	        "orr %[t], %[t], #0x77\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_CON2_OFF) "]\n\t"
-	        /* (e) TDMINI, SLPEN, wait for the GSM clock to stop */
-	        "sub %[t], %[n], #1\n\t"
-	        "str %[t], [%[sccu], #" S(SCCU_TDMINI_OFF) "]\n\t"
-	        "ldr %[t], [%[sccu], #" S(SCCU_SLPCTRL_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_SLPEN) "\n\t"
-	        "str %[t], [%[sccu], #" S(SCCU_SLPCTRL_OFF) "]\n"
-	        "4:\tldr %[t], [%[sccu], #" S(SCCU_CLKSTA_OFF) "]\n\t"
-	        "tst %[t], #" S(N_GSMCLK) "\n\t"
-	        "bne 4b\n\t"
-	        /* (f) fSYS on the oscillator */
-	        "ldr %[t], [%[cgu], #" S(CGU_CON1_OFF) "]\n\t"
-	        "bic %[t], %[t], #0x30000\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_CON1_OFF) "]\n\t"
-	        /* (g) CGU_SRC: SRE cleared, then CLRR */
-	        "ldr %[t], [%[cgu], #" S(CGU_SRC_OFF) "]\n\t"
-	        "bic %[t], %[t], #" S(N_SRE) "\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_SRC_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_CLRR) "\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_SRC_OFF) "]\n\t"
-	        /* (h) UCSLP; wait for the CPU clock to go, at most 10 000 polls */
-	        "ldr %[t], [%[sccu], #" S(SCCU_SCCTRL_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_UCSLP) "\n\t"
-	        "str %[t], [%[sccu], #" S(SCCU_SCCTRL_OFF) "]\n\t"
-	        "mov %[u], #0x2700\n\t"
-	        "orr %[u], %[u], #0x10\n"
-	        "5:\tldr %[t], [%[sccu], #" S(SCCU_CLKSTA_OFF) "]\n\t"
-	        "tst %[t], #" S(N_CPUCLK) "\n\t"
-	        "beq 6f\n\t"
-	        "subs %[u], %[u], #1\n\t"
-	        "bne 5b\n\t"
-	        "b 20f\n"
-	        /* (i) the PLL and the phase outputs off, bypassed */
-	        "6:\tldr %[t], [%[cgu], #" S(CGU_OSC_OFF) "]\n\t"
-	        "str %[t], [%[sv], #8]\n\t"
-	        "bic %[t], %[t], #0x1F00\n\t"
-	        "bic %[t], %[t], #0x1F\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_OSC_OFF) "]\n\t"
+	        "ldr " R(con2) ", [" R(cgu) ", #" S(CGU_CON2_OFF) "]\n\t"
+	        "bic " R(t) ", " R(con2) ", #0x300\n\t"
+	        "orr " R(t) ", " R(t) ", #0x30000000\n\t"
+	        "orr " R(t) ", " R(t) ", #0x1300\n\t"
+	        "orr " R(t) ", " R(t) ", #0x77\n\t"
+	        "str " R(t) ", [" R(cgu) ", #" S(CGU_CON2_OFF) "]\n\t"
+	        /* (e), (f) */
+	        SLEEP_FRAMES
+	        /* (g) */
+	        LOCK_WATCH_OFF
+	        /* (h) */
+	        CPU_STOP
+	        /* (i) */
+	        PLL_OFF
 	        /* (j) drained, wait for interrupt */
-	        "mov %[t], #0\n\t"
-	        "mcr p15, 0, %[t], c7, c10, 4\n\t"
-	        "mcr p15, 0, %[t], c7, c0, 4\n\t"
-	        /* Fact 33: UCWUP, wait for the CPU clock */
-	        "ldr %[t], [%[sccu], #" S(SCCU_SCCTRL_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_UCWUP) "\n\t"
-	        "str %[t], [%[sccu], #" S(SCCU_SCCTRL_OFF) "]\n"
-	        "7:\tldr %[t], [%[sccu], #" S(SCCU_CLKSTA_OFF) "]\n\t"
-	        "tst %[t], #" S(N_CPUCLK) "\n\t"
-	        "beq 7b\n\t"
-	        /* the PLL powered, locked, the bypass off, then the saved CGU_OSC */
-	        "ldr %[t], [%[cgu], #" S(CGU_OSC_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_PLLUP) "\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_OSC_OFF) "]\n"
-	        "8:\tldr %[t], [%[cgu], #" S(CGU_STAT_OFF) "]\n\t"
-	        "tst %[t], #" S(N_LOCK) "\n\t"
-	        "beq 8b\n\t"
-	        "ldr %[t], [%[cgu], #" S(CGU_OSC_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_BYPN) "\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_OSC_OFF) "]\n\t"
-	        "ldr %[t], [%[sv], #8]\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_OSC_OFF) "]\n\t"
+	        DRAIN
+	        "mcr p15, 0, " R(t) ", c7, c0, 4\n\t"
+	        /* Fact 33 */
+	        CPU_START("7", N_STEP_CPU_CLOCK)
+	        PLL_ON
 	        /* CGU_CON1 |= the saved fSYS bits */
-	        "ldr %[u], [%[sv], #0]\n\t"
-	        "and %[u], %[u], #0x30000\n\t"
-	        "ldr %[t], [%[cgu], #" S(CGU_CON1_OFF) "]\n\t"
-	        "orr %[t], %[t], %[u]\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_CON1_OFF) "]\n\t"
+	        "and " R(u) ", " R(con1) ", #0x30000\n\t"
+	        "ldr " R(t) ", [" R(cgu) ", #" S(CGU_CON1_OFF) "]\n\t"
+	        "orr " R(t) ", " R(t) ", " R(u) "\n\t"
+	        "str " R(t) ", [" R(cgu) ", #" S(CGU_CON1_OFF) "]\n\t"
 	        /* the pre-wake-up pending: cleared, wait for the next interrupt (the frame's) */
-	        "mov %[end], #" S(END_FULL_N) "\n\t"
-	        "ldr %[t], [%[sccu], #" S(SCCU_WAKE_SRC_OFF) "]\n\t"
-	        "tst %[t], #" S(N_SRR) "\n\t"
+	        "mov " R(end) ", #" S(END_FULL_N) "\n\t"
+	        "ldr " R(t) ", [" R(sccu) ", #" S(SCCU_WAKE_SRC_OFF) "]\n\t"
+	        "tst " R(t) ", #" S(N_SRR) "\n\t"
 	        "beq 9f\n\t"
-	        "orr %[t], %[t], #" S(N_CLRR) "\n\t"
-	        "str %[t], [%[sccu], #" S(SCCU_WAKE_SRC_OFF) "]\n\t"
-	        "mov %[t], #0\n\t"
-	        "mcr p15, 0, %[t], c7, c10, 4\n\t"
-	        "mcr p15, 0, %[t], c7, c0, 4\n"
-	        /* no frame interrupt: woken early, SLPSTP and wait for the GSM clock */
-	        "9:\tldr %[t], [%[tpu], #" S(TPU_SRC0_OFF) "]\n\t"
-	        "tst %[t], #" S(N_SRR) "\n\t"
-	        "bne 11f\n\t"
-	        "mov %[end], #" S(END_EARLY_N) "\n\t"
-	        "ldr %[t], [%[sccu], #" S(SCCU_SLPCTRL_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_SLPSTP) "\n\t"
-	        "str %[t], [%[sccu], #" S(SCCU_SLPCTRL_OFF) "]\n"
-	        "12:\tldr %[t], [%[sccu], #" S(SCCU_CLKSTA_OFF) "]\n\t"
-	        "tst %[t], #" S(N_GSMCLK) "\n\t"
-	        "beq 12b\n"
+	        "orr " R(t) ", " R(t) ", #" S(N_CLRR) "\n\t"
+	        "str " R(t) ", [" R(sccu) ", #" S(SCCU_WAKE_SRC_OFF) "]\n\t"
+	        DRAIN
+	        "mcr p15, 0, " R(t) ", c7, c0, 4\n"
+	        "9:\t" FRAME_OR_EARLY
 	        /* CGU_CON1 and CON2 back */
-	        "11:\tldr %[t], [%[sv], #0]\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_CON1_OFF) "]\n\t"
-	        "ldr %[t], [%[sv], #4]\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_CON2_OFF) "]\n\t"
+	        "11:\tstr " R(con1) ", [" R(cgu) ", #" S(CGU_CON1_OFF) "]\n\t"
+	        "str " R(con2) ", [" R(cgu) ", #" S(CGU_CON2_OFF) "]\n\t"
 	        "b 30f\n"
-	        /* abandoned: UCWUP, wait for the CPU clock, CON1 and CON2 back */
-	        "20:\tmov %[end], #" S(END_ABANDONED_N) "\n\t"
-	        "ldr %[t], [%[sccu], #" S(SCCU_SCCTRL_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_UCWUP) "\n\t"
-	        "str %[t], [%[sccu], #" S(SCCU_SCCTRL_OFF) "]\n"
-	        "21:\tldr %[t], [%[sccu], #" S(SCCU_CLKSTA_OFF) "]\n\t"
-	        "tst %[t], #" S(N_CPUCLK) "\n\t"
-	        "beq 21b\n\t"
-	        "ldr %[t], [%[sv], #0]\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_CON1_OFF) "]\n\t"
-	        "ldr %[t], [%[sv], #4]\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_CON2_OFF) "]\n"
-	        /* SDRAM out of self-refresh */
-	        "30:\tldr %[t], [%[ref]]\n\t"
-	        "orr %[t], %[t], #" S(N_SELFREX) "\n\t"
-	        "str %[t], [%[ref]]\n"
-	        "31:\tldr %[t], [%[ref]]\n\t"
-	        "tst %[t], #" S(N_SELFREXST) "\n\t"
-	        "beq 31b\n\t"
-	        "bic %[t], %[t], #" S(N_SELFREX) "\n\t"
-	        "str %[t], [%[ref]]\n\t"
+	        /* abandoned: CON1 and CON2 back */
+	        "20:\tmov " R(end) ", #" S(END_ABANDONED_N) "\n\t"
+	        CPU_START("21", N_STEP_CPU_ABANDONED)
+	        "str " R(con1) ", [" R(cgu) ", #" S(CGU_CON1_OFF) "]\n\t"
+	        "str " R(con2) ", [" R(cgu) ", #" S(CGU_CON2_OFF) "]\n"
+	        "30:\t" SDRAM_OUT(osc)
 	        /* EL71: D-cache invalidated and on (A07FD464) */
-	        "tst %[fl], #" S(FLAG_DCACHE) "\n\t"
+	        "tst " R(fl) ", #" S(FLAG_DCACHE) "\n\t"
 	        "beq 32f\n\t"
-	        "mov %[t], #0\n\t"
-	        "mcr p15, 0, %[t], c7, c6, 0\n\t"
-	        "mrc p15, 0, %[t], c1, c0, 0\n\t"
-	        "orr %[t], %[t], #4\n\t"
-	        "mcr p15, 0, %[t], c1, c0, 0\n"
-	        /* CGU_SRC: SRE, then CLRR */
-	        "32:\tldr %[t], [%[cgu], #" S(CGU_SRC_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_SRE) "\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_SRC_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_CLRR) "\n\t"
-	        "str %[t], [%[cgu], #" S(CGU_SRC_OFF) "]\n\t"
-	        /* abandoned: SLPSTP and wait for the GSM clock */
-	        "cmp %[end], #" S(END_ABANDONED_N) "\n\t"
+	        DCACHE_ON
+	        "32:\t" LOCK_WATCH_ON
+	        /* abandoned: the GSM clock on */
+	        "cmp " R(end) ", #" S(END_ABANDONED_N) "\n\t"
 	        "bne 33f\n\t"
-	        "ldr %[t], [%[sccu], #" S(SCCU_SLPCTRL_OFF) "]\n\t"
-	        "orr %[t], %[t], #" S(N_SLPSTP) "\n\t"
-	        "str %[t], [%[sccu], #" S(SCCU_SLPCTRL_OFF) "]\n"
-	        "34:\tldr %[t], [%[sccu], #" S(SCCU_CLKSTA_OFF) "]\n\t"
-	        "tst %[t], #" S(N_GSMCLK) "\n\t"
-	        "beq 34b\n"
-	        "33:"
-	        : [t] "=&r"(t), [u] "=&r"(u), [end] "=&r"(end)
-	        : [n] "r"(frames), [fl] "r"(flags), [sccu] "r"(SCCU_BASE), [cgu] "r"(CGU_BASE),
-	        [ref] "r"(&EBU_SDRMREF(0)), [tpu] "r"(TPU_BASE), [sv] "r"(saved)
+	        GSM_START("34", N_STEP_GSM_ABANDONED)
+	        "33:\tb 99f\n"
+	        STUCK
+	        "99:"
+	        : [t] "=&r"(t), [u] "=&r"(u), [end] "=&r"(end),
+	        [con1] "=&r"(con1), [con2] "=&r"(con2), [osc] "=&r"(osc)
+	        : [n] "r"(frames), [fl] "r"(flags), [sccu] "r"(SCCU_BASE), [cgu] "r"(CGU_BASE)
 	        : "cc", "memory");
 	(void)t;
 	(void)u;
 	return end;
 }
+
+static uint32_t run_routine(uint32_t frames) {
+	bool dcache = fw89_board()->phone == FW89_PHONE_EL71 || fw89_board()->phone == FW89_PHONE_E71;
+
+	return sleep_routine(frames, (dcache ? FLAG_DCACHE : 0) | (stick ? FLAG_STICK : 0));
+}
+#endif
 
 /* Fact 29 step 3 (A054ED14): TPU INT1 off, its request cleared. */
 static void mid_irq_off(void) {
@@ -366,6 +342,10 @@ static uint32_t tpu_now(bool *wrapped) {
 	return c;
 }
 
+void hal_sccu_sleep_stick(void) {
+	stick = true;
+}
+
 void hal_sccu_sleep(uint32_t frames, struct hal_sccu_sleep *out) {
 	uint32_t psr;
 	struct hal_clock_wait w;
@@ -376,6 +356,9 @@ void hal_sccu_sleep(uint32_t frames, struct hal_sccu_sleep *out) {
 	__asm__ volatile("mrs %0, cpsr" : "=r"(psr));
 	__asm__ volatile("msr cpsr_c, %0" : : "r"(psr | PSR_IF) : "memory");
 
+#ifdef FW89_BOARD_CPU_PMB8875
+	hal_sgold_ebu_follow_ahb();
+#endif
 	bool mid = (TPU_SRC(1) & MOD_SRC_SRE) != 0;
 	if (mid)
 		mid_irq_off();
@@ -393,8 +376,7 @@ void hal_sccu_sleep(uint32_t frames, struct hal_sccu_sleep *out) {
 	uint32_t c0 = TPU_COUNTER & TPU_COUNTER_VALUE;
 	TPU_SRC(0) |= MOD_SRC_CLRR;
 
-	bool dcache = fw89_board()->phone == FW89_PHONE_EL71 || fw89_board()->phone == FW89_PHONE_E71;
-	uint32_t end = sleep_routine(frames, dcache ? FLAG_DCACHE : 0);
+	uint32_t end = run_routine(frames);
 
 	bool wrapped;
 	uint32_t s1 = STM_TIM0;

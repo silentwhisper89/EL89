@@ -28,6 +28,8 @@ struct fc_spec {
 	uint32_t blocks;     /* capacity in 512-byte blocks */
 	unsigned int busy;   /* ACMD41/CMD1 answers busy this many times after CMD0 */
 	bool never_ready;    /* ...or for ever */
+	unsigned int init_ms; /* ...or for this long after CMD0 */
+	unsigned int program_ms; /* after a write: the programming state for this long */
 	uint8_t structure;   /* CSD_STRUCTURE */
 	uint8_t spec_vers;   /* MMC SPEC_VERS (4: EXT_CSD) */
 	uint8_t tran_speed;  /* the CSD's TRAN_SPEED byte */
@@ -36,6 +38,8 @@ struct fc_spec {
 	bool corrupt_fast_read; /* wrong data at MCLK without a reported error */
 	bool fail_program;      /* transfer accepted, programming failed */
 	bool fail_fast_read;    /* data CRC error at MCLK */
+	bool stop_out_of_range; /* CMD12 after a CMD18 to the last block answers OUT_OF_RANGE */
+	uint32_t stop_errors;   /* R1 bits every CMD12 answer has */
 };
 
 struct fc_cmd {
@@ -64,6 +68,10 @@ extern char fc_log_text[4096];
 
 /* Inserts a card with this spec (and forgets what an earlier card stored); NULL removes it. */
 void fc_insert(const struct fc_spec *spec);
+/* Runs the driver's timer if it is due by now; false if none is set. */
+bool fc_timer(void);
+/* Whether the bus clock runs. */
+bool fc_running(void);
 /* Clears the command log and the counters, keeping the card and its contents. */
 void fc_clear_log(void);
 /* The block's content: what was written, or a pattern derived from its number. */

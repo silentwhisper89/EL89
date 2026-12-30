@@ -13,13 +13,21 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include <bus/bus.h>
+#include <platform/paths.h>
 
 /* The watchdog's thread is at 220 (os/nuttx/boards/pmb887x/src/pmb887x_power.c), the pager at
    210, input and the charger at 200, audiod at 180 and below. */
 #define POWERD_PRIORITY    215
 #define POWERD_IO_PRIORITY 80
+
+static inline uint32_t powerd_now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)ts.tv_sec * 1000u + (uint32_t)(ts.tv_nsec / 1000000);
+}
 
 /* A detached SCHED_FIFO thread at prio, named. 0 or a positive errno. */
 int powerd_thread(const char *name, int prio, size_t stack, void *(*fn)(void *));
@@ -34,6 +42,11 @@ int32_t powerd_setting_get(int id);
    0, -ENOENT for an unknown id or -ERANGE. */
 int powerd_setting_set(int id, int32_t value);
 
+/* What powerd keeps of the battery (key: enum powerd_state): the value read by powerd_io_start(), 0 none,
+   or the last one given to powerd_state_save(), which queues the write of a changed one. */
+int32_t powerd_state_get(int key);
+void powerd_state_save(int key, int32_t value);
+
 /* Queues one line, without its newline, for POWERD_CHARGE_LOG (rotated at max bytes). A full
    queue drops the line; the next one written says how many went. */
 void powerd_charge_log_line(const char *line, long max);
@@ -46,5 +59,15 @@ void powerd_io_tidy(bool on);
 /* Waits up to timeout_ms for the writer to empty its queue (before a sync and a switch-off): 0,
    or -ETIMEDOUT. */
 int powerd_io_flush(unsigned int timeout_ms);
+
+/* An empty file that the next powerd_start() finds and removes: 0 or a negative errno. */
+int powerd_leave_mark(const char *path);
+#define POWERD_RESTART_MARK FW89_VAR "/.restart"
+/* A switch-off with a supply in: the start after it is a charge-only one. A charger that is in already
+   gives no new insertion edge after a switch-off. */
+#define POWERD_OFFLINE_MARK FW89_VAR "/.offline-charge"
+
+/* Has mediad stop and write its queue, before a sync and a switch-off: 0 or a negative error. */
+int powerd_music_save(struct bus *bus, unsigned int timeout_ms);
 
 #endif

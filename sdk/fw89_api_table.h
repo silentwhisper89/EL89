@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 369
+#define FW89_API_COUNT 412
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -318,6 +318,95 @@ struct fw89_api {
 	fw89_screen *(*fw89_file_pick)(fw89_app *app, const struct fw89_folder_pick *def, void *ctx);
 	int (*fw89_ui_gap)(int gap);
 	void (*fw89_error)(const char *text);
+	int (*fw89_app_vibrate)(fw89_app *app, unsigned strength, uint32_t ms);
+	unsigned (*fw89_theme_scheme_count)(void);
+	const char *(*fw89_theme_scheme_id)(unsigned index);
+	const char *(*fw89_theme_scheme_name)(unsigned index);
+	unsigned (*fw89_theme_selected)(bool *light);
+	int (*fw89_theme_apply)(unsigned index, bool light);
+	int (*fw89_theme_lookup)(const char *token, uint32_t *argb);
+	unsigned (*fw89_alarms_get)(struct fw89_alarm *out);
+	int (*fw89_alarms_set)(const struct fw89_alarm *alarms, unsigned count);
+	void (*fw89_alarm_options_get)(struct fw89_alarm_options *out);
+	int (*fw89_alarm_options_set)(const struct fw89_alarm_options *options);
+	long (*fw89_alarm_next)(void);
+	int (*fw89_profile_current)(void);
+	int (*fw89_profile_use)(int id, unsigned minutes);
+	unsigned (*fw89_profile_left)(void);
+	int (*fw89_profile_get)(int id, struct fw89_profile *out);
+	int (*fw89_profile_set)(int id, const struct fw89_profile *profile);
+	const char *(*fw89_profile_name)(int id);
+	void (*fw89_ringtone_get)(int use, char *buf, size_t len);
+	int (*fw89_ringtone_set)(int use, const char *tone);
+	void (*fw89_ringtone_name)(const char *tone, char *buf, size_t len);
+	int (*fw89_ringtone_try)(const char *tone, unsigned level);
+	void (*fw89_ringtone_stop)(void);
+	fw89_screen *(*fw89_ringtone_pick)(fw89_app *app, int use);
+	int (*fw89_contact_count)(void);
+	uint32_t (*fw89_contact_generation)(void);
+	int (*fw89_contact_search)(const char *query, uint32_t *ids, unsigned max);
+	int (*fw89_contact_get)(uint32_t id, struct fw89_contact *out);
+	int (*fw89_contact_save)(struct fw89_contact *c);
+	int (*fw89_contact_delete)(uint32_t id);
+	int (*fw89_contact_find)(const char *number, char *name, size_t len, uint32_t *id);
+	int (*fw89_contact_export)(const char *path);
+	int (*fw89_contact_set_aside)(char *path, size_t len);
+	fw89_screen *(*fw89_contact_pick)(fw89_app *app, const struct fw89_contact_pick *def, void *ctx);
+	void (*fw89_ima_encode)(int *state, const int16_t *pcm, uint8_t *out);
+	int (*fw89_telephony_unblock)(const char *puk, const char *new_pin);
+	int (*fw89_time_sync_start)(void);
+	int (*fw89_time_sync_result)(void);
+	void (*fw89_dial)(const char *number);
+	fw89_contact_job *(*fw89_contact_import_start)(const char *path);
+	int (*fw89_contact_import_step)(fw89_contact_job *job, unsigned ms, struct fw89_contact_import *out);
+	void (*fw89_contact_import_cancel)(fw89_contact_job *job);
+	bool (*fw89_sms_held)(void);
+	void (*fw89_format_when)(char *buf, size_t len, uint32_t when, bool full);
+	fw89_screen *(*fw89_number_push)(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
+	int (*fw89_editor_text)(fw89_screen *s, char *buf, size_t len);
+	int (*fw89_alarm_ring)(const char *label);
+	int (*fw89_exit_log)(uint32_t *ids, unsigned max);
+	int (*fw89_exit_log_read)(uint32_t id, uint32_t *time, char *name, size_t name_size, char *text, size_t text_size);
+	bool (*fw89_text_glyph)(int style, uint32_t codepoint, struct fw89_glyph *out);
+	int (*fw89_telephony_sim_code)(enum fw89_sim_code op, const char *now, const char *next);
+	int (*fw89_telephony_sim_lock)(struct fw89_sim_lock *out);
+	unsigned (*fw89_sms_waiting)(uint8_t count[FW89_SMS_WAITING_KINDS]);
+	int (*fw89_sms_flash)(struct fw89_sms *out);
+	int (*fw89_fdn_count)(void);
+	int (*fw89_fdn_get)(unsigned place, char name[FW89_FDN_NAME], char number[FW89_FDN_NUMBER]);
+	int (*fw89_fdn_switch)(bool on, const char *pin2);
+	int (*fw89_fdn_write)(unsigned place, const char *name, const char *number, const char *pin2);
+	int (*fw89_network_name)(char name[FW89_NETWORK_NAME], char provider[FW89_NETWORK_NAME]);
+	int (*fw89_video_over)(fw89_video *v, const uint16_t *mask, int x, int y, int w, int h);
+	void (*fw89_textview_dense)(fw89_screen *s, const char *text);
+	void (*fw89_list_follow)(fw89_screen *s, unsigned row);
+	bool (*fw89_alarm_auto_snooze)(void);
+	int (*fw89_alarm_auto_snooze_set)(bool on);
+	int (*fw89_local_time)(uint32_t when, struct fw89_datetime *t);
+	unsigned (*fw89_region_at)(unsigned n);
+	const char *(*fw89_region_name)(unsigned region);
+	int (*fw89_region_offset)(unsigned region);
+	int (*fw89_contact_birthday)(uint32_t id, struct fw89_birthday *out);
+	int (*fw89_contact_save_birthday)(struct fw89_contact *c, const struct fw89_birthday *b);
+	int (*fw89_contact_born)(unsigned month, unsigned day, uint32_t *ids, unsigned max);
+	void (*fw89_t9_learn_name)(const char *name);
+	fw89_screen *(*fw89_name_push)(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
+	int (*fw89_reminders_set)(const struct fw89_reminder *list, unsigned count);
+	void (*fw89_el_place)(fw89_screen *s, fw89_el el, int x, int y, int w, int h);
+	const char *(*fw89_vibration_name)(int use);
+	fw89_screen *(*fw89_vibration_pick)(fw89_app *app, int use);
+	unsigned (*fw89_countdown)(unsigned seconds, int command, unsigned *duration, bool *running);
+	int (*fw89_video_sound_error)(fw89_video *v);
+	fw89_screen *(*fw89_screen_first)(fw89_app *app, const struct fw89_screen_def *def, void *ctx);
+	int (*fw89_sender_get)(struct fw89_sender *out);
+	int (*fw89_sender_key)(int key);
+	int (*fw89_pcm_open)(unsigned rate, unsigned channels, fw89_pcm **out);
+	int (*fw89_pcm_write)(fw89_pcm *stream, const int16_t *samples, size_t frames);
+	size_t (*fw89_pcm_room)(fw89_pcm *stream);
+	size_t (*fw89_pcm_queued)(fw89_pcm *stream);
+	int (*fw89_pcm_close)(fw89_pcm *stream, bool drain);
+	int (*fw89_audio_tone)(unsigned hz, unsigned ms, unsigned level);
+	void (*fw89_code_sync)(const void *address, size_t bytes);
 	int (*fw89_radio_list)(struct fw89_radio_station **rows, size_t *count);
 	int (*fw89_radio_save)(const struct fw89_radio_station *station);
 	int (*fw89_radio_remove)(int64_t id);
@@ -338,52 +427,6 @@ struct fw89_api {
 	fw89_screen *(*fw89_editor_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
 	fw89_screen *(*fw89_prose_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
 	fw89_screen *(*fw89_secret_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
-	unsigned (*fw89_theme_scheme_count)(void);
-	const char *(*fw89_theme_scheme_id)(unsigned index);
-	const char *(*fw89_theme_scheme_name)(unsigned index);
-	unsigned (*fw89_theme_selected)(bool *light);
-	int (*fw89_theme_apply)(unsigned index, bool light);
-	unsigned (*fw89_font_selected)(void);
-	int (*fw89_font_set)(unsigned family);
-	const char *(*fw89_font_name)(unsigned family);
-	unsigned (*fw89_icon_theme_count)(enum fw89_icon_group group);
-	bool (*fw89_icon_theme_at)(enum fw89_icon_group group, unsigned row, struct fw89_icon_theme *out);
-	int (*fw89_icon_theme_select)(enum fw89_icon_group group, const char *id);
-	int (*fw89_icon_theme_remove)(enum fw89_icon_group group, const char *id);
-	void (*fw89_launcher_settings_open)(fw89_app *app);
-	int (*fw89_theme_import)(const char *path);
-	bool (*fw89_style_relief)(void);
-	int (*fw89_style_set_relief)(bool on);
-	unsigned (*fw89_statusbar_icon_count)(void);
-	unsigned (*fw89_statusbar_icon_selected)(void);
-	int (*fw89_statusbar_icon_select)(unsigned index);
-	unsigned (*fw89_statusbar_bg_count)(void);
-	unsigned (*fw89_statusbar_bg_selected)(void);
-	int (*fw89_statusbar_bg_select)(unsigned index);
-	int (*fw89_icon_theme_install)(enum fw89_icon_group group, const char *path);
-	unsigned (*fw89_font_title_selected)(void);
-	int (*fw89_font_title_set)(unsigned family);
-	unsigned (*fw89_font_clock_selected)(void);
-	int (*fw89_font_clock_set)(unsigned family);
-	unsigned (*fw89_font_text_size)(void);
-	int (*fw89_font_text_size_set)(unsigned size);
-	unsigned (*fw89_font_smoothing_selected)(void);
-	int (*fw89_font_smoothing_set)(unsigned mode);
-	bool (*fw89_animations_enabled)(void);
-	int (*fw89_animations_set)(bool on);
-	unsigned (*fw89_font_hinting_selected)(void);
-	int (*fw89_font_hinting_set)(unsigned level);
-	int (*fw89_font_pack_install)(const char *path);
-	bool (*fw89_font_available)(unsigned family);
-	int (*fw89_theme_pack_install)(const char *path);
-	int (*fw89_theme_pack_install_to)(const char *path, bool card);
-	unsigned (*fw89_theme_user_count)(void);
-	int (*fw89_theme_user_delete)(unsigned index);
-	void (*fw89_icon_theme_preview)(struct fw89_screen *screen, enum fw89_icon_group group, fw89_icon_theme_row_fn pack);
-	int (*fw89_icon_theme_file_info)(const char *path, struct fw89_icon_theme_info *out);
-	int (*fw89_icon_theme_info)(enum fw89_icon_group group, const char *id, struct fw89_icon_theme_info *out);
-	int (*fw89_icon_theme_export)(enum fw89_icon_group group, const char *id, const char *folder, char *path, size_t len);
-	bool (*fw89_icon_theme_builtin)(enum fw89_icon_group group, const char *id);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -694,6 +737,95 @@ struct fw89_api {
 		fw89_file_pick, \
 		fw89_ui_gap, \
 		fw89_error, \
+		fw89_app_vibrate, \
+		fw89_theme_scheme_count, \
+		fw89_theme_scheme_id, \
+		fw89_theme_scheme_name, \
+		fw89_theme_selected, \
+		fw89_theme_apply, \
+		fw89_theme_lookup, \
+		fw89_alarms_get, \
+		fw89_alarms_set, \
+		fw89_alarm_options_get, \
+		fw89_alarm_options_set, \
+		fw89_alarm_next, \
+		fw89_profile_current, \
+		fw89_profile_use, \
+		fw89_profile_left, \
+		fw89_profile_get, \
+		fw89_profile_set, \
+		fw89_profile_name, \
+		fw89_ringtone_get, \
+		fw89_ringtone_set, \
+		fw89_ringtone_name, \
+		fw89_ringtone_try, \
+		fw89_ringtone_stop, \
+		fw89_ringtone_pick, \
+		fw89_contact_count, \
+		fw89_contact_generation, \
+		fw89_contact_search, \
+		fw89_contact_get, \
+		fw89_contact_save, \
+		fw89_contact_delete, \
+		fw89_contact_find, \
+		fw89_contact_export, \
+		fw89_contact_set_aside, \
+		fw89_contact_pick, \
+		fw89_ima_encode, \
+		fw89_telephony_unblock, \
+		fw89_time_sync_start, \
+		fw89_time_sync_result, \
+		fw89_dial, \
+		fw89_contact_import_start, \
+		fw89_contact_import_step, \
+		fw89_contact_import_cancel, \
+		fw89_sms_held, \
+		fw89_format_when, \
+		fw89_number_push, \
+		fw89_editor_text, \
+		fw89_alarm_ring, \
+		fw89_exit_log, \
+		fw89_exit_log_read, \
+		fw89_text_glyph, \
+		fw89_telephony_sim_code, \
+		fw89_telephony_sim_lock, \
+		fw89_sms_waiting, \
+		fw89_sms_flash, \
+		fw89_fdn_count, \
+		fw89_fdn_get, \
+		fw89_fdn_switch, \
+		fw89_fdn_write, \
+		fw89_network_name, \
+		fw89_video_over, \
+		fw89_textview_dense, \
+		fw89_list_follow, \
+		fw89_alarm_auto_snooze, \
+		fw89_alarm_auto_snooze_set, \
+		fw89_local_time, \
+		fw89_region_at, \
+		fw89_region_name, \
+		fw89_region_offset, \
+		fw89_contact_birthday, \
+		fw89_contact_save_birthday, \
+		fw89_contact_born, \
+		fw89_t9_learn_name, \
+		fw89_name_push, \
+		fw89_reminders_set, \
+		fw89_el_place, \
+		fw89_vibration_name, \
+		fw89_vibration_pick, \
+		fw89_countdown, \
+		fw89_video_sound_error, \
+		fw89_screen_first, \
+		fw89_sender_get, \
+		fw89_sender_key, \
+		fw89_pcm_open, \
+		fw89_pcm_write, \
+		fw89_pcm_room, \
+		fw89_pcm_queued, \
+		fw89_pcm_close, \
+		fw89_audio_tone, \
+		fw89_code_sync, \
 		fw89_radio_list, \
 		fw89_radio_save, \
 		fw89_radio_remove, \
@@ -714,50 +846,4 @@ struct fw89_api {
 		fw89_editor_push_ex, \
 		fw89_prose_push_ex, \
 		fw89_secret_push_ex, \
-		fw89_theme_scheme_count, \
-		fw89_theme_scheme_id, \
-		fw89_theme_scheme_name, \
-		fw89_theme_selected, \
-		fw89_theme_apply, \
-		fw89_font_selected, \
-		fw89_font_set, \
-		fw89_font_name, \
-		fw89_icon_theme_count, \
-		fw89_icon_theme_at, \
-		fw89_icon_theme_select, \
-		fw89_icon_theme_remove, \
-		fw89_launcher_settings_open, \
-		fw89_theme_import, \
-		fw89_style_relief, \
-		fw89_style_set_relief, \
-		fw89_statusbar_icon_count, \
-		fw89_statusbar_icon_selected, \
-		fw89_statusbar_icon_select, \
-		fw89_statusbar_bg_count, \
-		fw89_statusbar_bg_selected, \
-		fw89_statusbar_bg_select, \
-		fw89_icon_theme_install, \
-		fw89_font_title_selected, \
-		fw89_font_title_set, \
-		fw89_font_clock_selected, \
-		fw89_font_clock_set, \
-		fw89_font_text_size, \
-		fw89_font_text_size_set, \
-		fw89_font_smoothing_selected, \
-		fw89_font_smoothing_set, \
-		fw89_animations_enabled, \
-		fw89_animations_set, \
-		fw89_font_hinting_selected, \
-		fw89_font_hinting_set, \
-		fw89_font_pack_install, \
-		fw89_font_available, \
-		fw89_theme_pack_install, \
-		fw89_theme_pack_install_to, \
-		fw89_theme_user_count, \
-		fw89_theme_user_delete, \
-		fw89_icon_theme_preview, \
-		fw89_icon_theme_file_info, \
-		fw89_icon_theme_info, \
-		fw89_icon_theme_export, \
-		fw89_icon_theme_builtin, \
 	}

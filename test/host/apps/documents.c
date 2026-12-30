@@ -1,27 +1,16 @@
 /* SPDX-License-Identifier: MIT */
 #include <inttypes.h>
 #include <pthread.h>
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <fw89/archive.h>
+#include <fw89/ui.h>
 #include "pdf.h"
 #include "pdfjob.h"
-
-/* The SDK's pictures, which a scanned page opens. */
-int fw89_picture_open_mem(const void *data, size_t len, const struct fw89_picture_opts *o,
-        struct fw89_picture **out) {
-	(void)data;
-	(void)len;
-	(void)o;
-	*out = calloc(1, sizeof(**out));
-	return *out ? 0 : -1;
-}
-void fw89_picture_close(struct fw89_picture *p) {
-	free(p);
-}
 
 /* pdf_open's fopen waits at the gate while it is closed. */
 static pthread_mutex_t gate_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -53,16 +42,32 @@ static void until_held(void) {
 }
 
 static atomic_int texts;
-char *__real_pdf_text(const struct pdf *pdf, unsigned page);
-char *__wrap_pdf_text(const struct pdf *pdf, unsigned page) {
+char *__real_pdf_read_page(const struct pdf *pdf, unsigned page,
+        const struct fw89_picture_opts *opts, struct bitmap **out);
+char *__wrap_pdf_read_page(const struct pdf *pdf, unsigned page,
+        const struct fw89_picture_opts *opts, struct bitmap **out) {
 	atomic_fetch_add(&texts, 1);
-	return __real_pdf_text(pdf, page);
+	return __real_pdf_read_page(pdf, page, opts, out);
+}
+
+bool fw89_text_glyph(int style, uint32_t c, struct fw89_glyph *f) {
+	(void)style;
+	static const uint8_t pixels[] = {255};
+	*f = (struct fw89_glyph){.pixels = pixels,
+	        .w = c == ' ' ? 0 : 1,
+	        .h = 1,
+	        .advance = 1,
+	        .ascent = 1,
+	        .y = -1,
+	        .bpp = 1};
+	return true;
 }
 
 /* The job's thread is detached; this one is joinable, so the test knows when it is done. */
 static pthread_t thread;
 int __real_pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg);
-int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
+int __wrap_pthread_create(
+        pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
 	(void)attr;
 	int r = __real_pthread_create(&thread, NULL, fn, arg);
 	*t = thread;
@@ -90,7 +95,7 @@ static void wait_done(struct pdf_job *j) {
 static int drop(const char *path) {
 	struct pdf *pdf;
 	char *text;
-	struct fw89_picture *scan;
+	struct bitmap *scan;
 	struct pdf_job *j = start_job(path, NULL, 0);
 	if (!j)
 		return 1;
@@ -101,7 +106,7 @@ static int drop(const char *path) {
 	}
 	unsigned last = pdf_pages(pdf) - 1;
 	free(text);
-	fw89_picture_close(scan);
+	free(scan);
 	if (!(j = start_job(path, pdf, last)))
 		return 1;
 	wait_done(j);
@@ -111,7 +116,7 @@ static int drop(const char *path) {
 	}
 	printf("drop: %u pages, the last: %s", pdf_pages(pdf), text);
 	free(text);
-	fw89_picture_close(scan);
+	free(scan);
 
 	pdf_close(pdf);
 
@@ -138,21 +143,89 @@ static int drop(const char *path) {
 
 static int list(void *ctx, const char *name, int64_t size) {
 	(void)ctx;
+	if (size == -3)
+		return !strcmp(name, "dir/first") || !strcmp(name, "dir2/other");
 	printf("%s %" PRId64 "\n", name, size);
 	return 0;
 }
+/* From when the extraction has made its folder. */
 static bool cancel(void *ctx) {
-	unsigned *calls = ctx;
-	return ++*calls > 1;
+	return !access(ctx, F_OK);
+}
+
+static size_t read_bytes;
+ssize_t __real_read(int fd, void *buf, size_t n);
+ssize_t __wrap_read(int fd, void *buf, size_t n) {
+	ssize_t r = __real_read(fd, buf, n);
+	read_bytes += r > 0 ? (size_t)r : 0;
+	return r;
+}
+
+/* Cancelled as soon as the first entry is listed, which libarchive then skips. */
+static atomic_bool stop;
+static int list_one(void *ctx, const char *name, int64_t size) {
+	atomic_store(&stop, true);
+	return list(ctx, name, size);
+}
+static bool stopped(void *ctx) {
+	(void)ctx;
+	return atomic_load(&stop);
+}
+
+static unsigned entries;
+static int64_t bytes, entry_bytes;
+static int wrote(void *ctx, const char *name, int64_t size) {
+	(void)ctx;
+	(void)name;
+	if (size <= 0) {
+		entries++;
+		bytes += entry_bytes;
+	}
+	entry_bytes = size > 0 ? size : 0;
+	return 0;
 }
 
 int main(int argc, char **argv) {
+	if (argc == 3 && !strcmp(argv[1], "--pixels")) {
+		struct pdf *d = pdf_open(argv[2]);
+		struct bitmap *render;
+		free(pdf_read_page(d, 0, &box, &render));
+		if (render) {
+			printf("%d %d\n", render->w, render->h);
+			fwrite(render->px, 2, render->w * render->h, stdout);
+			free(render);
+		}
+		pdf_close(d);
+		return 0;
+	}
+	if (argc == 3 && !strcmp(argv[1], "--stop")) {
+		int r = fw89_archive_read(argv[2], NULL, -1, list_one, stopped, NULL);
+		printf("%s, read %s\n", r == -ECANCELED ? "cancelled" : "not cancelled",
+		        read_bytes < 2 << 20 ? "little" : "on");
+		return 0;
+	}
+	if (argc == 3 && !strcmp(argv[1], "--error")) {
+		struct pdf *d = pdf_open(argv[2]);
+		printf("%s\n", d ? "open" : errno == ENOTSUP ? "encrypted" : "damaged");
+		pdf_close(d);
+		return 0;
+	}
+	/* What an extraction (or with "-" the list) returns, and the bytes it told of. */
+	if (argc == 5 && !strcmp(argv[1], "--why")) {
+		bool to = strcmp(argv[3], "-") != 0;
+		int r = fw89_archive_read(
+		        argv[2], to ? argv[3] : NULL, atoi(argv[4]), to ? wrote : list, NULL, NULL);
+		printf("%s, %u entries, %" PRId64 " bytes\n",
+		        r == -ENOTSUP ? "password"
+		        : r           ? "failed"
+		                      : "good",
+		        entries, bytes + entry_bytes);
+		return 0;
+	}
 	if (argc == 3 && !strcmp(argv[1], "--drop"))
 		return drop(argv[2]);
-	if (argc == 5) {
-		unsigned calls = 0;
-		return fw89_archive_read(argv[1], argv[2], -1, NULL, cancel, &calls) != 0;
-	}
+	if (argc == 5)
+		return fw89_archive_read(argv[1], argv[2], -1, NULL, cancel, argv[2]) != 0;
 	if (argc == 3)
 		return fw89_archive_zip(argv[2], NULL, NULL) != 0;
 	if (argc == 2) {
@@ -160,7 +233,9 @@ int main(int argc, char **argv) {
 		if (!d)
 			return 1;
 		for (unsigned i = 0; i < pdf_pages(d); i++) {
-			char *s = pdf_text(d, i);
+			struct bitmap *render;
+			char *s = pdf_read_page(d, i, &box, &render);
+			free(render);
 			printf("[%u]%s", i, s ? s : "");
 			size_t len;
 			const void *scan = pdf_scan(d, i, &len);

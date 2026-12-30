@@ -17,6 +17,16 @@ int fw89_file_kind(const char *name) {
 void fw89_status_get(struct fw89_status *out) {
 	*out = (struct fw89_status){.card = FW89_CARD_MOUNTED};
 }
+int fw89_subscribe(fw89_app *app, unsigned mask, fw89_event_fn fn, void *ctx) {
+	(void)app;
+	(void)mask;
+	(void)fn;
+	(void)ctx;
+	return 1;
+}
+void fw89_unsubscribe(int id) {
+	(void)id;
+}
 unsigned fw89_list_focus(fw89_screen *s) {
 	(void)s;
 	return 0;
@@ -43,7 +53,7 @@ bool fw89_fs_space(const char *dir, uint64_t *avail, uint64_t *total, uint64_t *
 	(void)unit;
 	return false;
 }
-void fw89_format_size(char *buf, size_t len, uint64_t bytes) {
+void ui_free_text(char *buf, size_t len, uint64_t bytes) {
 	snprintf(buf, len, "%llu", (unsigned long long)bytes);
 }
 fw89_settings *fw89_settings_open(const struct fw89_settings_def *def) {

@@ -6,18 +6,22 @@
  * and the info screen.
  */
 #include <dirent.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <fw89/bluetooth.h>
+#include <fw89/system/jars.h>
 #include <fw89/system/store.h>
 #include <fw89/system/update.h>
 
-#include "files.h"
+#include "install.h"
+#include <fw89/system/attributes.h>
 
 /* Below the UI (100) and mediad (90): copying never delays a key or a scan step. */
 #define OP_PRIORITY 80
@@ -29,7 +33,7 @@ static struct files_folder *folder_of(fw89_screen *s) {
 
 static struct files_entry *focused(fw89_screen *s) {
 	struct files_folder *d = folder_of(s);
-	unsigned i = fw89_list_focus(s);
+	unsigned i = files_focus(s);
 	return i < d->n ? &d->e[i] : NULL;
 }
 
@@ -38,12 +42,12 @@ static void entry_path(char *buf, size_t len, const struct files_folder *d, cons
 		buf[0] = '\0';
 }
 
-/* "{i} of {n}" */
-static const char *of_n(char *buf, size_t len, uint32_t i, uint32_t n) {
-	char a[12], b[12], tmp[48];
+/* key, a text with "{i}" and "{n}" */
+static const char *of_n(char *buf, size_t len, const char *key, uint32_t i, uint32_t n) {
+	char a[12], b[12], tmp[160];
 	snprintf(a, sizeof(a), "%u", (unsigned)i);
 	snprintf(b, sizeof(b), "%u", (unsigned)n);
-	files_subst(tmp, sizeof(tmp), "files.of", "i", a);
+	files_subst(tmp, sizeof(tmp), key, "i", a);
 	const char *at = strstr(tmp, "{n}");
 	if (!at)
 		snprintf(buf, len, "%s", tmp);
@@ -82,75 +86,225 @@ static void op_show(struct files *f) {
 	fw89_format_size(total, sizeof(total), p.total);
 	snprintf(bytes, sizeof(bytes), "%s / %s", done, total);
 	fw89_progress_update(f->op.screen, p.item[0] ? p.item : "…",
-	        of_n(counts, sizeof(counts), i > p.files ? p.files : i, p.files), pct, bytes);
+	        of_n(counts, sizeof(counts), "files.of", i > p.files ? p.files : i, p.files), pct,
+	        bytes);
 }
 
-/* The jar is in its folder in FW89_JAVA_DIR: the .jad beside the original follows it under its new name (a
-   stale one of that name goes), then it runs. */
-static void install_done(const struct files_op *o) {
-	char jad[FOP_PATH_MAX], dst[FOP_PATH_MAX];
-	size_t n = strlen(o->src), m = strlen(o->dst);
-	snprintf(jad, sizeof(jad), "%.*sjad", (int)(n - 3), o->src);
-	if (o->src[n - 1] == 'R')
-		memcpy(jad + n - 3, "JAD", 3);
-	snprintf(dst, sizeof(dst), "%.*sjad", (int)(m - 3), o->dst);
-	unlink(dst);
-	struct fop_scan scan;
-	int err;
-	if (fop_scan(jad, &scan) == 0) {
-		fop *op = fop_start(FOP_COPY, jad, dst, &scan, OP_PRIORITY, &err);
-		if (op)
-			fop_finish(op);
+static void add_line(char *text, size_t len, const char *line) {
+	size_t n = strlen(text);
+	snprintf(text + n, len - n, "%s%s", n ? "\n" : "", line);
+}
+
+static void result_dialog(const struct files_op *o, const char *title, const char *text) {
+	struct fw89_dialog d = {.icon = FW89_ICON_WARNING,
+	        .tone = FW89_TONE_WARN,
+	        .title = title,
+	        .text = text,
+	        .right = fw89_tr("ui.ok")};
+	fw89_dialog_show(o->from, &d);
+}
+
+static const char *op_cant(int kind) {
+	return kind == FOP_COPY   ? "files.cant_copy"
+	       : kind == FOP_MOVE ? "files.cant_move"
+	                          : "files.cant_delete";
+}
+
+/* What a part of several entries came to: how many are done, and what the first that isn't says. */
+static void show_part(const struct files_op *o, const struct fop_progress *p) {
+	char text[900] = "", line[400], why[96];
+	int err = p->err, drive = err_drive(o->src, o->dst[0] ? o->dst : NULL);
+	if (err == -ECANCELED && !p->items_done && !p->copied && !p->partial && !p->old_left[0]) {
+		fw89_toast(fw89_tr("files.stopped"), FW89_ICON_X);
+		return;
 	}
-	fw89_app_start("j2me", o->dst);
+	bool marked = false;
+	for (unsigned i = 0; i < o->list->n; i++)
+		marked |= o->list->items[i].err && o->list->items[i].err != -ENOENT;
+	marked &= files_drive_ready(files_drive_of(o->src));
+	of_n(line, sizeof(line), "files.part_items", p->items_done, o->list->n);
+	if (marked)
+		snprintf(line + strlen(line), sizeof(line) - strlen(line), " %s",
+		        fw89_tr("files.still_marked"));
+	add_line(text, sizeof(text), line);
+	if (err == -ENOTEMPTY && p->removing) {
+		add_line(text, sizeof(text), fw89_tr("files.move_left"));
+	} else if (err != -ECANCELED) {
+		snprintf(line, sizeof(line), "%s: %s", p->failed,
+		        files_error_text(why, sizeof(why), err, drive));
+		bool all = err == -ENOSPC || err == -ENODEV ||
+		           (drive == DRIVE_CARD && !files_drive_ready(drive));
+		add_line(text, sizeof(text), all ? files_error_text(why, sizeof(why), err, drive) : line);
+		if (p->removing)
+			add_line(text, sizeof(text), fw89_tr("files.move_kept"));
+	}
+	if (p->skipped)
+		add_line(text, sizeof(text), fw89_trn("files.skipped", p->skipped, line, sizeof(line)));
+	if (p->partial)
+		add_line(text, sizeof(text), fw89_tr("files.part_left"));
+	if (p->old_left[0])
+		add_line(text, sizeof(text),
+		        files_subst(line, sizeof(line), "files.old_left", "name", p->old_left));
+	result_dialog(o, fw89_tr(err == -ECANCELED ? "files.stopped" : op_cant(o->kind)), text);
+}
+
+/* What a copy or move came to: a toast when all of it is done, else a dialog with what is where. */
+static void show_result(const struct files_op *o, const struct fop_progress *p) {
+	bool copy = o->kind == FOP_COPY;
+	bool mixed = false;
+	if (o->list->clipboard) {
+		copy = !o->list->items[0].move;
+		for (unsigned i = 1; i < o->list->n; i++)
+			if (o->list->items[i].move == copy) {
+				mixed = true;
+				break;
+			}
+	}
+	int err = p->err;
+	if (err && o->list->n > 1) {
+		show_part(o, p);
+		return;
+	}
+	char title[64], text[600] = "", line[300];
+	/* The files that were brought, when the title can say so. */
+	fw89_trn(copy || (err && err != -ENOTEMPTY) ? "files.copied" : "files.moved", p->copied, title,
+	        sizeof(title));
+	if (mixed && !err)
+		snprintf(title, sizeof(title), "%s · %s", fw89_tr("files.paste"), fw89_tr("ui.done"));
+	if (err == -ENOTEMPTY && p->removing) {
+		if (!p->skipped)
+			add_line(text, sizeof(text), fw89_tr("files.move_left"));
+	} else if (err && p->removing) {
+		add_line(text, sizeof(text), fw89_tr("files.move_kept"));
+		if (err != -ECANCELED)
+			add_line(text, sizeof(text),
+			        files_error_text(line, sizeof(line), err, err_drive(o->src, NULL)));
+	} else if (err) {
+		snprintf(title, sizeof(title), "%s",
+		        fw89_tr(err == -ECANCELED ? "files.stopped"
+		                : copy            ? "files.cant_copy"
+		                                  : "files.cant_move"));
+		if (err != -ECANCELED)
+			add_line(text, sizeof(text),
+			        files_error_text(line, sizeof(line), err, err_drive(o->src, o->dst)));
+		if (o->onto == FOP_MERGE && p->copied)
+			add_line(text, sizeof(text),
+			        of_n(line, sizeof(line),
+			                copy                                               ? "files.part_copied"
+			                : files_drive_of(o->src) == files_drive_of(o->dst) ? "files.part_moved"
+			                                                                   : "files.part_kept",
+			                p->copied, p->files));
+	}
+	if (p->skipped)
+		add_line(text, sizeof(text), fw89_trn("files.skipped", p->skipped, line, sizeof(line)));
+	if (p->old_gone && err && !p->removing)
+		add_line(text, sizeof(text), fw89_tr("files.old_gone"));
+	if (p->partial)
+		add_line(text, sizeof(text), fw89_tr("files.part_left"));
+	if (p->old_left[0])
+		add_line(text, sizeof(text),
+		        files_subst(line, sizeof(line), "files.old_left", "name", p->old_left));
+	bool done = !err || (err == -ENOTEMPTY && p->skipped);
+	if (err == -ECANCELED && !text[0]) {
+		fw89_toast(title, FW89_ICON_X);
+	} else if (done && !p->old_left[0]) {
+		snprintf(line, sizeof(line), "%s", title);
+		if (text[0])
+			add_line(line, sizeof(line), text);
+		fw89_toast(line, FW89_ICON_CHECK_CIRCLE | FW89_ICON_FILL);
+	} else {
+		result_dialog(o, title, text);
+	}
 }
 
 /* Back may arrive after success but before the next poll. Report the worker's actual
-   result, even then. A late stop still prevents an installed jar from launching. */
-static void op_end(struct files *f, int err, bool stop_requested) {
+   result, even then. */
+static void op_end(struct files *f, const struct fop_progress *p) {
+	if (f->prefs.keep_lit)
+		fw89_app_keep_screen_on(f->app, false);
 	struct files_op o = f->op;
-	char buf[64];
+	int err = p->err;
 	f->op.op = NULL;
+	f->op.list = NULL;
 	fw89_timer_stop(o.poll);
 	fw89_progress_close(o.screen);
+	if (o.list->clipboard)
+		files_clip_done(f, o.list);
+	else
+		files_marks_done(folder_of(o.from), o.list);
 	files_refresh(f);
 	files_media_changed(f, o.src);
-	if (o.install) {
-		if (err && err != -ECANCELED)
-			files_error(o.from, "files.cant_install", err, err_drive(o.src, o.dst));
-		else if (stop_requested || err)
-			fw89_toast(fw89_tr("files.stopped"), FW89_ICON_X);
-		else
-			install_done(&o);
-		return;
-	}
 	if (o.kind != FOP_DELETE) {
 		files_media_changed(f, o.dst);
 		/* Back from the picker to the folder. */
 		fw89_screen_pop(o.screen);
-	}
-	if (err == -ENOTEMPTY && o.kind == FOP_MOVE) {
-		struct fw89_dialog d = {.icon = FW89_ICON_WARNING,
-		        .tone = FW89_TONE_WARN,
-		        .title = fw89_trn("files.moved", o.files, buf, sizeof(buf)),
-		        .text = fw89_tr("files.move_left"),
-		        .right = fw89_tr("ui.ok")};
-		fw89_dialog_show(o.from, &d);
-	} else if (err && err != -ECANCELED) {
-		files_error(o.from,
-		        o.kind == FOP_COPY   ? "files.cant_copy"
-		        : o.kind == FOP_MOVE ? "files.cant_move"
-		                             : "files.cant_delete",
-		        err, err_drive(o.src, o.kind == FOP_DELETE ? NULL : o.dst));
-	} else if (err) {
+		if (o.list->direct && !err && !p->skipped) {
+			files_switch(o.from);
+			struct files_folder *dest = folder_of(o.from);
+			snprintf(dest->focus_name, sizeof(dest->focus_name), "%s", fop_list_name(o.list, 0));
+			fw89_screen_rebuild(o.from);
+		}
+		show_result(&o, p);
+	} else if (err && o.list->n > 1) {
+		show_part(&o, p);
+	} else if (err == -ECANCELED) {
 		fw89_toast(fw89_tr("files.stopped"), FW89_ICON_X);
-	} else if (o.kind == FOP_DELETE) {
-		fw89_toast(fw89_tr("files.deleted"), FW89_ICON_TRASH);
+	} else if (err) {
+		files_error(o.from, "files.cant_delete", err, err_drive(o.src, NULL));
 	} else {
-		fw89_toast(fw89_trn(o.kind == FOP_COPY ? "files.copied" : "files.moved", o.files, buf,
-		                   sizeof(buf)),
-		        FW89_ICON_CHECK_CIRCLE | FW89_ICON_FILL);
+		fw89_toast(fw89_tr("files.deleted"), FW89_ICON_TRASH);
 	}
+	fop_list_put(o.list);
+}
+
+static void op_cancelled(fw89_screen *s);
+static void op_dialog(struct files *f);
+
+static void both_chosen(fw89_screen *s, int index) {
+	struct files *f = files_of(s);
+	if (!f->op.op)
+		return;
+	f->op.asked = false;
+	if (index < 0) {
+		op_cancelled(s);
+		return;
+	}
+	unsigned i = (unsigned)index, n = f->op.nanswers;
+	fop_answer(f->op.op, f->op.answers[i % n], i >= n);
+	op_dialog(f);
+}
+
+/* Asks about the file or folder that waits: its place is taken. */
+static void ask_both(struct files *f, const struct fop_progress *p) {
+	static const struct {
+		uint8_t answer;
+		const char *key, *all;
+	} rows[] = {{FOP_INTO, "files.write_into", "files.write_into_all"},
+	        {FOP_OVERWRITE, "files.replace", "files.replace_all"},
+	        {FOP_SKIP, "files.skip", "files.skip_all"},
+	        {FOP_KEEP, "files.keep_both", "files.keep_all"}};
+	const char *items[8];
+	char title[300];
+	uint32_t *left = p->asking_folder ? &f->op.folders : &f->op.both;
+	bool all = *left > 1;
+	unsigned n = 0;
+	if (*left)
+		--*left;
+	f->op.asked = true;
+	for (unsigned i = 0; i < 4; i++) {
+		if (rows[i].answer == FOP_INTO ? !p->asking_folder
+		                               : rows[i].answer == FOP_OVERWRITE && p->asking_kinds)
+			continue;
+		f->op.answers[n] = rows[i].answer;
+		items[n++] = fw89_tr(rows[i].key);
+	}
+	f->op.nanswers = (uint8_t)n;
+	for (unsigned i = 0; all && i < 4; i++)
+		for (unsigned k = 0; k < f->op.nanswers; k++)
+			if (f->op.answers[k] == rows[i].answer)
+				items[n++] = fw89_tr(rows[i].all);
+	fw89_sheet(f->op.screen, files_subst(title, sizeof(title), "files.exists", "name", p->item),
+	        items, n, 0, both_chosen);
 }
 
 static void op_poll(void *ctx) {
@@ -160,26 +314,41 @@ static void op_poll(void *ctx) {
 		return;
 	fop_get(f->op.op, &p);
 	if (!p.finished) {
-		if (!f->op.scanned && !f->op.cancelled)
+		if (p.asking && !f->op.asked && !f->op.cancelled)
+			ask_both(f, &p);
+		else if (!f->op.scanned && !f->op.cancelled)
 			op_show(f);
 		return;
 	}
 	if (f->op.scanned) {
 		struct files_op o = f->op;
 		struct fop_scan scan;
-		int err = fop_finish_scan(o.op, &scan);
+		int err = fop_finish_scan(o.op, &scan, &f->there);
 		f->op.op = NULL;
+		f->op.list = NULL;
 		fw89_timer_stop(o.poll);
 		fw89_progress_close(o.screen);
 		if (!o.cancelled) {
 			if (err)
-				files_error(o.screen, "files.info_title", err, files_drive_of(o.src));
+				files_error(o.screen, o.cant, err, files_drive_of(o.src));
 			else
 				o.scanned(o.screen, o.src, &scan);
 		}
+		fop_list_put(o.list);
 		return;
 	}
-	op_end(f, fop_finish(f->op.op), f->op.cancelled);
+	fop_finish(f->op.op);
+	if (f->op.job) {
+		struct files_op o = f->op;
+		f->op.op = NULL;
+		f->op.list = NULL;
+		fw89_timer_stop(o.poll);
+		fw89_progress_close(o.screen);
+		o.job->ended(o.screen, o.list, &p);
+		fop_list_put(o.list);
+		return;
+	}
+	op_end(f, &p);
 }
 
 /* Right softkey or END on the progress dialog (its overlay is closed already). */
@@ -197,45 +366,53 @@ bool files_busy(struct files *f) {
 	return f->op.op != NULL;
 }
 
-static void scan_folder(fw89_screen *s, const char *path, files_scanned done) {
+/* DST is where it is to go (fop_start_list), or NULL. CANT is the title of an error. */
+static void scan_list(fw89_screen *s, struct fop_list *list, const char *dst, files_scanned done,
+        const char *cant) {
 	struct files *f = files_of(s);
+	char first[FOP_PATH_MAX], count[48];
 	if (files_busy(f))
 		return;
 	int err = -ENOMEM;
+	fop_list_path(list, 0, first);
 	fw89_timer *poll = fw89_timer_start(f->app, POLL_MS, true, op_poll, f);
-	fop *op = poll ? fop_start(FOP_SCAN, path, NULL, NULL, OP_PRIORITY, &err) : NULL;
+	fop *op =
+	        poll ? fop_start_list(FOP_SCAN, list, dst, FOP_REFUSE, FOP_ASK, NULL, OP_PRIORITY, &err)
+	             : NULL;
 	if (!op) {
 		fw89_timer_stop(poll);
-		files_error(s, "files.info_title", err, files_drive_of(path));
+		files_error(s, cant, err, files_drive_of(first));
 		return;
 	}
-	f->op = (struct files_op){.op = op, .poll = poll, .screen = s, .scanned = done};
-	snprintf(f->op.src, sizeof(f->op.src), "%s", path);
+	f->op = (struct files_op){.op = op,
+	        .poll = poll,
+	        .screen = s,
+	        .scanned = done,
+	        .cant = cant,
+	        .list = fop_list_hold(list)};
+	strcpy(f->op.src, first);
 	fw89_progress_show(s, FW89_ICON_FOLDER_OPEN, fw89_tr("files.info_title"), op_cancelled);
-	fw89_progress_update(s, fw89_path_name(path), "…", 0, NULL);
+	fw89_progress_update(s,
+	        list->n > 1 ? fw89_trn("files.items", (int)list->n, count, sizeof(count))
+	                    : fop_list_name(list, 0),
+	        "…", 0, NULL);
 }
 
-static void op_start(fw89_screen *s, fw89_screen *from, int kind, const char *src, const char *dst,
-        const struct fop_scan *scan) {
-	struct files *f = files_of(s);
-	/* Reserve the completion callback before letting a worker change the filesystem. */
-	fw89_timer *poll = fw89_timer_start(f->app, POLL_MS, true, op_poll, f);
-	int err = -ENOMEM;
-	fop *op = poll ? fop_start(kind, src, dst, scan, OP_PRIORITY, &err) : NULL;
-	if (!op) {
-		fw89_timer_stop(poll);
-		files_error(s,
-		        kind == FOP_DELETE ? "files.cant_delete"
-		        : kind == FOP_COPY ? "files.cant_copy"
-		                           : "files.cant_move",
-		        err, err_drive(src, dst));
+static void scan_folder(fw89_screen *s, const char *path, files_scanned done, const char *cant) {
+	struct fop_list *list = fop_list_of(path, true);
+	if (list)
+		scan_list(s, list, NULL, done, cant);
+	fop_list_put(list);
+}
+
+static void op_dialog(struct files *f) {
+	int kind = f->op.kind;
+	if (f->op.job) {
+		fw89_progress_show(f->op.screen, f->op.job->icon, fw89_tr(f->op.job->title), op_cancelled);
+		op_show(f);
 		return;
 	}
-	f->op = (struct files_op){.op = op, .poll = poll, .kind = kind, .screen = s,
-	        .from = from, .files = scan->files};
-	snprintf(f->op.src, sizeof(f->op.src), "%s", src);
-	snprintf(f->op.dst, sizeof(f->op.dst), "%s", dst ? dst : "");
-	fw89_progress_show(s,
+	fw89_progress_show(f->op.screen,
 	        kind == FOP_COPY   ? FW89_ICON_COPY
 	        : kind == FOP_MOVE ? FW89_ICON_ARROW_RIGHT
 	                           : FW89_ICON_TRASH,
@@ -243,113 +420,58 @@ static void op_start(fw89_screen *s, fw89_screen *from, int kind, const char *sr
 	op_show(f);
 }
 
-/* --- Installing a jar into FW89_JAVA_DIR/<MIDlet-Name> -------------------------------------- */
-
-static void space_dialog(fw89_screen *s, uint64_t need, uint64_t avail);
-
-/* name, cut at a character boundary to fit what the VM runs (FW89_JAVA_NAME_MAX, under the
-   phone's own limit) with ".jar" and fop_unique's " (999)", and without ";" (the VM's classpath
-   separator). */
-static void install_name(char *out, size_t len, const char *name) {
-	size_t max = files_name_max(DRIVE_PHONE);
-	if (max > FW89_JAVA_NAME_MAX)
-		max = FW89_JAVA_NAME_MAX;
-	size_t base = strlen(name) - 4;
-	if (strlen(name) > max) {
-		base = max - 4 - 6;
-		while (base > 0 && ((unsigned char)name[base] & 0xC0) == 0x80)
-			base--;
-	}
-	snprintf(out, len, "%.*s.jar", (int)base, name);
-	for (char *c = out; *c; c++)
-		if (*c == ';')
-			*c = '_';
-}
-
-/* The game's folder in FW89_JAVA_DIR (doc/java-games.md): the MIDlet-Name of the .jad beside jar,
-   else jar's name less ".jar" (base, from install_name), without what a folder's name cannot
-   hold and cut as install_name cuts. */
-static void install_folder(char *out, size_t len, const char *jar, const char *base) {
-	char jad[FOP_PATH_MAX], line[128];
-	size_t n = strlen(jar);
-	out[0] = 0;
-	snprintf(jad, sizeof(jad), "%.*s%s", (int)(n - 3), jar, jar[n - 1] == 'R' ? "JAD" : "jad");
-	FILE *f = fopen(jad, "r");
-	while (f && !out[0] && fgets(line, sizeof(line), f)) {
-		if (strncmp(line, "MIDlet-Name:", 12) != 0)
-			continue;
-		const char *v = line + 12;
-		while (*v == ' ')
-			v++;
-		snprintf(out, len, "%.*s", (int)strcspn(v, "\r\n"), v);
-	}
-	if (f)
-		fclose(f);
-	size_t max = len - 1 < FW89_JAVA_NAME_MAX - 6 ? len - 1 : FW89_JAVA_NAME_MAX - 6;
-	if (strlen(out) > max) {
-		size_t cut = max;
-		while (cut > 0 && ((unsigned char)out[cut] & 0xC0) == 0x80)
-			cut--;
-		out[cut] = 0;
-	}
-	for (char *c = out; *c; c++)
-		if (strchr("/\\:*?\"<>|;", *c) || (unsigned char)*c < ' ')
-			*c = '_';
-	size_t m = strlen(out);
-	while (m > 0 && (out[m - 1] == ' ' || out[m - 1] == '.'))
-		out[--m] = 0;
-	if (!out[0])
-		snprintf(out, len, "%s", base);
-}
-
-static void install_chosen(fw89_screen *s, bool left) {
+static void op_start(fw89_screen *s, fw89_screen *from, int kind, struct fop_list *list,
+        const char *dst, enum fop_onto onto, const struct fop_scan *scan) {
 	struct files *f = files_of(s);
-	char name[64], folder[64], dir[FOP_PATH_MAX], dst[FOP_PATH_MAX];
-	struct fop_scan scan;
-	uint64_t avail, total, bsize;
-	if (!left || files_busy(f))
-		return;
-	int err = fop_scan(f->dialog_path, &scan);
-	if (!err && files_space(DRIVE_PHONE, &avail, &total, &bsize) &&
-	        fop_need(&scan, bsize, 1) > avail) {
-		space_dialog(s, fop_need(&scan, bsize, 1), avail);
-		return;
-	}
-	install_name(name, sizeof(name), fw89_path_name(f->dialog_path));
-	name[strlen(name) - 4] = 0;
-	install_folder(folder, sizeof(folder), f->dialog_path, name);
-	strcat(name, ".jar");
-	if (!err)
-		err = mkdir(FW89_JAVA_DIR, 0777) == 0 || errno == EEXIST ? 0 : -errno;
-	if (!err && (size_t)snprintf(dir, sizeof(dir), "%s/%s", FW89_JAVA_DIR, folder) >= sizeof(dir))
-		err = -ENAMETOOLONG;
-	if (!err)
-		err = mkdir(dir, 0777) == 0 || errno == EEXIST ? 0 : -errno;
-	if (!err)
-		err = fop_unique(dir, name, false, dst, sizeof(dst));
-	if (!err && strlen(fw89_path_name(dst)) > files_name_max(DRIVE_PHONE))
-		err = -ENAMETOOLONG;
-	if (err) {
-		files_error(s, "files.cant_install", err, DRIVE_PHONE);
+	char src[FOP_PATH_MAX];
+	fop_list_path(list, 0, src);
+	/* Reserve the completion callback before letting a worker change the filesystem. */
+	fw89_timer *poll = fw89_timer_start(f->app, POLL_MS, true, op_poll, f);
+	int err = -ENOMEM;
+	fop *op = poll ? fop_start_list(kind, list, dst, onto, FOP_ASK, scan, OP_PRIORITY, &err) : NULL;
+	if (!op) {
+		fw89_timer_stop(poll);
+		files_error(s, op_cant(kind), err, err_drive(src, dst));
 		return;
 	}
-	op_start(s, s, FOP_COPY, f->dialog_path, dst, &scan);
-	if (f->op.op)
-		f->op.install = true;
+	f->op = (struct files_op){.op = op,
+	        .poll = poll,
+	        .kind = kind,
+	        .screen = s,
+	        .from = from,
+	        .list = fop_list_hold(list),
+	        .onto = onto,
+	        .both = f->there.both,
+	        .folders = f->there.folders};
+	if (f->prefs.keep_lit)
+		fw89_app_keep_screen_on(f->app, true);
+	strcpy(f->op.src, src);
+	snprintf(f->op.dst, sizeof(f->op.dst), "%s", dst ? dst : "");
+	op_dialog(f);
 }
 
-void files_ask_install(fw89_screen *s, const char *path) {
+void files_run(fw89_screen *s, struct fop_list *list, const struct files_job *job, void *ctx) {
 	struct files *f = files_of(s);
-	snprintf(f->dialog_path, sizeof(f->dialog_path), "%s", path);
-	struct fw89_dialog d = {.icon = FW89_ICON_CARDS,
-	        .tone = FW89_TONE_ACCENT,
-	        .title = fw89_tr("files.install_title"),
-	        .name = fw89_path_name(path),
-	        .text = fw89_tr("files.install_text"),
-	        .left = fw89_tr("files.install"),
-	        .right = fw89_tr("ui.cancel"),
-	        .done = install_chosen};
-	fw89_dialog_show(s, &d);
+	fw89_timer *poll = fw89_timer_start(f->app, POLL_MS, true, op_poll, f);
+	int err = -ENOMEM;
+	fop *op = NULL;
+	if (poll)
+		op = fop_start_work(list, job->run, job->release, ctx, OP_PRIORITY, &err);
+	else
+		job->release(ctx);
+	if (!op) {
+		fw89_timer_stop(poll);
+		files_error(s, job->cant, err, files_drive_of(list->dir));
+		return;
+	}
+	f->op = (struct files_op){.op = op,
+	        .poll = poll,
+	        .kind = FOP_WORK,
+	        .screen = s,
+	        .from = s,
+	        .list = fop_list_hold(list),
+	        .job = job};
+	op_dialog(f);
 }
 
 /* --- The destination picker ----------------------------------------------------------------- */
@@ -407,13 +529,18 @@ static unsigned pick_drives(void) {
 	return files_drive_ready(DRIVE_CARD) ? 2 : 1;
 }
 
+static int pick_drive(unsigned row) {
+	return row ? DRIVE_CARD : DRIVE_PHONE;
+}
+
 static void pick_drive_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
 	static char sub[48];
 	uint64_t avail, total;
-	r->icon = i == DRIVE_CARD ? FW89_ICON_SIM_CARD : FW89_ICON_DEVICE_MOBILE;
-	r->label = files_drive_name((int)i);
-	if (files_space((int)i, &avail, &total, NULL)) {
+	int drive = pick_drive(i);
+	r->icon = drive == DRIVE_CARD ? FW89_ICON_SIM_CARD : FW89_ICON_DEVICE_MOBILE;
+	r->label = files_drive_name(drive);
+	if (files_space(drive, &avail, &total, NULL)) {
 		files_free_text(sub, sizeof(sub), avail);
 		r->sub = sub;
 	}
@@ -481,7 +608,7 @@ static void pick_activate(fw89_screen *s, unsigned row) {
 	struct files_pick *p = pick_of(s);
 	char next[FOP_PATH_MAX];
 	if (!p->at[0]) {
-		pick_go(s, files_drive_root((int)row));
+		pick_go(s, files_drive_root(pick_drive(row)));
 	} else if (row == 0) {
 		pick_up(s);
 	} else if (row <= p->ndirs) {
@@ -490,7 +617,7 @@ static void pick_activate(fw89_screen *s, unsigned row) {
 	}
 }
 
-static void space_dialog(fw89_screen *s, uint64_t need, uint64_t avail) {
+void files_space_dialog(fw89_screen *s, uint64_t need, uint64_t avail) {
 	char a[24], b[24], tmp[96], text[96];
 	fw89_format_size(a, sizeof(a), need);
 	fw89_format_size(b, sizeof(b), avail);
@@ -508,38 +635,139 @@ static void space_dialog(fw89_screen *s, uint64_t need, uint64_t avail) {
 	fw89_dialog_show(s, &d);
 }
 
-static void pick_scanned(fw89_screen *s, const char *path, const struct fop_scan *scan) {
+static const char *pick_cant(const struct files_pick *p) {
+	return op_cant(p->kind);
+}
+
+static void replace_first(fw89_screen *s, bool left) {
 	struct files_pick *p = pick_of(s);
-	char dst[FOP_PATH_MAX];
-	if (!p->at[0] || strcmp(path, p->src))
-		return;
+	if (left)
+		op_start(s, p->from, p->kind, p->list, p->dst, FOP_REPLACE_FIRST, &p->scan);
+}
+
+/* Starts the copy or move if there is room for it. */
+static void pick_start(fw89_screen *s, enum fop_onto onto) {
+	struct files_pick *p = pick_of(s);
 	uint64_t avail, total, bsize;
-	const char *title = p->kind == FOP_COPY ? "files.cant_copy" : "files.cant_move";
 	int to = files_drive_of(p->at);
-	if (scan->name_max > files_name_max(to)) {
-		struct fw89_dialog d = {.icon = FW89_ICON_WARNING,
-		        .tone = FW89_TONE_WARN,
-		        .title = fw89_tr(title),
-		        .name = scan->long_name,
-		        .text = fw89_tr("files.err_long"),
-		        .right = fw89_tr("ui.ok")};
-		fw89_dialog_show(s, &d);
-		return;
-	}
 	bool rename_only = p->kind == FOP_MOVE && files_drive_of(p->src) == to;
 	if (!rename_only && files_space(to, &avail, &total, &bsize)) {
-		uint64_t need = fop_need(scan, bsize, 1);
+		struct fop_scan extra = p->scan;
+		if (onto == FOP_MERGE || onto == FOP_DECIDE) {
+			extra.files -= p->there.both;
+			extra.bytes -= p->there.both_bytes;
+		}
+		uint64_t need = fop_need(&extra, bsize, 1);
+		if (need > avail && onto == FOP_REPLACE && need <= avail + p->there.old_bytes) {
+			struct fw89_dialog d = {.icon = FW89_ICON_WARNING,
+			        .tone = FW89_TONE_DANGER,
+			        .title = fw89_tr("files.replace_first"),
+			        .name = fw89_path_name(p->dst),
+			        .text = fw89_tr("files.replace_first_text"),
+			        .left = fw89_tr("files.replace"),
+			        .right = fw89_tr("ui.cancel"),
+			        .done = replace_first};
+			fw89_dialog_show(s, &d);
+			return;
+		}
 		if (need > avail) {
-			space_dialog(s, need, avail);
+			files_space_dialog(s, need, avail);
 			return;
 		}
 	}
-	int err = fop_unique(p->at, fw89_path_name(p->src), p->src_dir, dst, sizeof(dst));
-	if (err) {
-		files_error(s, title, err, to);
+	op_start(s, p->from, p->kind, p->list, p->dst, onto, &p->scan);
+}
+
+static void pick_keep_both(fw89_screen *s) {
+	struct files_pick *p = pick_of(s);
+	int err = fop_unique(p->at, fw89_path_name(p->src), p->src_dir, p->dst, sizeof(p->dst));
+	if (err)
+		files_error(s, pick_cant(p), err, files_drive_of(p->at));
+	else
+		pick_start(s, FOP_REFUSE);
+}
+
+static void into_chosen(fw89_screen *s, int index) {
+	if (index == 0)
+		pick_start(s, FOP_MERGE);
+	else if (index == 1)
+		pick_start(s, FOP_REPLACE);
+}
+
+static void replace_chosen(fw89_screen *s, int index) {
+	if (index == 0)
+		pick_start(s, FOP_REPLACE);
+	else if (index == 1)
+		pick_keep_both(s);
+}
+
+static void keep_chosen(fw89_screen *s, int index) {
+	if (index == 0)
+		pick_keep_both(s);
+}
+
+/* The name is taken at the destination: a folder can be written into, and like replaces like. */
+static void pick_ask(fw89_screen *s) {
+	struct files_pick *p = pick_of(s);
+	const char *into[] = {
+	        fw89_tr("files.write_into"), fw89_tr("files.replace"), fw89_tr("ui.cancel")};
+	const char *both[] = {
+	        fw89_tr("files.replace"), fw89_tr("files.keep_both"), fw89_tr("ui.cancel")};
+	char title[300];
+	files_subst(title, sizeof(title), "files.exists", "name", fw89_path_name(p->src));
+	if ((p->there.kind == FOP_FOLDER) != p->src_dir || fop_within(p->src, p->dst))
+		fw89_sheet(s, title, both + 1, 2, 0, keep_chosen);
+	else if (p->src_dir)
+		fw89_sheet(s, title, into, 3, 0, into_chosen);
+	else
+		fw89_sheet(s, title, both, 3, 0, replace_chosen);
+}
+
+static void name_dialog(fw89_screen *s, const char *name, const char *why) {
+	struct fw89_dialog d = {.icon = FW89_ICON_WARNING,
+	        .tone = FW89_TONE_WARN,
+	        .title = fw89_tr(pick_cant(pick_of(s))),
+	        .name = name,
+	        .text = fw89_tr(why),
+	        .right = fw89_tr("ui.ok")};
+	fw89_dialog_show(s, &d);
+}
+
+static bool same_path(const char *a, const char *b) {
+	return fop_within(a, b) && fop_within(b, a);
+}
+
+static void pick_scanned(fw89_screen *s, const char *path, const struct fop_scan *scan) {
+	struct files_pick *p = pick_of(s);
+	if (!p->at[0] || strcmp(path, p->src))
 		return;
+	int to = files_drive_of(p->at);
+	p->scan = *scan;
+	p->there = files_of(s)->there;
+	if (scan->name_max > files_name_max(to))
+		name_dialog(s, scan->long_name, "files.err_long");
+	else if (to == DRIVE_CARD && scan->bad_name[0])
+		name_dialog(s, scan->bad_name, "files.err_name");
+	else if (p->list->twice)
+		name_dialog(s, fop_list_name(p->list, p->list->twice_at), "files.err_twice");
+	else if (p->list->n > 1)
+		pick_start(s, FOP_DECIDE);
+	else if (same_path(p->dst, p->src))
+		pick_keep_both(s); /* a copy in its own folder */
+	else if (p->there.kind != FOP_NOTHING)
+		pick_ask(s);
+	else
+		pick_start(s, FOP_REFUSE);
+}
+
+static bool into_itself(const struct files_pick *p) {
+	char path[FOP_PATH_MAX];
+	for (unsigned i = 0; i < p->list->n; i++) {
+		fop_list_path(p->list, i, path);
+		if (p->list->items[i].dir && fop_within(p->at, path))
+			return true;
 	}
-	op_start(s, p->from, p->kind, p->src, dst, scan);
+	return false;
 }
 
 static void pick_here(fw89_screen *s) {
@@ -549,22 +777,31 @@ static void pick_here(fw89_screen *s) {
 	if (!p->at[0])
 		return;
 	snprintf(parent, sizeof(parent), "%.*s", (int)fw89_path_parent_len(p->src), p->src);
-	if (p->kind == FOP_MOVE && !strcmp(parent, p->at)) {
+	if (p->kind == FOP_MOVE && same_path(parent, p->at)) {
 		fw89_toast(fw89_tr("files.already_here"), FW89_ICON_INFO | FW89_ICON_FILL);
 		return;
 	}
-	if (p->src_dir && fw89_path_within(p->at, p->src)) {
+	if (into_itself(p)) {
 		fw89_error(fw89_tr("files.into_itself"));
 		return;
 	}
-	if (p->src_dir) {
-		scan_folder(s, p->src, pick_scanned);
+	if (p->list->n > 1) {
+		strcpy(p->dst, p->at);
+		scan_list(s, p->list, p->dst, pick_scanned, pick_cant(p));
 		return;
 	}
-	int err = fop_scan(p->src, &scan);
+	if (snprintf(p->dst, sizeof(p->dst), "%s/%s", p->at, fw89_path_name(p->src)) >=
+	        (int)sizeof(p->dst)) {
+		files_error(s, pick_cant(p), -ENAMETOOLONG, files_drive_of(p->at));
+		return;
+	}
+	if (p->src_dir || p->list->clipboard) {
+		scan_list(s, p->list, p->dst, pick_scanned, pick_cant(p));
+		return;
+	}
+	int err = fop_look(p->src, p->dst, &scan, &files_of(s)->there);
 	if (err)
-		files_error(s, p->kind == FOP_COPY ? "files.cant_copy" : "files.cant_move",
-		        err, err_drive(p->src, p->at));
+		files_error(s, pick_cant(p), err, err_drive(p->src, p->at));
 	else
 		pick_scanned(s, p->src, &scan);
 }
@@ -599,6 +836,7 @@ static void pick_destroy(fw89_screen *s) {
 	struct files_pick *p = pick_of(s);
 	files_screen_gone(s);
 	free_dirs(p);
+	fop_list_put(p->list);
 	free(p);
 }
 
@@ -609,20 +847,36 @@ static const struct fw89_screen_def pick_def = {.id = "copy-to",
         .destroy = pick_destroy,
         .where = pick_where};
 
-void files_push_picker(fw89_screen *from, int kind, const char *src, bool src_dir) {
+void files_push_picker(fw89_screen *from, int kind, struct fop_list *list) {
 	struct files_pick *p = calloc(1, sizeof(*p));
 	if (!p)
 		return;
 	p->kind = kind;
-	p->src_dir = src_dir;
 	p->from = from;
-	snprintf(p->src, sizeof(p->src), "%s", src);
-	snprintf(p->at, sizeof(p->at), "%.*s", (int)fw89_path_parent_len(src), src);
-	if (!fw89_screen_push(fw89_screen_app(from), &pick_def, p))
+	p->list = fop_list_hold(list);
+	p->src_dir = list->items[0].dir;
+	fop_list_path(list, 0, p->src);
+	snprintf(p->at, sizeof(p->at), "%.*s", (int)fw89_path_parent_len(p->src), p->src);
+	if (!fw89_screen_push(fw89_screen_app(from), &pick_def, p)) {
+		fop_list_put(p->list);
 		free(p);
+	}
 }
 
 /* --- Delete --------------------------------------------------------------------------------- */
+
+void files_pick_at(fw89_screen *s, int kind, struct fop_list *l, const char *path) {
+	struct files *f = files_of(s);
+	files_push_picker(s, kind, l);
+	if (f->front == s || !f->front)
+		return;
+	struct files_pick *p = pick_of(f->front);
+	if (!p || p->list != l)
+		return;
+	snprintf(p->at, sizeof(p->at), "%s", path);
+	fw89_screen_rebuild(f->front);
+	pick_here(f->front);
+}
 
 static void remember_target(fw89_screen *s, const char *path, bool dir) {
 	struct files *f = files_of(s);
@@ -631,7 +885,7 @@ static void remember_target(fw89_screen *s, const char *path, bool dir) {
 }
 
 static struct files_entry *confirmed_target(fw89_screen *s) {
-	return files_confirmed_target(files_of(s), folder_of(s), fw89_list_focus(s));
+	return files_confirmed_target(files_of(s), folder_of(s), files_focus(s));
 }
 
 static void delete_done(fw89_screen *s, bool left) {
@@ -649,29 +903,86 @@ static void delete_done(fw89_screen *s, bool left) {
 		fw89_toast(fw89_tr("files.deleted"), FW89_ICON_TRASH);
 		return;
 	}
-	op_start(s, s, FOP_DELETE, path, NULL, &files_of(s)->delete_scan);
+	struct fop_list *list = fop_list_of(path, true);
+	if (list)
+		op_start(s, s, FOP_DELETE, list, NULL, FOP_REFUSE, &files_of(s)->delete_scan);
+	fop_list_put(list);
+}
+
+static void ask_list(struct files *f, struct fop_list *list) {
+	fop_list_put(f->dialog_list);
+	f->dialog_list = fop_list_hold(list);
+}
+
+static void delete_marked_done(fw89_screen *s, bool left) {
+	struct files *f = files_of(s);
+	if (left && f->dialog_list && !files_busy(f))
+		op_start(s, s, FOP_DELETE, f->dialog_list, NULL, FOP_REFUSE, &f->delete_scan);
+}
+
+/* "3 files · 1.2 MB" */
+static void scan_meta(char *buf, size_t len, const struct fop_scan *scan) {
+	char size[24], count[32];
+	fw89_format_size(size, sizeof(size), scan->bytes);
+	snprintf(buf, len, "%s · %s", fw89_trn("files.n_files", (int)scan->files, count, sizeof(count)),
+	        size);
+}
+
+/* One question about all that is marked; the entries are the ones it counted. */
+static void ask_delete_marked(fw89_screen *s, const char *path, const struct fop_scan *scan) {
+	struct files *f = files_of(s);
+	const struct fop_list *list = f->dialog_list;
+	char title[64], meta[64], text[200];
+	(void)path;
+	f->delete_scan = *scan;
+	bool one = list->n == 1, dir = list->items[0].dir;
+	scan_meta(meta, sizeof(meta), scan);
+	snprintf(text, sizeof(text), "%s%s%s",
+	        !scan->protected ? ""
+	                         : fw89_tr(!one  ? "files.protected_among"
+	                                   : dir ? "files.protected_in"
+	                                         : "files.err_protected"),
+	        scan->protected ? " " : "", fw89_tr("files.cant_undo"));
+	if (one)
+		snprintf(title, sizeof(title), "%s",
+		        fw89_tr(dir ? "files.delete_folder" : "files.delete_file"));
+	else
+		fw89_trn("files.delete_items", (int)list->n, title, sizeof(title));
+	struct fw89_dialog dlg = {.icon = FW89_ICON_TRASH,
+	        .tone = FW89_TONE_DANGER,
+	        .title = title,
+	        .name = one ? fop_list_name(list, 0) : NULL,
+	        .meta = meta,
+	        .text = text,
+	        .left = fw89_tr("files.delete"),
+	        .right = fw89_tr("ui.cancel"),
+	        .done = delete_marked_done};
+	fw89_dialog_show(s, &dlg);
 }
 
 static void ask_delete(fw89_screen *s, const char *path, const struct fop_scan *scan) {
 	struct files_folder *d = folder_of(s);
 	struct files_entry *e = focused(s);
-	char meta[64], size[24], count[32];
+	char meta[64], text[160];
 	if (!e || strcmp(e->name, fw89_path_name(path)) || e->dir != (scan != NULL))
 		return;
+	struct stat st;
+	bool protected = scan ? scan->protected : !stat(path, &st) && !(st.st_mode & S_IWUSR);
+	snprintf(text, sizeof(text), "%s%s%s",
+	        !protected ? "" : fw89_tr(scan ? "files.protected_in" : "files.err_protected"),
+	        protected ? " " : "", fw89_tr("files.cant_undo"));
 	if (scan) {
 		files_of(s)->delete_scan = *scan;
-		fw89_format_size(size, sizeof(size), scan->bytes);
-		snprintf(meta, sizeof(meta), "%s · %s",
-		        fw89_trn("files.n_files", scan->files, count, sizeof(count)), size);
+		scan_meta(meta, sizeof(meta), scan);
 	} else {
-		fw89_format_size(meta, sizeof(meta), files_entry_size(d, e));
+		files_entry_size(d, e, meta, sizeof(meta));
 	}
 	struct fw89_dialog dlg = {.icon = FW89_ICON_TRASH,
 	        .tone = FW89_TONE_DANGER,
 	        .title = fw89_tr(e->dir ? "files.delete_folder" : "files.delete_file"),
 	        .name = e->name,
-	        .meta = meta,
-	        .text = fw89_tr("files.cant_undo"),
+	        .meta = meta[0] ? meta : NULL,
+	        .text = text,
 	        .left = fw89_tr("files.delete"),
 	        .right = fw89_tr("ui.cancel"),
 	        .done = delete_done};
@@ -697,6 +1008,89 @@ static void package_done(fw89_screen *s, int ret, const char *why) {
 	files_refresh(files_of(s));
 }
 
+/* What a run brought into memory: started, or said to be there when others open it. */
+static void ran(fw89_screen *s, int ret, const char *why) {
+	int kind;
+	const char *name = fw89_store_ran(&kind);
+	const struct fw89_app_def *def = NULL;
+	char path[64], err[160] = "";
+	files_refresh(files_of(s));
+	if (ret) {
+		fw89_error(why);
+		return;
+	}
+	for (unsigned i = 0; (def = fw89_app_at(i)) != NULL; i++)
+		if (def->id && !strcmp(def->id, name))
+			break;
+	if (!name[0] || (def && def->menu_hidden)) {
+		fw89_toast(why, FW89_ICON_CHECK);
+		return;
+	}
+	if (kind == FW89_MODULE_CONSOLE) {
+		snprintf(path, sizeof(path), "run:/app/bin/%s", name);
+		fw89_app_start("terminal", path);
+		return;
+	}
+	snprintf(path, sizeof(path), "/app/bin/%s", name);
+	if (fw89_app_start_file(path, NULL, err, sizeof(err)) < 0)
+		fw89_error(err);
+}
+
+void files_run_package(fw89_screen *s, const char *path) {
+	fw89_store_run(s, FW89_STORE_JOB_RUN, path, ran);
+}
+
+static void member_chosen(fw89_screen *s, int index) {
+	struct files *f = files_of(s);
+	struct fw89_store_member *m = NULL;
+	char arg[FOP_PATH_MAX + 40];
+	if (index < 0)
+		return;
+	if (index < fw89_store_members(f->dialog_path, &m)) {
+		snprintf(arg, sizeof(arg), "%s\n%s", f->dialog_path, m[index].name);
+		files_run_package(s, arg);
+	}
+	free(m);
+}
+
+/* Runs the package at dialog_path; of a collection, the one the user picks. */
+static void run_chosen_file(fw89_screen *s) {
+	const char *path = files_of(s)->dialog_path;
+	struct fw89_store_member *m = NULL;
+	int n = fw89_store_members(path, &m);
+	const char **items = n > 0 ? calloc((size_t)n, sizeof(*items)) : NULL;
+	if (items) {
+		for (int i = 0; i < n; i++)
+			items[i] = m[i].title;
+		fw89_sheet(s, fw89_tr("files.run"), items, (unsigned)n, 0, member_chosen);
+	} else {
+		files_run_package(s, path);
+	}
+	free(items);
+	free(m);
+}
+
+static void open_package_chosen(fw89_screen *s, int index) {
+	if (index == 0)
+		run_chosen_file(s);
+	else if (index == 1)
+		files_ask_install_package(s, files_of(s)->dialog_path);
+}
+
+void files_open_package(fw89_screen *s, const char *path) {
+	struct files *f = files_of(s);
+	char title[96];
+	const char *items[] = {fw89_tr("files.run_package"), fw89_tr("files.install_package")};
+	snprintf(f->dialog_path, sizeof(f->dialog_path), "%s", path);
+	if (!fw89_store_available()) {
+		run_chosen_file(s);
+		return;
+	}
+	if (fw89_store_title(path, title, sizeof(title)))
+		snprintf(title, sizeof(title), "%s", fw89_path_name(path));
+	fw89_sheet(s, title, items, 2, 0, open_package_chosen);
+}
+
 static void package_chosen(fw89_screen *s, bool left) {
 	if (left)
 		fw89_store_run(s, FW89_STORE_JOB_INSTALL, files_of(s)->dialog_path, package_done);
@@ -704,12 +1098,16 @@ static void package_chosen(fw89_screen *s, bool left) {
 
 void files_ask_install_package(fw89_screen *s, const char *path) {
 	struct files *f = files_of(s);
-	char meta[48], free_s[24], text[400], title[96];
-	uint32_t free_bytes, total;
-	snprintf(f->dialog_path, sizeof(f->dialog_path), "%s", path);
+	char meta[80], needs_s[24], free_s[24], text[400], title[96];
+	uint32_t needs = fw89_store_needs(path), free_bytes, total;
+	if (path != f->dialog_path)
+		snprintf(f->dialog_path, sizeof(f->dialog_path), "%s", path);
 	fw89_store_space(&free_bytes, &total);
 	fw89_format_size(free_s, sizeof(free_s), free_bytes);
-	snprintf(meta, sizeof(meta), "%s %s", free_s, fw89_tr("files.apps_free"));
+	fw89_format_size(needs_s, sizeof(needs_s), needs);
+	const char *dot = fw89_ui_size(FW89_SIZE_SCREEN_W) < 200 ? "·" : " · ";
+	snprintf(meta, sizeof(meta), "%s%s%s %s", needs ? needs_s : "", needs ? dot : "", free_s,
+	        fw89_tr("files.apps_free"));
 	struct fw89_dialog d = {.icon = FW89_ICON_SQUARES_FOUR,
 	        .tone = FW89_TONE_ACCENT,
 	        .title = fw89_tr("files.install_package_title"),
@@ -755,30 +1153,41 @@ void files_ask_update(fw89_screen *s, const char *path) {
 	fw89_dialog_show(s, &d);
 }
 
+static char uninstalled_title[64]; /* asked for: its files can't tell it once it is gone */
+
 static void uninstalled(fw89_screen *s, int ret, const char *why) {
+	char line[200];
 	if (ret)
 		fw89_error(why);
 	else
-		fw89_toast(why, FW89_ICON_TRASH);
+		fw89_toast(fw89_store_titled(uninstalled_title, fw89_path_name(files_of(s)->dialog_path),
+		                   why, line, sizeof(line)),
+		        FW89_ICON_TRASH);
 	files_refresh(files_of(s));
 }
 
 static void uninstall_done(fw89_screen *s, bool left) {
 	struct files_entry *e = left ? confirmed_target(s) : NULL;
+	char list[4];
 	if (e)
-		fw89_store_run(s, FW89_STORE_JOB_UNINSTALL, e->name, uninstalled);
+		fw89_store_run(s,
+		        fw89_store_users(e->name, list, sizeof(list)) ? FW89_STORE_JOB_UNINSTALL_USERS
+		                                                      : FW89_STORE_JOB_UNINSTALL,
+		        e->name, uninstalled);
 }
 
 static void ask_uninstall(fw89_screen *s, struct files_entry *e, const char *path) {
-	char text[400], title[96];
+	char text[600], title[96];
+	unsigned users = fw89_store_uninstall_text(e->name, text, sizeof(text));
 	struct fw89_dialog dlg = {.icon = FW89_ICON_TRASH,
 	        .tone = FW89_TONE_DANGER,
 	        .title = fw89_tr("files.uninstall_title"),
 	        .name = fw89_store_title(path, title, sizeof(title)) ? e->name : title,
-	        .text = store_text(text, sizeof(text), "files.uninstall_text"),
-	        .left = fw89_tr("files.uninstall"),
+	        .text = text,
+	        .left = fw89_tr(users ? "store.uninstall_all" : "files.uninstall"),
 	        .right = fw89_tr("ui.cancel"),
 	        .done = uninstall_done};
+	snprintf(uninstalled_title, sizeof(uninstalled_title), "%s", dlg.name);
 	remember_target(s, path, e->dir);
 	fw89_dialog_show(s, &dlg);
 }
@@ -787,16 +1196,16 @@ static void ask_uninstall(fw89_screen *s, struct files_entry *e, const char *pat
 
 /* Checks a name typed in the editor for the folder; NULL if it can be used. */
 static const char *bad_name(struct files_edit *ed, char *name) {
-	size_t n = strlen(name), b = n - ed->ext, s = 0;
+	size_t b = strlen(name), s = 0;
 	while (s < b && name[s] == ' ')
 		s++;
 	while (b > s && name[b - 1] == ' ')
 		b--;
 	memmove(name, name + s, b - s);
-	memmove(name + b - s, name + n - ed->ext, ed->ext + 1);
-	if (b == s)
+	name[b - s] = 0;
+	if (b == s || !strcmp(name, ".") || !strcmp(name, ".."))
 		return fw89_tr("files.name_empty");
-	if (strlen(name) > files_name_max(files_drive_of(ed->d->path)))
+	if (strlen(name) > 255 || fw89_name_units(name) > files_name_max(files_drive_of(ed->d->path)))
 		return fw89_tr("files.name_long");
 	for (unsigned i = 0; i < ed->d->n; i++)
 		if (strcmp(ed->d->e[i].name, ed->old) && fw89_same_name(ed->d->e[i].name, name))
@@ -811,6 +1220,27 @@ static void edit_failed(void *ctx) {
 	        ed->drive);
 }
 
+static void open_created(fw89_screen *s, bool yes) {
+	struct files *f = files_of(s);
+	if (!yes)
+		return;
+	char arg[FOP_PATH_MAX + 6];
+	snprintf(arg, sizeof(arg), "text:%s", f->dialog_path);
+	if (fw89_app_start("viewer", arg) < 0)
+		fw89_error(fw89_tr("files.cant_open"));
+}
+static void offer_editor(void *ctx) {
+	struct files *f = ctx;
+	if (!f->folders || f->folders != f->edit.d || f->front != f->folders->screen)
+		return;
+	struct fw89_dialog dlg = {.title = fw89_tr("files.file_created"),
+	        .name = fw89_path_name(f->dialog_path),
+	        .text = fw89_tr("files.open_editor"),
+	        .left = fw89_tr("ui.ok"),
+	        .right = fw89_tr("ui.cancel"),
+	        .done = open_created};
+	fw89_dialog_show(f->front, &dlg);
+}
 static bool edit_done(fw89_screen *s, const char *text, const char **why) {
 	static char err_text[96];
 	struct files *f = files_of(s);
@@ -830,6 +1260,9 @@ static bool edit_done(fw89_screen *s, const char *text, const char **why) {
 	if (ed->old[0]) {
 		entry_path(from, sizeof(from), ed->d, ed->old);
 		r = rename(from, to);
+	} else if (ed->file) {
+		int fd = open(to, O_WRONLY | O_CREAT | O_EXCL, 0644);
+		r = fd < 0 ? -1 : close(fd);
 	} else {
 		r = mkdir(to, 0755);
 	}
@@ -846,20 +1279,32 @@ static bool edit_done(fw89_screen *s, const char *text, const char **why) {
 		fw89_timer_start(f->app, 1, false, edit_failed, f);
 		return true;
 	}
+	if (!ed->old[0])
+		snprintf(f->previous[ed->file], 256, "%s", name);
+	if (ed->file)
+		ed->d->panel->mask[0] = 0;
 	snprintf(ed->d->focus_name, sizeof(ed->d->focus_name), "%s", name);
 	files_refresh(f);
 	files_media_changed(f, to);
-	fw89_toast(fw89_tr(ed->old[0] ? "files.renamed" : "files.folder_created"),
+	if (ed->file) {
+		strcpy(f->dialog_path, to);
+		fw89_timer_start(f->app, 1, false, offer_editor, f);
+		return true;
+	}
+	fw89_toast(fw89_tr(ed->old[0] ? "files.renamed"
+	                   : ed->file ? "files.file_created"
+	                              : "files.folder_created"),
 	        FW89_ICON_CHECK_CIRCLE | FW89_ICON_FILL);
 	return true;
 }
 
-static void edit(fw89_screen *s, struct files_entry *e) {
+static void edit_name(fw89_screen *s, struct files_entry *e, bool file) {
 	struct files *f = files_of(s);
 	struct files_edit *ed = &f->edit;
 	struct files_folder *d = folder_of(s);
 	char base[256];
 	const char *ext = "";
+	ed->file = file;
 	ed->d = d;
 	ed->old[0] = '\0';
 	if (e) {
@@ -869,10 +1314,17 @@ static void edit(fw89_screen *s, struct files_entry *e) {
 			ext = dot;
 		snprintf(base, sizeof(base), "%.*s", (int)(strlen(e->name) - strlen(ext)), e->name);
 	} else {
-		base[0] = '\0';
+		const char *last = f->previous[file];
+		const char *dot = file ? strrchr(last, '.') : NULL;
+		if (dot)
+			ext = dot;
+		else if (file && !*last)
+			ext = ".txt";
+		snprintf(base, sizeof(base), "%.*s", dot ? (int)(dot - last) : 255, last);
 	}
-	ed->ext = strlen(ext);
-	struct fw89_editor_def def = {.title = fw89_tr(e ? "files.rename_title" : "files.new_folder"),
+	struct fw89_editor_def def = {.title = fw89_tr(e      ? "files.rename_title"
+	                                               : file ? "files.new_file"
+	                                                      : "files.new_folder"),
 	        .text = base,
 	        .ext = ext,
 	        .max = (unsigned)files_name_max(files_drive_of(d->path)),
@@ -881,9 +1333,18 @@ static void edit(fw89_screen *s, struct files_entry *e) {
 	fw89_editor_push(fw89_screen_app(s), &def, NULL);
 }
 
-/* A single file, explicitly selected here, goes to one paired recipient. */
+void files_new_file(fw89_screen *s) {
+	edit_name(s, NULL, true);
+}
+static void edit(fw89_screen *s, struct files_entry *e) {
+	edit_name(s, e, false);
+}
+/* Files explicitly selected here go to one paired recipient, one transfer after the other. */
 struct send_file {
-	char path[FOP_PATH_MAX];
+	struct fop_list *list;
+	fw89_screen *from; /* the folder screen */
+	unsigned at;       /* the file being sent */
+	uint32_t until;    /* id 0: tries to start its transfer until then */
 	char peers[64][18], names[64][64];
 	bool push[64];
 	unsigned count, id, target, session;
@@ -898,9 +1359,52 @@ static void recipient(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	r->flags = FW89_ROW_DATA | FW89_ROW_DATA2;
 }
 
+#define LINK_MS 10000 /* for the last transfer's connection to go */
+
+static int send_start(struct send_file *f, unsigned session) {
+	char path[FOP_PATH_MAX];
+	fop_list_path(f->list, f->at, path);
+	return fw89_bluetooth_start(f->peers[f->target], FW89_BT_PUSH, path, session);
+}
+
+/* The transfers ended, with result for the last one: 100 or a negative errno. */
+static void send_ended(fw89_screen *s, int result) {
+	struct send_file *f = fw89_screen_ctx(s);
+	char text[500], line[80], name[256];
+	unsigned n = f->list->n, sent = f->at;
+	const char *why = result == -ENOTSUP ? "files.no_push"
+	                  : result == -EPERM ? "files.declined"
+	                                     : "files.send_failed";
+	f->id = 0;
+	if (sent < n)
+		snprintf(name, sizeof(name), "%s", fop_list_name(f->list, sent));
+	struct files_op o = {.from = f->from};
+	fw89_screen_pop(s);
+	if (result == 100) {
+		fw89_toast(n > 1 ? fw89_trn("files.sent_files", (int)n, line, sizeof(line))
+		                 : fw89_tr("files.sent"),
+		        FW89_ICON_CHECK);
+	} else if (!sent) {
+		fw89_error(fw89_tr(why));
+	} else {
+		of_n(text, sizeof(text), "files.part_sent", sent, n);
+		snprintf(text + strlen(text), sizeof(text) - strlen(text), " %s\n%s",
+		        fw89_tr("files.still_marked"), name);
+		result_dialog(&o, fw89_tr(why), text);
+	}
+}
+
 static void send_poll(void *ctx) {
 	fw89_screen *s = ctx;
 	struct send_file *f = fw89_screen_ctx(s);
+	if (!f->id) {
+		int rc = send_start(f, 0);
+		if (rc > 0)
+			f->id = (unsigned)rc;
+		else if (rc != -EBUSY || (int32_t)(f->until - fw89_ms()) <= 0)
+			send_ended(s, rc ? rc : -EIO);
+		return;
+	}
 	int result = fw89_bluetooth_transfer(f->id, false);
 	if (result >= 0 && result < 100) {
 		if (result != f->progress) {
@@ -909,29 +1413,38 @@ static void send_poll(void *ctx) {
 		}
 		return;
 	}
+	if (result == 100) {
+		f->list->items[f->at++].err = 0;
+		files_marks_done(folder_of(f->from), f->list);
+		fw89_screen_rebuild(f->from);
+	}
+	if (result != 100 || f->at == f->list->n) {
+		send_ended(s, result);
+		return;
+	}
 	f->id = 0;
-	fw89_screen_pop(s);
-	if (result == 100)
-		fw89_toast(fw89_tr("files.sent"), FW89_ICON_CHECK);
-	else
-		fw89_error(fw89_tr(result == -ENOTSUP ? "files.no_push" :
-		                   result == -EPERM   ? "files.declined" :
-		                                        "files.send_failed"));
+	f->progress = 0;
+	f->until = fw89_ms() + LINK_MS;
+	fw89_screen_rebuild(s);
 }
 
 static void send_build(fw89_screen *s) {
 	struct send_file *f = fw89_screen_ctx(s);
-	fw89_title(s, fw89_tr("files.send_bt"));
-	if (f->id) {
-		char percent[12];
-		snprintf(percent, sizeof(percent), "%d%%", f->progress);
+	fw89_title(s, fw89_tr(f->poll ? "files.sending" : "files.send_to"));
+	if (f->poll) {
+		char percent[12], count[48];
+		unsigned n = f->list->n, all = (f->at * 100 + (unsigned)f->progress) / n;
+		snprintf(percent, sizeof(percent), "%u%%", all);
 		fw89_el root = fw89_panel(s, FW89_GAP_M);
 		fw89_el_text(s, root, FW89_EL_WRAP | FW89_EL_DATA, FW89_TEXT_BODY, FW89_C_TEXT,
-		             strrchr(f->path, '/') + 1);
+		        fop_list_name(f->list, f->at < n ? f->at : n - 1));
+		if (n > 1)
+			fw89_el_text(s, root, 0, FW89_TEXT_CAPTION, FW89_C_TEXT2,
+			        of_n(count, sizeof(count), "files.of", f->at + 1, n));
 		fw89_el_text(s, root, FW89_EL_DATA, FW89_TEXT_CAPTION, FW89_C_TEXT2,
-		             f->names[f->target][0] ? f->names[f->target] : f->peers[f->target]);
+		        f->names[f->target][0] ? f->names[f->target] : f->peers[f->target]);
 		fw89_el_text(s, root, 0, FW89_TEXT_BODY, FW89_C_ACCENT,
-		             f->progress ? percent : fw89_tr("files.sending"));
+		        all ? percent : fw89_tr("files.sending"));
 		fw89_softkeys(s, NULL, FW89_ICON_NONE, fw89_tr("ui.cancel"));
 	} else {
 		fw89_list(s, f->count, FW89_ROW_DOUBLE, recipient, 0);
@@ -943,7 +1456,7 @@ static void send_confirm(fw89_screen *s, bool accept) {
 	struct send_file *f = fw89_screen_ctx(s);
 	if (!accept)
 		return;
-	int rc = fw89_bluetooth_start(f->peers[f->target], FW89_BT_PUSH, f->path, f->session);
+	int rc = send_start(f, f->session);
 	if (rc < 0) {
 		fw89_error(fw89_tr(rc == -EBUSY ? "files.bt_changed" : "files.send_failed"));
 		return;
@@ -960,7 +1473,7 @@ static void send_confirm(fw89_screen *s, bool accept) {
 
 static void send_activate(fw89_screen *s, unsigned row) {
 	struct send_file *f = fw89_screen_ctx(s);
-	if (f->id || row >= f->count)
+	if (f->poll || row >= f->count)
 		return;
 	struct fw89_bluetooth_details d;
 	fw89_bluetooth_details(&d);
@@ -975,13 +1488,13 @@ static void send_activate(fw89_screen *s, unsigned row) {
 		return;
 	}
 	struct fw89_dialog warning = {
-		.icon = FW89_ICON_WARNING,
-		.title = fw89_tr("files.bt_switch"),
-		.name = d.name[0] ? d.name : NULL,
-		.text = fw89_tr("files.bt_interrupt"),
-		.left = fw89_tr("files.bt_send_now"),
-		.right = fw89_tr("ui.cancel"),
-		.done = send_confirm,
+	        .icon = FW89_ICON_WARNING,
+	        .title = fw89_tr("files.bt_switch"),
+	        .name = d.name[0] ? d.name : NULL,
+	        .text = fw89_tr("files.bt_interrupt"),
+	        .left = fw89_tr("files.bt_send_now"),
+	        .right = fw89_tr("ui.cancel"),
+	        .done = send_confirm,
 	};
 	fw89_dialog_show(s, &warning);
 }
@@ -991,13 +1504,14 @@ static void send_destroy(fw89_screen *s) {
 	fw89_timer_stop(f->poll);
 	if (f->id)
 		fw89_bluetooth_transfer(f->id, true);
+	fop_list_put(f->list);
 	free(f);
 }
 
 static const struct fw89_screen_def send_def = {
-	.id = "bt-send", .build = send_build, .activate = send_activate, .destroy = send_destroy};
+        .id = "bt-send", .build = send_build, .activate = send_activate, .destroy = send_destroy};
 
-static void send_file(fw89_screen *s, const char *path) {
+static void send_files(fw89_screen *s, struct fop_list *list) {
 	struct fw89_bluetooth_status st;
 	fw89_bluetooth_status(&st);
 	if (st.state != FW89_BT_READY) {
@@ -1006,19 +1520,22 @@ static void send_file(fw89_screen *s, const char *path) {
 	}
 	struct send_file *f = calloc(1, sizeof(*f));
 	if (f) {
-		snprintf(f->path, sizeof(f->path), "%s", path);
+		f->list = fop_list_hold(list);
+		f->from = s;
 		unsigned n = fw89_bluetooth_bonds((char *)f->peers, sizeof(f->peers));
 		for (unsigned i = 0; i < n; i++) {
 			unsigned reported;
 			char *name = f->names[f->count];
-			if (fw89_bluetooth_preferences(f->peers[i], -1, NULL, NULL, &reported, name,
-			                               sizeof(f->names[0])) < 0 || (reported & FW89_BT_NO_PUSH))
+			if (fw89_bluetooth_preferences(
+			            f->peers[i], -1, NULL, NULL, &reported, name, sizeof(f->names[0])) < 0 ||
+			        (reported & FW89_BT_NO_PUSH))
 				continue;
 			if (i != f->count)
 				memcpy(f->peers[f->count], f->peers[i], 18);
 			f->push[f->count++] = reported & FW89_BT_HAS_PUSH;
 		}
 		if (n && !f->count) {
+			fop_list_put(f->list);
 			free(f);
 			fw89_error(fw89_tr("files.no_receivers"));
 			return;
@@ -1027,7 +1544,259 @@ static void send_file(fw89_screen *s, const char *path) {
 			return;
 	}
 	fw89_error(fw89_tr(f && !f->count ? "files.pair_bt" : "files.send_failed"));
+	if (f)
+		fop_list_put(f->list);
 	free(f);
+}
+
+/* --- An archive of several entries ---------------------------------------------------------- */
+
+static void open_archive_job(void *ctx) {
+	struct files *f = ctx;
+	char *arg = f->archive_arg;
+	f->archive_arg = NULL;
+	if (arg && fw89_app_start("archives", arg) < 0)
+		fw89_error(fw89_tr("files.cant_create_zip"));
+	free(arg);
+}
+/* Archive Manager receives an explicit destination and absolute sources.
+ * The queue itself remains untouched, including pending moves. */
+static bool archive_name(fw89_screen *s, const char *text, const char **why) {
+	struct files *f = files_of(s);
+	struct files_folder *d = fw89_screen_ctx(s);
+	struct fop_list *l = f->zip;
+	char dest[FOP_PATH_MAX];
+	if (!l || !*text || !strcmp(text, ".") || !strcmp(text, "..") || strchr(text, '/') ||
+	        strchr(text, '\n') || fw89_name_units(text) > files_name_max(files_drive_of(d->path)) ||
+	        fw89_path_join(dest, sizeof(dest), d->path, text)) {
+		*why = fw89_tr("files.name_bad");
+		return false;
+	}
+	struct stat st;
+	if (!lstat(dest, &st)) {
+		*why = fw89_tr("files.name_taken");
+		return false;
+	}
+	size_t len = strlen(dest) + 16 + l->names_len + (size_t)l->n * strlen(l->dir);
+	char *arg = malloc(len);
+	if (!arg) {
+		*why = fw89_tr("files.cant_create_zip");
+		return false;
+	}
+	size_t n = snprintf(arg, len, "zip:%s\n@%d", dest, f->level);
+	for (unsigned i = 0; i < l->n; i++) {
+		char src[FOP_PATH_MAX];
+		fop_list_path(l, i, src);
+		if (strchr(src, '\n') || fop_within(dest, src)) {
+			free(arg);
+			*why = fw89_tr("files.into_itself");
+			return false;
+		}
+		for (unsigned j = 0; j < i; j++)
+			if (fw89_same_name(fop_list_name(l, i), fop_list_name(l, j))) {
+				free(arg);
+				*why = fw89_tr("files.err_twice");
+				return false;
+			}
+		n += snprintf(arg + n, len - n, "\n%s", src);
+	}
+	free(f->archive_arg);
+	f->archive_arg = arg;
+	if (!fw89_timer_start(f->app, 1, false, open_archive_job, f)) {
+		*why = fw89_tr("files.cant_create_zip");
+		return false;
+	}
+	return true;
+}
+static void level_chosen(fw89_screen *s, int i) {
+	struct files *f = files_of(s);
+	if (i < 0 || !f->zip)
+		return;
+	f->level = i;
+	struct files_folder *d = folder_of(s);
+	const char *base = f->zip->n == 1 ? fop_list_name(f->zip, 0) : fw89_path_name(d->path);
+	struct fw89_editor_def def = {.text = base,
+	        .ext = ".zip",
+	        .title = fw89_tr("documents.zip"),
+	        .max = files_name_max(files_drive_of(d->path)),
+	        .fat_name = true,
+	        .done = archive_name};
+	fw89_editor_push(f->app, &def, d);
+}
+static void zip_marked(fw89_screen *s, struct fop_list *l) {
+	struct files *f = files_of(s);
+	if (!l || !l->n) {
+		fw89_error(fw89_tr("files.clip_empty"));
+		return;
+	}
+	const char *levels[] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+	fop_list_put(f->zip);
+	f->zip = fop_list_hold(l);
+	fw89_sheet(s, fw89_tr("files.zip_level"), levels, 10, 6, level_chosen);
+}
+void files_zip_clip(fw89_screen *s) {
+	zip_marked(s, files_of(s)->clip);
+}
+
+/* A masked edit keeps every unrelated bit, including on a mixed selection. */
+struct attribute_job {
+	struct fop_list *list;
+	unsigned set, clear;
+	bool tree;
+};
+static int apply_to(fop *op, char *path, unsigned depth, const struct attribute_job *job) {
+	if (depth > FOP_DEPTH_MAX)
+		return -ELOOP;
+	if (fop_stopped(op))
+		return -ECANCELED;
+	struct stat st;
+	if (lstat(path, &st))
+		return -errno;
+	int err = 0;
+	if (S_ISDIR(st.st_mode) && job->tree) {
+		DIR *dp = opendir(path);
+		if (!dp)
+			return -errno;
+		size_t len = strlen(path);
+		struct dirent *de;
+		while (!err && (errno = 0, de = readdir(dp))) {
+			if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+				continue;
+			if (snprintf(path + len, FOP_PATH_MAX - len, "/%s", de->d_name) >=
+			        (int)(FOP_PATH_MAX - len))
+				err = -ENAMETOOLONG;
+			else
+				err = apply_to(op, path, depth + 1, job);
+			path[len] = 0;
+		}
+		if (!err && errno)
+			err = -errno;
+		closedir(dp);
+	}
+	if (err || fop_stopped(op))
+		return err ? err : -ECANCELED;
+	unsigned mask;
+	int old = fw89_attributes(path, &mask);
+	if (old < 0)
+		return old;
+	if (!mask && job->tree && S_ISDIR(st.st_mode))
+		return 0;
+	return fw89_attributes_change(path, job->set, job->clear);
+}
+static int attr_work(fop *op, void *ctx) {
+	struct attribute_job *job = ctx;
+	struct fop_list *l = job->list;
+	char path[FOP_PATH_MAX];
+	int first = 0;
+	for (unsigned i = 0; i < l->n; i++) {
+		fop_list_path(l, i, path);
+		fop_at(op, fop_list_name(l, i), i + 1, l->n);
+		int err = apply_to(op, path, 0, job);
+		fop_item_done(op, i, err, err == -ECANCELED);
+		if (err && !first)
+			first = err;
+		if (err == -ECANCELED)
+			break;
+	}
+	return first;
+}
+static void attr_ended(fw89_screen *s, struct fop_list *l, const struct fop_progress *p) {
+	files_marks_done(folder_of(s), l);
+	files_refresh(files_of(s));
+	if (p->err)
+		files_error(s, "files.attributes", p->err, files_drive_of(l->dir));
+	else
+		fw89_toast(fw89_tr("files.attr_done"), FW89_ICON_CHECK);
+}
+static const struct files_job attr_job = {.run = attr_work,
+        .release = free,
+        .ended = attr_ended,
+        .icon = FW89_ICON_INFO,
+        .title = "files.attributes",
+        .cant = "files.attributes"};
+static void attr_confirm(fw89_screen *s, bool yes) {
+	struct files *f = files_of(s);
+	if (!yes || !f->dialog_list || files_busy(f))
+		return;
+	struct attribute_job *j = malloc(sizeof(*j));
+	if (!j)
+		return;
+	*j = (struct attribute_job){f->dialog_list, f->set, f->clear, f->recursive};
+	files_run(s, f->dialog_list, &attr_job, j);
+}
+static const unsigned bits[] = {
+        FW89_ATTR_READONLY, FW89_ATTR_HIDDEN, FW89_ATTR_SYSTEM, FW89_ATTR_ARCHIVE};
+static const char *const attrs[] = {
+        "files.attr_ro", "files.attr_h", "files.attr_s", "files.attr_a"};
+static void attr_choose(fw89_screen *s, int index) {
+	struct files *f = files_of(s);
+	if (index < 0)
+		return;
+	if ((unsigned)index < f->bit_count) {
+		unsigned bit = bits[index];
+		if (f->set & bit) {
+			f->set &= ~bit;
+			f->clear |= bit;
+		} else if (f->clear & bit)
+			f->clear &= ~bit;
+		else
+			f->set |= bit;
+	} else if ((unsigned)index == f->bit_count || index == (int)f->bit_count + 1) {
+		if (!(f->set | f->clear))
+			return;
+		f->recursive = index == (int)f->bit_count + 1;
+		char count[64];
+		struct fw89_dialog dlg = {.title = fw89_tr("files.attributes"),
+		        .text = fw89_tr(f->recursive ? "files.attr_tree" : "files.apply_attr"),
+		        .name = f->dialog_list->n == 1
+		                        ? fop_list_name(f->dialog_list, 0)
+		                        : fw89_trn("files.items", f->dialog_list->n, count, sizeof(count)),
+		        .left = fw89_tr("ui.ok"),
+		        .right = fw89_tr("ui.cancel"),
+		        .done = attr_confirm};
+		fw89_dialog_show(s, &dlg);
+		return;
+	}
+	char buf[4][96];
+	const char *items[6];
+	unsigned n = f->bit_count;
+	for (unsigned k = 0; k < n; k++) {
+		snprintf(buf[k], sizeof(buf[k]), "%s  %s", fw89_tr(attrs[k]),
+		        fw89_tr(f->set & bits[k]     ? "files.attr_set"
+		                : f->clear & bits[k] ? "files.attr_clear"
+		                                     : "files.attr_keep"));
+		items[k] = buf[k];
+	}
+	items[n++] = fw89_tr("files.apply_attr");
+	if (f->has_dirs)
+		items[n++] = fw89_tr("files.attr_tree");
+	fw89_sheet(s, fw89_tr("files.attributes"), items, n, index == 99 ? 0 : index, attr_choose);
+}
+static void attributes(fw89_screen *s) {
+	struct files *f = files_of(s);
+	struct files_folder *d = folder_of(s);
+	struct files_entry *e = focused(s);
+	if (!e || files_drive_readonly(files_drive_of(d->path)))
+		return;
+	char path[FOP_PATH_MAX];
+	entry_path(path, sizeof(path), d, e->name);
+	struct fop_list *l = d->marked ? files_marked_list(d) : fop_list_of(path, e->dir);
+	if (!l)
+		return;
+	fop_list_path(l, 0, path);
+	unsigned mask;
+	int value = fw89_attributes(path, &mask);
+	if (value < 0) {
+		files_error(s, "files.attributes", value, files_drive_of(path));
+		fop_list_put(l);
+		return;
+	}
+	f->set = f->clear = 0;
+	f->bit_count = mask & FW89_ATTR_HIDDEN ? 4 : 1;
+	f->has_dirs = d->marked ? files_marked_dirs(d) : e->dir;
+	ask_list(f, l);
+	fop_list_put(l);
+	attr_choose(s, 99);
 }
 
 /* --- The options sheet ---------------------------------------------------------------------- */
@@ -1042,10 +1811,15 @@ enum {
 	OPT_DELETE,
 	OPT_UNINSTALL,
 	OPT_RENAME,
-	OPT_ZIP,
 	OPT_INFO,
 	OPT_NEW,
 	OPT_SEND,
+	OPT_SELECT,
+	OPT_ALL,
+	OPT_NONE,
+	OPT_TAG,
+	OPT_ARCHIVE,
+	OPT_ATTR,
 	OPT_COUNT
 };
 
@@ -1055,29 +1829,105 @@ static bool app_folder(const char *path) {
 	       !strcmp(path, "/app/packages") || !strcmp(path, "/app/share");
 }
 
-/* The sheet's options for e: Open as text and as hex only for files; Install for packages
-   outside /app, Uninstall for what is in it. */
+/* The options for what is marked: only what makes sense for several. */
+static unsigned marked_options(const struct files_folder *d, uint8_t ops[OPT_COUNT]) {
+	bool readonly = files_drive_readonly(files_drive_of(d->path));
+	unsigned n = 0;
+	if (d->marked) {
+		if (files_can_install(d, NULL))
+			ops[n++] = OPT_INSTALL;
+		ops[n++] = OPT_COPY;
+		if (!readonly) {
+			ops[n++] = OPT_MOVE;
+			ops[n++] = OPT_DELETE;
+		}
+		if (fw89_bluetooth_supported() && !files_marked_dirs(d))
+			ops[n++] = OPT_SEND;
+		ops[n++] = OPT_INFO;
+	}
+	if (d->marked < d->n)
+		ops[n++] = OPT_ALL;
+	if (d->marked) {
+		ops[n++] = OPT_NONE;
+		if (!readonly)
+			ops[n++] = OPT_ATTR;
+	}
+	return n;
+}
+
+/* The sheet's options for e: Open as text and as hex only for files; Install for packages and
+   Java programs outside /app and the Java folders, Uninstall for what is in it. */
 static unsigned option_list(
         const struct files_folder *d, const struct files_entry *e, uint8_t ops[OPT_COUNT]) {
 	unsigned n = 0;
 	int drive = files_drive_of(d->path);
 	bool readonly = files_drive_readonly(drive);
+	if (d->selecting)
+		return marked_options(d, ops);
 	for (unsigned i = 0; i < OPT_COUNT; i++) {
+		if (i == OPT_ATTR && readonly)
+			continue;
+		if (i == OPT_ARCHIVE && (e->dir || strcasecmp(fw89_path_ext(e->name), "zip")))
+			continue;
+		if (i == OPT_TAG && (readonly || e->dir || strcasecmp(fw89_path_ext(e->name), "mp3")))
+			continue;
+		if (i == OPT_NONE)
+			continue;
 		if (i == OPT_SEND && (e->dir || !fw89_bluetooth_supported()))
 			continue;
-		if (i == OPT_INSTALL &&
+		if (i == OPT_INSTALL && !files_can_install(d, e) &&
 		        (e->dir || drive == DRIVE_APPS || !files_is_package(e->name) ||
 		                !fw89_store_available()))
 			continue;
 		if (i == OPT_UNINSTALL && !app_folder(d->path))
 			continue;
-		if (readonly && (i == OPT_MOVE || i == OPT_DELETE || i == OPT_RENAME ||
-		                        i == OPT_ZIP || i == OPT_NEW))
+		if (readonly && (i == OPT_MOVE || i == OPT_DELETE || i == OPT_RENAME || i == OPT_NEW))
 			continue;
-		if (!e->dir || (i != OPT_TEXT && i != OPT_HEX))
+		if ((!e->dir && !e->package) || (i != OPT_TEXT && i != OPT_HEX))
 			ops[n++] = (uint8_t)i;
 	}
 	return n;
+}
+
+static void show_marked_info(fw89_screen *from, const char *path, const struct fop_scan *scan);
+
+static void marked_chosen(fw89_screen *s, uint8_t option) {
+	struct files *f = files_of(s);
+	if (option == OPT_ALL || option == OPT_NONE) {
+		if (option == OPT_ALL)
+			files_select(s, true);
+		else
+			files_select_none(s);
+		return;
+	}
+	struct fop_list *list = files_marked_list(folder_of(s));
+	if (!list || !list->n) {
+		if (!list)
+			fw89_error(files_error_text((char[96]){0}, 96, -ENOMEM, DRIVE_NONE));
+		fop_list_put(list);
+		return;
+	}
+	switch (option) {
+		case OPT_COPY:
+		case OPT_MOVE:
+			files_push_picker(s, option == OPT_COPY ? FOP_COPY : FOP_MOVE, list);
+			break;
+		case OPT_DELETE:
+			ask_list(f, list);
+			scan_list(s, list, NULL, ask_delete_marked, "files.cant_delete");
+			break;
+		case OPT_INSTALL:
+			files_install(s, list);
+			break;
+		case OPT_SEND:
+			send_files(s, list);
+			break;
+		default:
+			ask_list(f, list);
+			scan_list(s, list, NULL, show_marked_info, "files.info_title");
+			break;
+	}
+	fop_list_put(list);
 }
 
 static void option_chosen(fw89_screen *s, int index) {
@@ -1086,6 +1936,10 @@ static void option_chosen(fw89_screen *s, int index) {
 	char path[FOP_PATH_MAX];
 	if (index < 0)
 		return;
+	if ((unsigned)index >= d->extra) {
+		files_extra(s, index - (int)d->extra);
+		return;
+	}
 	if (!d->n || !e) {
 		edit(s, NULL);
 		return;
@@ -1094,9 +1948,24 @@ static void option_chosen(fw89_screen *s, int index) {
 	uint8_t ops[OPT_COUNT];
 	if ((unsigned)index >= option_list(d, e, ops))
 		return;
+	if (ops[index] == OPT_ATTR) {
+		attributes(s);
+		return;
+	}
+	if (d->selecting) {
+		marked_chosen(s, ops[index]);
+		return;
+	}
+	struct fop_list *list = NULL;
 	switch (ops[index]) {
+		case OPT_ARCHIVE:
+			fw89_app_start("archives", path);
+			break;
+		case OPT_TAG:
+			files_tags(s, path);
+			break;
 		case OPT_OPEN:
-			files_open_entry(s, fw89_list_focus(s));
+			files_open_entry(s, files_focus(s));
 			break;
 		case OPT_TEXT:
 		case OPT_HEX: {
@@ -1108,16 +1977,23 @@ static void option_chosen(fw89_screen *s, int index) {
 		}
 		case OPT_COPY:
 		case OPT_MOVE:
-			files_push_picker(s, ops[index] == OPT_COPY ? FOP_COPY : FOP_MOVE, path, e->dir);
+			list = fop_list_of(path, e->dir);
+			if (list)
+				files_push_picker(s, ops[index] == OPT_COPY ? FOP_COPY : FOP_MOVE, list);
 			break;
 		case OPT_DELETE:
 			if (e->dir)
-				scan_folder(s, path, ask_delete);
+				scan_folder(s, path, ask_delete, "files.cant_delete");
 			else
 				ask_delete(s, path, NULL);
 			break;
 		case OPT_INSTALL:
-			files_ask_install_package(s, path);
+			if (files_is_package(e->name)) {
+				files_ask_install_package(s, path);
+				break;
+			}
+			list = fop_list_of(path, false);
+			files_install(s, list);
 			break;
 		case OPT_UNINSTALL:
 			ask_uninstall(s, e, path);
@@ -1125,14 +2001,14 @@ static void option_chosen(fw89_screen *s, int index) {
 		case OPT_RENAME:
 			edit(s, e);
 			break;
-		case OPT_ZIP: {
-			char arg[FOP_PATH_MAX + 4];
-			snprintf(arg, sizeof(arg), "zip:%s", path);
-			fw89_app_start("documents", arg);
-			break;
-		}
 		case OPT_SEND:
-			send_file(s, path);
+			list = fop_list_of(path, false);
+			if (list)
+				send_files(s, list);
+			break;
+		case OPT_SELECT:
+		case OPT_ALL:
+			files_select(s, ops[index] == OPT_ALL);
 			break;
 		case OPT_INFO:
 			files_push_info(s, path);
@@ -1141,18 +2017,38 @@ static void option_chosen(fw89_screen *s, int index) {
 			edit(s, NULL);
 			break;
 	}
+	fop_list_put(list);
 }
 
+void files_create_zip(fw89_screen *s) {
+	struct files_folder *d = folder_of(s);
+	struct files_entry *e = focused(s);
+	if (!e || files_drive_readonly(files_drive_of(d->path)))
+		return;
+	char path[FOP_PATH_MAX];
+	entry_path(path, sizeof(path), d, e->name);
+	struct fop_list *list = d->marked ? files_marked_list(d) : fop_list_of(path, e->dir);
+	if (list) {
+		zip_marked(s, list);
+		fop_list_put(list);
+	}
+}
 static const char *const option_keys[OPT_COUNT] = {NULL, "files.install_package", "files.open_text",
-	        "files.open_hex", "files.copy", "files.move", "files.delete", "files.uninstall",
-	        "files.rename", "documents.zip", "files.info", "files.new_folder", "files.send_bt"};
+        "files.open_hex", "files.copy", "files.move", "files.delete", "files.uninstall",
+        "files.rename", "files.info", "files.new_folder", "files.send_bt", "ui.select",
+        "files.select_all", "files.select_none", "files.edit_tags", "archives.name",
+        "files.attributes"};
 
-#ifdef FW89_DEBUG
 int files_option(fw89_screen *s, const char *key) {
 	struct files_folder *d = folder_of(s);
 	struct files_entry *e = focused(s);
 	uint8_t ops[OPT_COUNT];
+	if (!strcmp(key, "documents.zip") && d->n && e) {
+		files_create_zip(s);
+		return 0;
+	}
 	unsigned n = d->n && e ? option_list(d, e, ops) : 0;
+	d->extra = n;
 	for (unsigned i = 0; i < n; i++)
 		if (option_keys[ops[i]] && !strcmp(option_keys[ops[i]], key)) {
 			option_chosen(s, (int)i);
@@ -1160,51 +2056,57 @@ int files_option(fw89_screen *s, const char *key) {
 		}
 	return -ENOENT;
 }
-#endif
 
 void files_options(fw89_screen *s) {
 	const char *const *keys = option_keys;
 	struct files_folder *d = folder_of(s);
 	struct files_entry *e = focused(s);
-	const char *items[OPT_COUNT];
+	const char *items[OPT_COUNT + 10];
 	if (!d->n || !e) {
-		if (files_drive_readonly(files_drive_of(d->path)))
-			return;
-		items[0] = fw89_tr("files.new_folder");
-		fw89_sheet(s, fw89_tr("ui.options"), items, 1, 0, option_chosen);
+		d->extra = files_drive_ready(files_drive_of(d->path)) && !d->err &&
+		           !files_drive_readonly(files_drive_of(d->path));
+		if (d->extra)
+			items[0] = "files.new_folder";
+		unsigned count = d->extra + files_more(s, items + d->extra);
+		files_menu(s, fw89_tr("ui.options"), items, count, option_chosen);
 		return;
 	}
 	uint8_t ops[OPT_COUNT];
 	unsigned n = option_list(d, e, ops);
+	char path[FOP_PATH_MAX];
+	entry_path(path, sizeof(path), d, e->name);
 	const char *open =
-	        !e->dir && fw89_file_kind(e->name) == FW89_FILE_AUDIO ? "files.play" : "files.open";
+	        !e->dir && fw89_file_kind(path) == FW89_FILE_AUDIO ? "files.play" : "files.open";
 	for (unsigned i = 0; i < n; i++)
-		items[i] = fw89_tr(ops[i] == OPT_OPEN ? open : keys[ops[i]]);
-	fw89_sheet(s, fw89_tr("ui.options"), items, n, 0, option_chosen);
+		items[i] = ops[i] == OPT_OPEN ? open : keys[ops[i]];
+	d->extra = n;
+	n += files_more(s, items + n);
+	files_menu(s, fw89_tr("ui.options"), items, n, option_chosen);
 }
 
 /* --- Info ----------------------------------------------------------------------------------- */
 
-#define INFO_ROWS 8
+#define INFO_ROWS 10
 
 struct files_info {
 	unsigned n;
 	const char *label[INFO_ROWS]; /* string keys */
-	char value[INFO_ROWS][160];
+	char value[INFO_ROWS][FOP_PATH_MAX];
 };
 
 static void info_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	struct files_info *in = fw89_screen_ctx(s);
-	r->label = fw89_tr(in->label[i]);
-	r->sub = in->value[i];
-	r->flags = FW89_ROW_KV | FW89_ROW_DATA2;
+	static char line[FOP_PATH_MAX + 96];
+	snprintf(line, sizeof(line), "%s  %s", fw89_tr(in->label[i]), in->value[i]);
+	r->label = line;
+	r->flags = FW89_ROW_DATA;
 }
 
 static void info_build(fw89_screen *s) {
 	struct files_info *in = fw89_screen_ctx(s);
 	files_front(s);
 	fw89_title(s, fw89_tr("files.info_title"));
-	fw89_list(s, in->n, FW89_ROW_DOUBLE, info_row, 0);
+	fw89_list(s, in->n, FW89_ROW_DENSE, info_row, 0);
 	fw89_softkeys(s, NULL, FW89_ICON_NONE, fw89_tr("ui.back"));
 }
 
@@ -1260,10 +2162,42 @@ static void file_type(char *buf, size_t len, const char *path, bool dir) {
 	}
 }
 
+/* "4.2 MB (4,404,019 bytes)" */
+static void size_text(char *buf, size_t len, uint64_t bytes) {
+	char a[24], b[32], d[128];
+	fw89_format_size(a, sizeof(a), bytes);
+	grouped(b, sizeof(b), bytes);
+	files_subst(d, sizeof(d), "files.size_bytes", "size", a);
+	const char *at = strstr(d, "{bytes}");
+	if (at)
+		snprintf(buf, len, "%.*s%s%s", (int)(at - d), d, b, at + 7);
+	else
+		snprintf(buf, len, "%s", d);
+}
+
+static void show_marked_info(fw89_screen *from, const char *path, const struct fop_scan *scan) {
+	struct files_info *in = calloc(1, sizeof(*in));
+	const struct fop_list *list = files_of(from)->dialog_list;
+	char c[160], parent[FOP_PATH_MAX];
+	if (!in)
+		return;
+	add(in, "files.marked_label", fw89_trn("files.items", (int)list->n, c, sizeof(c)));
+	add(in, "files.contains", fw89_trn("files.n_files", (int)scan->files, c, sizeof(c)));
+	snprintf(c, sizeof(c), "%u", (unsigned)scan->dirs);
+	add(in, "files.folders", c);
+	size_text(c, sizeof(c), scan->bytes);
+	add(in, "files.size", c);
+	snprintf(parent, sizeof(parent), "%.*s", (int)fw89_path_parent_len(path), path);
+	files_display_path(c, sizeof(c), parent);
+	add(in, "files.location", c);
+	if (!fw89_screen_push(fw89_screen_app(from), &info_def, in))
+		free(in);
+}
+
 static void show_info(fw89_screen *from, const char *path, const struct fop_scan *result) {
 	struct files_info *in = calloc(1, sizeof(*in));
 	struct stat st;
-	char a[64], b[64], c[160];
+	char a[64], c[160];
 	if (!in)
 		return;
 	if (stat(path, &st) != 0) {
@@ -1275,7 +2209,7 @@ static void show_info(fw89_screen *from, const char *path, const struct fop_scan
 	struct fop_scan scan = {.bytes = (uint64_t)st.st_size, .files = 1};
 	if (dir && !result) {
 		free(in);
-		scan_folder(from, path, show_info);
+		scan_folder(from, path, show_info, "files.info_title");
 		return;
 	}
 	if (dir)
@@ -1291,14 +2225,7 @@ static void show_info(fw89_screen *from, const char *path, const struct fop_scan
 		add(in, "files.size", a);
 		add(in, "files.contains", fw89_trn("files.n_files", scan.files, c, sizeof(c)));
 	} else {
-		char d[128];
-		grouped(b, sizeof(b), scan.bytes);
-		files_subst(d, sizeof(d), "files.size_bytes", "size", a);
-		const char *at = strstr(d, "{bytes}");
-		if (at)
-			snprintf(c, sizeof(c), "%.*s%s%s", (int)(at - d), d, b, at + 7);
-		else
-			snprintf(c, sizeof(c), "%s", d);
+		size_text(c, sizeof(c), scan.bytes);
 		add(in, "files.size", c);
 		uint32_t id = fw89_file_kind(path) == FW89_FILE_AUDIO ? fw89_media_song_at(path)
 		                                                      : FW89_MEDIA_NONE;
@@ -1311,23 +2238,306 @@ static void show_info(fw89_screen *from, const char *path, const struct fop_scan
 		free(song);
 	}
 	if (st.st_mtime > 0) {
-		int32_t tz = 0;
-		struct tm tm;
-		fw89_sys_get(FW89_SYS_TIMEZONE_MIN, &tz);
-		time_t t = st.st_mtime + (time_t)tz * 60;
-		gmtime_r(&t, &tm);
-		snprintf(a, sizeof(a), "%02d.%02d.%04d %02d:%02d", tm.tm_mday, tm.tm_mon + 1,
-		        tm.tm_year + 1900, tm.tm_hour, tm.tm_min);
+		struct fw89_datetime t = {0};
+		fw89_local_time((uint32_t)st.st_mtime, &t);
+		snprintf(a, sizeof(a), "%02d.%02d.%04d %02d:%02d", t.mday, t.mon, t.year, t.hour, t.min);
 		add(in, "files.modified", a);
 	}
 	char parent[FOP_PATH_MAX];
 	snprintf(parent, sizeof(parent), "%.*s", (int)fw89_path_parent_len(path), path);
 	files_display_path(c, sizeof(c), parent);
 	add(in, "files.location", c);
+	add(in, "files.path", path);
+	unsigned mask;
+	int flags = fw89_attributes(path, &mask);
+	if (flags >= 0 && mask) {
+		char letters[5];
+		unsigned k = 0;
+		for (unsigned i = 0; i < 4; i++)
+			if (mask & bits[i])
+				letters[k++] = flags & bits[i] ? "RHSA"[i] : '-';
+		letters[k] = 0;
+		add(in, "files.attributes", letters);
+	}
 	if (!fw89_screen_push(fw89_screen_app(from), &info_def, in))
 		free(in);
 }
 
 void files_push_info(fw89_screen *from, const char *path) {
 	show_info(from, path, NULL);
+}
+
+void files_new_dir(fw89_screen *s) {
+	edit_name(s, NULL, false);
+}
+
+/* A clipboard list stores full paths. A paste takes a snapshot, so cancelled
+ * pickers and failed scans cannot consume queue entries. */
+void files_clip_free(struct files *f) {
+	fop_list_put(f->clip);
+	fop_list_put(f->pending_list);
+	f->clip = f->pending_list = NULL;
+}
+static void remove_item(struct fop_list *l, unsigned i) {
+	if (i >= l->n)
+		return;
+	memmove(l->items + i, l->items + i + 1, (l->n - i - 1) * sizeof(*l->items));
+	l->n--;
+}
+void files_clip_done(struct files *f, struct fop_list *l) {
+	for (unsigned i = l->n; i > 0; i--)
+		if (!l->items[i - 1].err && !l->items[i - 1].skipped)
+			remove_item(f->clip, i - 1);
+	if (!f->clip->n) {
+		fop_list_put(f->clip);
+		f->clip = NULL;
+	}
+}
+static const char *source(struct fop_list *l, unsigned i) {
+	return l->names + l->items[i].name;
+}
+static void change_confirm(fw89_screen *s, bool yes) {
+	struct files *f = files_of(s);
+	if (yes && f->clip && f->clip_index < f->clip->n)
+		f->clip->items[f->clip_index].move = !f->clip->items[f->clip_index].move;
+}
+static void clip_action(fw89_screen *s, int i) {
+	struct files *f = files_of(s);
+	if (i < 0 || !f->clip || f->clip_index >= f->clip->n)
+		return;
+	const char *path = source(f->clip, f->clip_index);
+	if (i == 0)
+		remove_item(f->clip, f->clip_index);
+	else if (i == 1) {
+		if (files_drive_readonly(files_drive_of(path))) {
+			fw89_error(fw89_tr("files.read_only"));
+			return;
+		}
+		struct fw89_dialog dlg = {.title = fw89_tr("files.change_intent"),
+		        .name = fw89_path_name(path),
+		        .text = fw89_tr(
+		                f->clip->items[f->clip_index].move ? "files.clip_copy" : "files.clip_move"),
+		        .left = fw89_tr("ui.ok"),
+		        .right = fw89_tr("ui.cancel"),
+		        .done = change_confirm};
+		fw89_dialog_show(s, &dlg);
+	} else if (i == 2) {
+		char parent[FOP_PATH_MAX];
+		snprintf(parent, sizeof(parent), "%.*s", (int)fw89_path_parent_len(path), path);
+		files_navigate(s, parent, fw89_path_name(path));
+	}
+}
+enum {
+	CLIP_PAGE = 21
+};
+static void clip_page(fw89_screen *s, unsigned base);
+static void review_chosen(fw89_screen *s, int i) {
+	struct files *f = files_of(s);
+	if (i < 0 || !f->clip)
+		return;
+	if (i == 0) {
+		files_clip_free(f);
+		return;
+	}
+	unsigned base = f->clip_page;
+	if (base && --i == 0) {
+		clip_page(s, base - CLIP_PAGE);
+		return;
+	}
+	if (i > CLIP_PAGE) {
+		clip_page(s, base + CLIP_PAGE);
+		return;
+	}
+	f->clip_index = base + i - 1;
+	const char *items[] = {fw89_tr("files.remove_link"), fw89_tr("files.change_intent"),
+	        fw89_tr("files.navigate")};
+	fw89_sheet(s, source(f->clip, f->clip_index), items, 3, 0, clip_action);
+}
+static void clip_page(fw89_screen *s, unsigned base) {
+	struct files *f = files_of(s);
+	struct fop_list *l = f->clip;
+	if (!l || base >= l->n) {
+		fw89_toast(fw89_tr("files.clip_empty"), FW89_ICON_INFO);
+		return;
+	}
+	f->clip_page = base;
+	const char *items[CLIP_PAGE + 3] = {fw89_tr("files.clear_clip")};
+	int count = 1;
+	if (base)
+		items[count++] = fw89_tr("files.page_up");
+	int first = count;
+	unsigned n = l->n - base > CLIP_PAGE ? CLIP_PAGE : l->n - base;
+	char (*text)[280] = calloc(n, sizeof(*text));
+	if (!text) {
+		fw89_error(fw89_tr("ui.no_memory"));
+		return;
+	}
+	for (unsigned i = 0; i < n; i++) {
+		snprintf(text[i], 280, "%s · %s",
+		        fw89_tr(l->items[base + i].move ? "files.move" : "files.copy"),
+		        fop_list_name(l, base + i));
+		items[count++] = text[i];
+	}
+	if (base + n < l->n)
+		items[count++] = fw89_tr("files.page_down");
+	char title[80];
+	snprintf(title, sizeof(title), "%s · %u", fw89_tr("files.clipboard"), l->n);
+	fw89_sheet(s, title, items, count, first, review_chosen);
+	free(text);
+}
+void files_clipboard(fw89_screen *s) {
+	clip_page(s, 0);
+}
+static void transfer_yes(fw89_screen *s, bool yes) {
+	struct files *f = files_of(s);
+	struct fop_list *l = f->pending_list;
+	f->pending_list = NULL;
+	if (yes && l)
+		files_pick_at(s, f->transfer_kind, l, l->direct ? f->other->path : folder_of(s)->path);
+	fop_list_put(l);
+}
+static void transfer_ask(fw89_screen *s, struct fop_list *l, int kind, const char *path) {
+	struct files *f = files_of(s);
+	int drive = files_drive_of(path);
+	if (!files_drive_ready(drive) || files_drive_readonly(drive)) {
+		files_error(s, "files.paste", -EROFS, drive);
+		return;
+	}
+	fop_list_put(f->pending_list);
+	f->pending_list = fop_list_hold(l);
+	f->transfer_kind = kind;
+	char buf[64];
+	struct fw89_dialog dlg = {.title = fw89_tr(l->direct ? (kind == FOP_MOVE ? "files.move_panel"
+	                                                                         : "files.copy_panel")
+	                                                     : "files.paste"),
+	        .name = fw89_trn("files.items", l->n, buf, sizeof(buf)),
+	        .text = path,
+	        .left = fw89_tr("ui.ok"),
+	        .right = fw89_tr("ui.cancel"),
+	        .done = transfer_yes};
+	fw89_dialog_show(s, &dlg);
+}
+void files_transfer(fw89_screen *s, int kind, bool direct) {
+	struct files *f = files_of(s);
+	struct files_folder *d = folder_of(s);
+	struct files_entry *e = focused(s);
+	if (!e)
+		return;
+	char path[FOP_PATH_MAX];
+	entry_path(path, sizeof(path), d, e->name);
+	struct fop_list *l = d->marked ? files_marked_list(d) : fop_list_of(path, e->dir);
+	if (!l)
+		return;
+	if (direct) {
+		if (f->other && strcmp(f->other->path, d->path)) {
+			l->direct = true;
+			transfer_ask(s, l, kind, f->other->path);
+		} else
+			files_push_picker(s, kind, l);
+		fop_list_put(l);
+		return;
+	}
+	if (!f->clip)
+		f->clip = fop_list_new("");
+	struct fop_list *q = f->clip;
+	if (!q) {
+		fop_list_put(l);
+		return;
+	}
+	q->clipboard = true;
+	unsigned before = q->n;
+	int err = 0;
+	for (unsigned i = 0; i < l->n && !err; i++) {
+		fop_list_path(l, i, path);
+		bool duplicate = false;
+		/* The current selection consists of distinct siblings. Compare it
+		   only with paths queued by earlier commands. */
+		for (unsigned j = 0; j < before; j++) {
+			const char *src = source(q, j);
+			if (same_path(src, path)) {
+				duplicate = true;
+				if (q->items[j].move != (kind == FOP_MOVE)) {
+					if (l->n == 1) {
+						f->clip_index = j;
+						clip_action(s, 1);
+						fop_list_put(l);
+						return;
+					}
+					err = -EEXIST;
+				}
+				break;
+			}
+			if (fop_within(src, path) || fop_within(path, src)) {
+				err = -EINVAL;
+				break;
+			}
+		}
+		if (duplicate || err)
+			continue;
+		struct stat st;
+		if (lstat(path, &st)) {
+			err = -errno;
+			break;
+		}
+		err = fop_list_add(q, path, l->items[i].dir);
+		if (!err) {
+			struct fop_item *it = q->items + q->n - 1;
+			it->stamp = st.st_mtime;
+			it->length = st.st_size;
+			it->move = kind == FOP_MOVE;
+		}
+	}
+	fop_list_put(l);
+	if (err) {
+		q->n = before;
+		files_error(s, "files.clipboard", err, files_drive_of(d->path));
+		return;
+	}
+	char msg[96];
+	snprintf(msg, sizeof(msg), "%s · %u", fw89_tr("files.clipboard"), q->n);
+	fw89_toast(msg, FW89_ICON_CHECK);
+}
+void files_paste(fw89_screen *s) {
+	struct fop_list *q = files_of(s)->clip;
+	if (!q || !q->n) {
+		files_clipboard(s);
+		return;
+	}
+	struct files_folder *d = folder_of(s);
+	struct fop_list *l = fop_list_new("");
+	if (!l)
+		return;
+	l->clipboard = true;
+	int kind = FOP_MOVE, err = 0;
+	for (unsigned i = 0; i < q->n && !err; i++) {
+		char dest[FOP_PATH_MAX];
+		if (fw89_path_join(dest, sizeof(dest), d->path, fop_list_name(q, i))) {
+			err = -ENAMETOOLONG;
+			break;
+		}
+		if (fop_within(d->path, source(q, i))) {
+			err = -ELOOP;
+			break;
+		}
+		for (unsigned j = 0; j < q->n; j++)
+			if (fop_within(source(q, j), dest) && (i != j || q->items[i].move || q->n > 1)) {
+				err = -EEXIST;
+				break;
+			}
+		if (err)
+			break;
+		err = fop_list_add(l, source(q, i), q->items[i].dir);
+		if (err)
+			break;
+		uint32_t offset = l->items[i].name;
+		l->items[i] = q->items[i];
+		l->items[i].name = offset;
+		if (!l->items[i].move || files_drive_of(source(q, i)) != files_drive_of(d->path))
+			kind = FOP_COPY;
+	}
+	if (err)
+		files_error(s, "files.paste", err, files_drive_of(d->path));
+	else
+		transfer_ask(s, l, kind, d->path);
+	fop_list_put(l);
 }

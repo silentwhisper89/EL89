@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #define OBEX_PATH_MAX 512
 
@@ -34,6 +35,8 @@ struct obex_server_ops {
 	   "PUT", "DELETE", "MKDIR", "SETPATH", "MOVE" or "COPY", path the file system's path, err
 	   the errno (0 when none says why). */
 	void (*failed)(void *ctx, const char *op, const char *path, int err, uint8_t rsp);
+	/* Optional: the local time of a file's st_mtime, for the listings' times. */
+	time_t (*local_time)(time_t utc);
 };
 
 struct obex_server_config {
@@ -57,6 +60,7 @@ enum obex_xfer {
 struct obex_server {
 	struct obex_server_config cfg;
 	int connected;
+	int browsing;         /* connected to the folder browsing target */
 	uint32_t sessions;    /* CONNECTs not yet disconnected, which the connection id counts */
 	uint16_t peer_max;    /* the packet size both sides take */
 	int root;             /* -1 in the virtual root, else the index of the root the cwd is in */

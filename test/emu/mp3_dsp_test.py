@@ -141,9 +141,11 @@ def volume_steps(x, rate):
 
 
 def check(a, base):
-    work = ROOT / 'build' / (a.board + '-debug') / 'mp3-dsp-test'
+    work = ROOT / 'build' / (a.board) / 'mp3-dsp-test'
     data = work / 'data'
-    data.mkdir(parents=True, exist_ok=True)
+    (data / 'fw89var').mkdir(parents=True, exist_ok=True)
+    # The DSP decodes and plays directly on the phone's own outputs only when told to.
+    (data / 'fw89var/fw89-test.cfg').write_text('audio.dsp_decoders = 2\n')
     streams = [fixture(data, 44100, 2), fixture(data, 16000, 1)]
     # The automatic choices on the same boot, without a forced DSP override.
     automatic = [('sine44100.mp3', 'mp3-dsp', 44100, 2),
@@ -161,7 +163,7 @@ def check(a, base):
     run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
          'sine=frequency=500:sample_rate=44100:duration=1', '-ac', '2', data / 'switch.flac'])
     flash = work / 'test.bin'
-    run(FW + ['flash', '--board', a.board, '--debug', '--base', Path(base).resolve(),
+    run(FW + ['flash', '--board', a.board, '--base', Path(base).resolve(),
               '--data-dir', data, '--no-samples', '--out', flash])
     ph = Phone(a.name)
     try:
@@ -296,7 +298,7 @@ def check(a, base):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', choices=('el71', 'e71', 's75', 's68'), default='el71')
+    parser.add_argument('--board', choices=('el71', 'e71', 's75', 'c81', 's68', 'c81'), default='el71')
     parser.add_argument('--name', default='mp3-dsp')
     parser.add_argument('--base')
     parser.add_argument('--prepare', action='store_true')
@@ -310,7 +312,7 @@ def main():
         return 77
     if not a.no_build:
         prepare()
-        run(FW + ['build', '--board', a.board, '--debug'])
+        run(FW + ['build', '--board', a.board])
     failure = check(a, base)
     print(f'FAIL {a.board} {failure}' if failure else f'PASS {a.board} mp3-dsp')
     return int(bool(failure))

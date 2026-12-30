@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * services/telephony (S8.3, D30): runs OsmocomBB's layer23 app, "both" (the mobile app with the
+ * services/telephony (D30): runs OsmocomBB's layer23 app, "both" (the mobile app with the
  * modem app's GPRS stack, D64), in its own thread on the configuration
  * /data/fw89var/telephony/both.cfg.
- * Every image has it (D66), which makes the image AGPL-3.0 as a whole.
+ * Every installed image has it (D66), which makes the image AGPL-3.0 as a whole.
  *
  * Layer 1 is platform/gsm-l1, reached through l1.c on the in-process L1CTL transport.
  *
@@ -88,14 +88,18 @@
 #include <siegsm/gsm_l1.h>
 #include <platform/dsp.h>
 #include <platform/imei.h>
+#include <platform/version.h>
 #include <platform/paths.h>
 #include <safefile/safefile.h>
 #include <settings/settings.h>
 #include <telephony/telephony.h>
+#include <telephony/network.h>
 
 #include <siegsm/l1.h>
+#include "channels.h"
 #include "config.h"
 #include "diag.h"
+#include "network.h"
 #include "status.h"
 
 #define APP "both"
@@ -104,11 +108,12 @@ int osmo_both_main(int argc, char **argv);
 #define CONFIG FW89_VAR_TELEPHONY "/" APP ".cfg"
 /* Where the configuration goes when /data is read-only (an S75 whose flash FW89 can't write). */
 #define CONFIG_TMP "/tmp/" APP ".cfg"
-static const char *config_path = CONFIG;
+static const char config_kept[] = CONFIG;
+static const char *config_path = config_kept;
 #define STACK_SIZE 16384
 /* Above the UI (100) and the apps: the stack answers a block's request within ten frames (46 ms),
  * and a page's rendering or a TLS handshake in an app must not take that time from it (traced:
- * with the browser's handshake running, every uplink block came late and the download stalled). */
+ * with a TLS handshake running, every uplink block came late and the download stalled). */
 #define STACK_PRIORITY 120
 #define STACK_FILL 0xA5
 /* The stack's reserve (osmo_mem.c): what it needs to go on through a GPRS attach and the cell's
@@ -117,18 +122,18 @@ static const char *config_path = CONFIG;
 #define STACK_RESERVE (48u * 1024u)
 
 /* The Osmocom app's configuration (its vty_interface.c has every command): the SIM through
- * layer 1 (the emulator's virtual card, or the phone's own), any network, every band but GSM 850
- * (the app's defaults, common/support.c), and a location update wherever a cell lets it. The
- * IMEI is the phone's own, from its flash's OTP or else the EEPROM (platform/imei.h,
- * doc/hw/imei.md), or the test one when that is unknown. "no location-updating" keeps the stack
- * to receiving: the line follows whether this session may transmit (transmit_decide()) at every
- * start.
+ * layer 1 (the emulator's virtual card, or the phone's own), any network, every band of the
+ * phone's EEPROM (gsm_l1_band_mask(); GSM 850 is on the S66 only), and a location update wherever a
+ * cell lets it. The IMEI is the phone's own, from its flash's OTP or else the EEPROM
+ * (platform/imei.h, doc/hw/imei.md), or the test one when that is unknown. "no location-updating"
+ * keeps the stack to receiving: the line follows whether this session may transmit
+ * (transmit_decide()) at every start.
  *
  * The GPRS side: a PDP context for the internet APN on the stack's TUN device, attached once the
  * SIM is read.
  *
- * Every image may transmit unless a debug build's bench switch is off (telephony_transmit_user(),
- * D38 as amended 2026-12-21) or the start refused it (no IMEI, no transmit calibration). Without it
+ * Every image may transmit unless a application build's bench switch is off (telephony_transmit_user(),
+ * D38) or the start refused it (no IMEI, no transmit calibration). Without it
  * the location-updating line keeps the stack to receiving: it finds the cell, reads its system
  * information and the SIM, and asks for no channel. */
 static const char DEFAULT_CONFIG[] =
@@ -140,7 +145,7 @@ static const char DEFAULT_CONFIG[] =
 	" imei-fixed\n"
 	" %slocation-updating\n"
 	" support\n"
-	"  no gsm-850\n"
+	"  gsm-850\n"
 	" apn internet\n"
 	"  tun-device fw89tun0\n"
 	"  type-support v4\n"
@@ -197,33 +202,14 @@ static int transmit_err;
  * line is turned over when it says the other. Any other text stays the user's. */
 static void update_config_lupd(const char *path) {
 	static const char yes[] = "\n location-updating\n", no[] = "\n no location-updating\n";
-	/* static: fw89_main's 8 KiB stack can't hold them (its TLS block at the base was overwritten) */
-	static char text[2048], out[2048 + 4];
-	ssize_t n;
-	int fd;
+	int ret = telephony_config_line(path, transmit ? no : yes, transmit ? yes : no);
 
-	if ((fd = open(path, O_RDONLY)) < 0)
-		return;
-	n = read(fd, text, sizeof(text) - 1);
-	close(fd);
-	if (n <= 0 || n == (ssize_t)sizeof(text) - 1)
-		return;
-	text[n] = '\0';
-	const char *from = transmit ? no : yes, *to = transmit ? yes : no;
-	char *at = strstr(text, from);
-	if (!at)
-		return;
-	size_t head = (size_t)(at - text), len = (size_t)n - head - strlen(from);
-
-	memcpy(out, text, head);
-	memcpy(out + head, to, strlen(to));
-	memcpy(out + head + strlen(to), at + strlen(from), len);
-	int ret = safefile_replace(path, out, head + strlen(to) + len);
-	printf("telephony: location updating of %s %s %d\n", path, transmit ? "on" : "off", ret);
+	if (ret != -ENOENT)
+		printf("telephony: location updating of %s %s %d\n", path, transmit ? "on" : "off", ret);
 }
 
 static int default_config(const char *path) {
-	/* static, as in update_config_lupd() */
+	/* static, as in telephony_config_line() */
 	static char text[sizeof(DEFAULT_CONFIG) + PLATFORM_IMEI_DIGITS + 4];
 	size_t len = (size_t)snprintf(text, sizeof(text), DEFAULT_CONFIG, config_imei(),
 	                              transmit ? "" : "no ");
@@ -237,7 +223,7 @@ static uint8_t stack[STACK_SIZE] __attribute__((aligned(8)));
 
 static pthread_t stack_tid;
 static pid_t stack_pid;
-#ifndef FW89_DEBUG
+#ifndef FW89_DIAGNOSTICS
 static uintptr_t stack_sp; /* the stack thread's sp at its start, for the report */
 #endif
 
@@ -256,12 +242,15 @@ static void app_exited(int status) {
 }
 
 static void *stack_thread(void *arg) {
+#ifdef __NuttX__
+	pthread_setname_np(pthread_self(), "gsm");
+#endif
 	char *argv[8] = {APP, "-c", (char *)config_path};
 	int argc = 3;
 
 	(void)arg;
 	argv[argc++] = "-d";
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	/* The debug console follows the stack at the pace the console drains (a line per packet
 	 * costs the stack its block pace, traced: every uplink block then came too late), so the
 	 * per-block lines of the packet layer stay off. The mask is category,level pairs separated
@@ -277,7 +266,10 @@ static void *stack_thread(void *arg) {
 	argv[argc] = NULL;
 	stack_tid = pthread_self(); /* before the app can exit on its configuration */
 	stack_pid = getpid();
-#ifdef FW89_DEBUG
+	osmo_port_set_exit_hook(app_exited);
+	/* Reserve only after the thread exists, before the stack makes its first allocation. */
+	printf("telephony: reserve %u %d\n", STACK_RESERVE, osmo_mem_reserve(STACK_RESERVE));
+#ifdef FW89_DIAGNOSTICS
 	{
 		int policy;
 		struct sched_param sp;
@@ -287,7 +279,7 @@ static void *stack_thread(void *arg) {
 		       policy == SCHED_FIFO ? "fifo" : policy == SCHED_RR ? "rr" : "other");
 	}
 #endif
-#ifndef FW89_DEBUG
+#ifndef FW89_DIAGNOSTICS
 	stack_sp = (uintptr_t)&arg;
 #endif
 	osmo_both_main(argc, argv);
@@ -299,7 +291,7 @@ static void *stack_thread(void *arg) {
 }
 
 /* The OS keeps per-thread data at the low end of the stack, so the fill starts above it. */
-__attribute__((unused)) /* a debug build repaints the stack: nothing to measure */
+__attribute__((unused)) /* a application build repaints the stack: nothing to measure */
 static size_t stack_used(size_t *reserved) {
 	size_t i = 0, free = 0;
 
@@ -323,7 +315,8 @@ static size_t stack_used(size_t *reserved) {
  */
 static pthread_mutex_t report_lock = PTHREAD_MUTEX_INITIALIZER;
 /* Posted by an event or a new period (telephony_diag_event() never waits for report_lock). */
-static sem_t report_wake;
+/* Early radio diagnostics can post events before the reporter starts. */
+static sem_t report_wake = SEM_INITIALIZER(0);
 static bool report_thread_up;
 static unsigned report_every; /* seconds, 0: no periodic report */
 /* Events waiting for the report thread, by kind: taken by telephony_diag_event() under diag_lock
@@ -485,7 +478,7 @@ static void report_locked(void) {
 	       (unsigned long)mi.mxordblk);
 	l1_report();
 	l1_report_timing();
-#ifndef FW89_DEBUG /* NuttX's debug build repaints new stacks with its own pattern */
+#ifndef FW89_DIAGNOSTICS /* NuttX's application build repaints new stacks with its own pattern */
 	size_t reserved, used = stack_used(&reserved);
 
 	printf("telephony: stack used=%lu of %u (%lu reserved by the OS)\n", (unsigned long)used,
@@ -548,7 +541,7 @@ static void summary(unsigned at) {
 	printf("telephony: summary %u heap used=%lu grown=%+ld free=%lu largest=%lu %s", at,
 	       (unsigned long)mi.uordblks, heap_grown(&mi), (unsigned long)mi.fordblks,
 	       (unsigned long)mi.mxordblk, l1);
-#ifndef FW89_DEBUG
+#ifndef FW89_DIAGNOSTICS
 	if (at == 30) {
 		size_t reserved;
 
@@ -556,7 +549,7 @@ static void summary(unsigned at) {
 	}
 #endif
 	printf("\n");
-#ifndef FW89_DEBUG
+#ifndef FW89_DIAGNOSTICS
 	if (at == 30 && (stack_sp < (uintptr_t)stack || stack_sp > (uintptr_t)stack + STACK_SIZE))
 		printf("telephony: the app runs on another stack (sp %08lx, not %p..%p)\n",
 		       (unsigned long)stack_sp, stack, stack + STACK_SIZE);
@@ -609,7 +602,6 @@ static int report_start(void) {
 	pthread_t tid;
 	int ret;
 
-	sem_init(&report_wake, 0, 0);
 	ret = pthread_create(&tid, NULL, report_thread, NULL);
 	if (ret != 0)
 		return -ret;
@@ -620,13 +612,15 @@ static int report_start(void) {
 	return 0;
 }
 
-/* Key 2, "transmit", was the switch of Developer until 2026-12-21: a kept "off" is ignored. */
-enum { KEY_RADIO = 1, KEY_OLD_TRANSMIT, KEY_RECEIVE_ONLY };
+/* Reserve the legacy transmit key for settings compatibility. Its value is ignored. */
+enum { KEY_RADIO = 1, KEY_OLD_TRANSMIT, KEY_RECEIVE_ONLY, KEY_SMS_REFERENCE, KEY_ACCESS };
 
 static const struct settings_key keys[] = {
 	SETTINGS_KEY_BOOL(KEY_RADIO, "radio", true),
 	SETTINGS_KEY_BOOL(KEY_OLD_TRANSMIT, "transmit", true),
 	SETTINGS_KEY_BOOL(KEY_RECEIVE_ONLY, "receive_only", false),
+	SETTINGS_KEY_INT(KEY_SMS_REFERENCE, "sms_reference", -1, -1, 255),
+	SETTINGS_KEY_BLOB(KEY_ACCESS, "access_point", "", 0, sizeof(struct telephony_access)),
 };
 
 static const struct settings_ns telephony_ns = {
@@ -655,10 +649,58 @@ static bool radio_setting(void) {
 	return on;
 }
 
+int telephony_sms_reference(void) {
+	pthread_mutex_lock(&set_lock);
+	int last = settings(false) ? settings_get_int(set, KEY_SMS_REFERENCE) : -1;
+	pthread_mutex_unlock(&set_lock);
+	return last;
+}
+
+int telephony_sms_reference_keep(uint8_t last) {
+	pthread_mutex_lock(&set_lock);
+	int ret = settings(true) ? settings_set_int(set, KEY_SMS_REFERENCE, last) : -errno;
+	pthread_mutex_unlock(&set_lock);
+	return ret;
+}
+
+int telephony_access_kept(struct telephony_access *out) {
+	pthread_mutex_lock(&set_lock);
+	size_t n = settings(false) ? settings_get_blob(set, KEY_ACCESS, out, sizeof(*out)) : 0;
+	pthread_mutex_unlock(&set_lock);
+	return n == sizeof(*out) && !out->name[sizeof(out->name) - 1] &&
+	       !out->user[sizeof(out->user) - 1] && !out->password[sizeof(out->password) - 1];
+}
+
+int telephony_access_keep(const struct telephony_access *a) {
+	pthread_mutex_lock(&set_lock);
+	int ret = settings(true) ? settings_set_blob(set, KEY_ACCESS, a ? a : (const void *)"",
+	                                   a ? sizeof(*a) : 0) :
+	                           -errno;
+	pthread_mutex_unlock(&set_lock);
+	return ret;
+}
+
 /* When a layer 1 that did not come up after a DSP restart is tried again (now_ms()), or 0. */
 #define DSP_RETRY_MS 10000u
+#define DSP_WAIT_MS 500
 static uint64_t dsp_retry_ms;
 static atomic_bool dsp_retry_off; /* the radio was switched by hand: not tried again */
+static atomic_bool switched_off;  /* telephony_radio_off() */
+static pthread_mutex_t off_lock = PTHREAD_MUTEX_INITIALIZER; /* its order with radio_on() */
+#define RADIO_ON_MS 3000u /* the worker's turn, and the layer's start */
+
+void telephony_channels_keep(void) {
+	if (config_path == config_kept)
+		(void)telephony_channels_save(TELEPHONY_CHANNELS);
+}
+
+/* Never after telephony_radio_off(): the phone goes off. */
+static int radio_set(bool on) {
+	pthread_mutex_lock(&off_lock);
+	int ret = atomic_load(&switched_off) ? -ESHUTDOWN : l1_radio_set(on);
+	pthread_mutex_unlock(&off_lock);
+	return ret;
+}
 
 int telephony_radio_user(bool on) {
 	int ret;
@@ -672,7 +714,9 @@ int telephony_radio_user(bool on) {
 		return ret;
 	atomic_store(&dsp_retry_off, true);
 	telephony_status_user_off(!on);
-	ret = l1_radio_set(on);
+	ret = radio_set(on);
+	if (!on)
+		telephony_channels_keep();
 	/* Off holds even without a layer: it is down already. */
 	return on && ret != 0 ? -ENETDOWN : 0;
 }
@@ -698,9 +742,9 @@ static const char *transmit_refusal(unsigned int *block, int *err,
 	return *err < 0 ? "calibration" : NULL;
 }
 
-/* Always, but for a debug build's bench switch (fw89 radio tx off). */
+/* Always, but for a application build's bench switch (fw89 radio tx off). */
 static bool transmit_setting(void) {
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	pthread_mutex_lock(&set_lock);
 	bool want = settings(false) ? !settings_get_bool(set, KEY_RECEIVE_ONLY) : true;
 	pthread_mutex_unlock(&set_lock);
@@ -769,9 +813,24 @@ bool telephony_transmit_on(void) {
 	return transmit;
 }
 
+static int radio_on(void) {
+	int ret = radio_set(true);
+
+	for (unsigned int i = 0; ret == 0 && i < RADIO_ON_MS / 50u && !l1_radio_on() && !atomic_load(&switched_off); i++)
+		usleep(50 * 1000);
+	return ret != 0 ? ret : l1_radio_on() ? 0 : -EIO;
+}
+
 int telephony_radio(bool on) {
 	atomic_store(&dsp_retry_off, true);
-	return l1_radio(on);
+	return on ? radio_on() : l1_radio(false);
+}
+
+int telephony_radio_off(uint32_t detach_ms) {
+	pthread_mutex_lock(&off_lock);
+	atomic_store(&switched_off, true);
+	pthread_mutex_unlock(&off_lock);
+	return l1_radio_off(detach_ms);
 }
 
 bool telephony_radio_on(void) {
@@ -799,7 +858,8 @@ static void dsp_restarted(void *ctx, enum dsp_restart_event event, enum dsp_rest
 }
 
 static int dsp_retry(void) {
-	if (atomic_exchange(&dsp_retry_off, false) || !dsp_retry_ms || l1_radio_on()) {
+	if (atomic_exchange(&dsp_retry_off, false) || atomic_load(&switched_off) || !dsp_retry_ms ||
+	        l1_radio_on()) {
 		dsp_retry_ms = 0;
 		return -1;
 	}
@@ -807,7 +867,7 @@ static int dsp_retry(void) {
 
 	if (now < dsp_retry_ms)
 		return (int)(dsp_retry_ms - now);
-	int on = l1_radio(true);
+	int on = radio_on();
 
 	printf("telephony: layer 1 tried again %d\n", on);
 	fflush(stdout);
@@ -822,9 +882,15 @@ static int dsp_retry(void) {
 int telephony_dsp_poll(void) {
 	int event = dsp_event;
 
+	/* Before the subscription, or while the layer was started again: nobody noted it. */
+	if (event < 0 && l1_radio_on() && dsp_is_hung())
+		event = DSP_EVENT_HUNG;
 	if (event < 0)
 		return dsp_retry();
-	if (!l1_radio_on()) {
+	/* The layer is still starting: it starts again once it is up. */
+	if (event == DSP_EVENT_HUNG && !l1_radio_on() && l1_radio_wanted() && !atomic_load(&switched_off))
+		return DSP_WAIT_MS;
+	if (!l1_radio_on() || atomic_load(&switched_off)) {
 		dsp_event = -1;
 		return dsp_retry();
 	}
@@ -832,8 +898,9 @@ int telephony_dsp_poll(void) {
 	        event == DSP_EVENT_HUNG ? "hung" : "restarted", dsp_restart_reason_name(dsp_why));
 	fflush(stdout);
 	atomic_store(&dsp_retry_off, false);
-	int off = l1_radio(false);
-	int on = l1_radio(true);
+	/* No detach: the channel and what was set up for it are gone. */
+	int off = l1_radio_off(0);
+	int on = radio_on();
 
 	/* The restart that the layer's stop or start made is part of this one. */
 	dsp_event = -1;
@@ -857,8 +924,11 @@ int telephony_start(void) {
 	if (ret != 0)
 		goto out;
 	telephony_status_user_off(!radio);
-	l1_radio_initial(radio);
+	osmo_l1ctl_inproc_set_software_version(FW89_RELEASE_MAJOR, FW89_RELEASE_MINOR);
+	l1_radio_initial(radio && !atomic_load(&switched_off));
 	ret = l1_start();
+	if (atomic_load(&switched_off))
+		(void)l1_radio_off(0);
 	if (ret != 0) {
 		/* Without layer 1 the app could never read the SIM or find a cell: it is not started,
 		 * and the requests are refused at once (status.c, radio off). */
@@ -881,10 +951,8 @@ int telephony_start(void) {
 		telephony_status_start(true);
 		goto out;
 	}
-	stack_pid = getpid();
-	osmo_port_set_exit_hook(app_exited);
-	/* Before the app's first allocation; without it the stack runs on the heap alone. */
-	printf("telephony: reserve %u %d\n", STACK_RESERVE, osmo_mem_reserve(STACK_RESERVE));
+	telephony_channels_recover(TELEPHONY_CHANNELS);
+	telephony_network_start(config_path);
 	memset(stack, STACK_FILL, sizeof(stack));
 	pthread_attr_init(&attr);
 	pthread_attr_setstack(&attr, stack, sizeof(stack));
@@ -901,6 +969,9 @@ int telephony_start(void) {
 		(void)report_start();
 		dsp_on_restart(dsp_restarted, NULL);
 		telephony_status_start(!radio);
+	} else {
+		l1_stop();
+		telephony_status_start(true);
 	}
 out:
 	printf("telephony: start %s %d\n", APP, ret);

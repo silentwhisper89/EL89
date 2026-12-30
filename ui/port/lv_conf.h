@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * LVGL's configuration for FW89 (T4.2), the same on the phones and in the host tests except where
+ * LVGL's configuration for FW89, the same on the phones and in the host tests except where
  * FW89_HOST says otherwise. Everything not set here takes LVGL's default
  * (third_party/lvgl/include/lvgl/config/lv_conf_internal.h).
  *
@@ -118,8 +118,8 @@
 
 /* Text and fonts */
 #define LV_TXT_ENC              LV_TXT_ENC_UTF8
-#define LV_TXT_BREAK_CHARS      " ,.;:-_)]}"
-#define LV_TXT_LINE_BREAK_LONG_LEN 12
+#define LV_TXT_BREAK_CHARS      " ,;:-_" /* no '.' or ')': "note (3).txt" stays whole */
+#define LV_TXT_LINE_BREAK_LONG_LEN 0 /* only a word wider than a line is cut */
 #define LV_USE_BIDI             1
 #define LV_BIDI_BASE_DIR_DEF    LV_BASE_DIR_AUTO
 #define LV_USE_ARABIC_PERSIAN_CHARS 1

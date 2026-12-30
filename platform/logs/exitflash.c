@@ -20,7 +20,13 @@
 #define BUSY_TRIES 5000u
 
 static const char *const g_steps[] = {
-        "", "check", "wait", "unlock", "program", "erase", "lock", "verify",
+        [0] = "",
+        [HAL_CFI_CRASH_CHECK] = "check",
+        [HAL_CFI_CRASH_WAIT] = "wait",
+        [HAL_CFI_CRASH_UNLOCK] = "unlock",
+        [HAL_CFI_CRASH_PROGRAM] = "program",
+        [HAL_CFI_CRASH_LOCK] = "lock",
+        [HAL_CFI_CRASH_VERIFY] = "verify",
 };
 
 static int note(struct exitflash *x, const struct hal_cfi_crash *h, int err) {
@@ -66,6 +72,10 @@ static int x_program(siesexit_flash *f, uint32_t off, const void *buf, uint32_t 
 	struct hal_cfi_crash h;
 	int err;
 
+	if (x->panic && hal_stm_us() - x->opened_us > EXITFLASH_LIMIT_US) {
+		x->step = "time";
+		return x->err = HAL_CFI_ERR_TIMEOUT, -1;
+	}
 	if (len > 16 || x_read(f, a, w, e - a) < 0)
 		return -1;
 	memcpy(w + (off - a), buf, len);
@@ -103,7 +113,7 @@ static int x_erase(siesexit_flash *f) {
 
 int exitflash_open(struct exitflash *x, bool panic) {
 #ifdef EXITFLASH_SGOLD
-	/* The crash log sector the SGOLD storage armed (hal_cfi_exit_region()). */
+	/* The storage armed it (hal_cfi_exit_region()). */
 	uint32_t start, size;
 	const struct hal_cfi_chip *c = hal_cfi_exit_chip(&start, &size);
 	const bool ahalf = false;
@@ -116,13 +126,14 @@ int exitflash_open(struct exitflash *x, bool panic) {
 
 	memset(x, 0, sizeof(*x));
 	x->step = "";
-	if (!c || (c->cmdset != HAL_CFI_CMDSET_INTEL_EXT && c->cmdset != HAL_CFI_CMDSET_INTEL_PERF)) {
+	if (!hal_cfi_exit_known(c)) {
 		x->step = "check";
 		return x->err = HAL_CFI_ERR_NOCHIP;
 	}
 	x->chip = c;
 	x->start = start;
 	x->panic = panic;
+	x->opened_us = hal_stm_us();
 	x->f.ctx = x;
 	x->f.size = size;
 	x->f.layout = ahalf ? SIESEXIT_AHALF : SIESEXIT_CONTIGUOUS;

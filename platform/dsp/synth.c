@@ -17,6 +17,7 @@
 #include "dsp_fir_code.h"
 #include "dsp_internal.h"
 #include "dsp_mp3_code.h"
+#include "dsp_sbc_code.h"
 #include "dsp_profile.h"
 
 #define SHARED      0x380u
@@ -473,8 +474,14 @@ int dsp_synth_direct_poke(void) {
 	return ret;
 }
 
-/* The FIFO empty, its channels and the gain the first block starts at. The codec's program and
- * tables load with its first job. */
+int dsp_synth_direct_poke_held(void) {
+	/* The word read goes where block.asm leaves the staging words alone. */
+	const uint16_t params[] = {
+	        FW89_DSP_MP3_CORE_PENDING, FW89_DSP_SBC_BLOCK_SPARE - HAL_DSP_SHARED_DSP, 1};
+
+	return command(DSP_CMD_READ_DSP, params, 0, NULL, 1);
+}
+
 /* Each enabled band has separate left/right histories and a common set of taps. */
 int dsp_synth_eq(const int16_t *taps, unsigned bands) {
 	uint16_t state[50] = {0}, rows[60];
@@ -511,6 +518,8 @@ int dsp_synth_eq(const int16_t *taps, unsigned bands) {
 	return ret;
 }
 
+/* The FIFO empty, its channels and the gain the first block starts at. The codec's program and
+ * tables load with its first job. */
 int dsp_synth_direct_begin(unsigned channels, uint16_t gain) {
 	uint16_t control[4] = {0, 0, (uint16_t)channels, gain};
 	_Static_assert(FW89_DSP_MP3_CORE_CUR == FW89_DSP_MP3_CORE_WR + 3, "WR, RD, NCH, CUR");

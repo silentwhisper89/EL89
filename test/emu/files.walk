@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: MIT
-# The Files app (T6.2) on both phones, run by test/emu/files_test.py, which does the "@" lines.
+# The Files app on both phones, run by test/emu/files_test.py, which does the "@" lines.
 # The card: Downloads (empty) and Music (test/emu/files_test.py, TREE). Music lists Albums, Кино,
 # Подкасты, Björk – Jóga.wav, cover.jpg, notes.txt, Road trip.m3u, Земфира – Хочешь.wav,
 # 宇多田ヒカル – 花束を君に.wav, 방탄소년단 – 봄날.wav.
+status-bar aside
 cfg noanim=1 hold=1 clock=14:41 date=2026-12-07 lang=en theme=dark
 status batt=100 charging=0
 key center
 key 0
 expect files/drives
 shot drives
-key down
+key up                          # the card is the last drive
 key center
 shot card
 key center                      # Downloads
@@ -29,10 +30,8 @@ key down
 key down                        # Björk – Jóga.wav
 key soft_left
 shot options-audio
-key up                          # Send via Bluetooth
-key up
-key up
-key center                      # Info
+key soft_right
+key 2                           # Info
 shot info-audio
 key soft_right
 
@@ -52,11 +51,60 @@ shot picker-phone
 @pause 200000
 key soft_left                   # Copy here
 @paused
-shot progress
+shot-frame progress                 # how far the copy got differs
 @resume
 @wait files/folder+toast 120
 shot copied
 @data Кино
+
+# Кино again, onto the folder that is there now: written into, every file of it replaced.
+key soft_left
+key down
+key center                      # Copy
+key left
+key left
+key center                      # Phone
+key soft_left                   # Copy here
+@wait files/copy-to+sheet 60
+shot folder-exists
+key center                      # Write into
+@wait files/copy-to+sheet 60
+shot file-exists
+key 4                           # Replace all
+@wait files/folder+toast 120
+@data Кино
+@no-data Кино (2)
+
+# Replaced: cancelled half way, the old folder is still whole and alone; then to the end.
+key soft_left
+key down
+key center                      # Copy
+key left
+key left
+key center                      # Phone
+key soft_left
+@wait files/copy-to+sheet 60
+@pause 200000
+key 2                           # Replace
+@paused
+key soft_right                  # Cancel
+@wait files/folder+toast 60
+@resume
+@data Кино
+@no-data Кино (2)
+key soft_left
+key down
+key center                      # Copy
+key left
+key left
+key center                      # Phone
+key soft_left
+@wait files/copy-to+sheet 60
+key 2                           # Replace
+@wait files/folder+toast 120
+@data Кино
+@no-data Кино (2)
+@no-data Кино (3)
 
 # Подкасты to the phone, cancelled half way: nothing of it stays.
 key down                        # Подкасты
@@ -78,7 +126,7 @@ shot stopped
 # And back from the phone into the card's Downloads.
 key soft_right
 key soft_right
-key up
+key down
 key center                      # Phone
 shot phone
 key down                        # telephony (the stack's configuration, written at its start)
@@ -96,7 +144,7 @@ key soft_left
 @wait files/folder+toast 120
 shot copied-back
 key soft_right
-key down
+key up
 key center                      # Memory card
 key down
 key center                      # Music
@@ -149,10 +197,7 @@ key soft_left
 shot deleted-file
 
 # A new folder: its name starts empty (Cancel on the left softkey), "A" typed.
-key soft_left
-key up                          # Send via Bluetooth
-key up
-key center                      # New folder
+key 7                           # New folder
 expect files/editor
 shot new-folder
 key 2
@@ -242,11 +287,7 @@ key center                      # Rename
 key soft_right
 key center
 @has /card/Music/Земфира – Хочешь.wav
-key soft_left
-key up                          # Send via Bluetooth
-key up
-key up
-key center                      # Свойства
+key 2                           # Свойства
 shot info-ru
 key soft_right
 cfg lang=en
@@ -281,7 +322,7 @@ shot drives-end
 
 # The same on the phone's sieffs: notes.txt (moved here above) onto a notesa.txt made behind the
 # app's back.
-key up
+key down
 key center                      # Phone: Java (javad's), logs, Кино (copied above), notes.txt
 key down
 key down
@@ -305,6 +346,37 @@ key center
 @has /data/notes.txt
 @rm /data/notesa.txt
 
+# The cursor at the start: the right softkey cancels. Then another extension.
+key soft_left
+key down
+key down
+key down
+key down
+key down
+key down
+key center                      # Rename
+key up
+shot rename-cancel
+key soft_right
+expect files/folder
+@has /data/notes.txt
+key soft_left
+key down
+key down
+key down
+key down
+key down
+key down
+key center                      # Rename
+key down                        # to the end
+key soft_right
+key soft_right
+key soft_right
+key 6                           # m
+key center
+@has /data/notes.m
+@mv /data/notes.m /data/notes.txt ok
+
 # rename() on both drives (D28): a taken name is refused with EEXIST (17), in any case, and both
 # files stay; a new case of a file's own name renames it.
 @touch /card/Downloads/case.txt
@@ -314,6 +386,11 @@ key center
 @mv /card/Downloads/case.txt /card/Downloads/Case.TXT ok
 @ls /card/Downloads Case.TXT
 @ls /card/Downloads other.txt
+# A short name after a long one keeps its case (patch 0019).
+@touch /card/Downloads/alongername.txt
+@mv /card/Downloads/alongername.txt /card/Downloads/note.mj ok
+@ls /card/Downloads note.mj
+@rm /card/Downloads/note.mj
 @rm /card/Downloads/Case.TXT
 @rm /card/Downloads/other.txt
 @touch /data/case.txt
@@ -325,3 +402,73 @@ key center
 @ls /data other.txt
 @rm /data/Case.TXT
 @rm /data/other.txt
+
+# Several at once: Björk and Road trip.m3u to the phone, in one progress, held at 100000 bytes.
+key soft_right
+expect files/drives
+key up
+key center                      # Memory card
+key down
+key center                      # Music
+expect files/folder
+key down
+key down
+key down                        # Björk – Jóga.wav
+key 0
+key 0
+shot marked
+key soft_left
+shot options-marked
+key center                      # Copy
+expect files/copy-to
+key left
+key left
+key center                      # Phone
+@pause 100000
+key soft_left
+@paused
+shot-frame progress-marked
+@resume
+@wait files/folder+toast 60
+shot copied-marked
+@has /data/Björk – Jóga.wav
+@has /data/Road trip.m3u
+
+# The same onto what is there now: one answer for both.
+key up
+key up
+key 0
+key 0
+key soft_left
+key center
+key left
+key left
+key center
+key soft_left
+@wait files/copy-to+sheet 60
+shot marked-exists
+key 4                           # Replace all
+@wait files/folder+toast 60
+@has /data/Björk – Jóga.wav
+
+# The card pulled in the first of two folders: Albums/Polaris.wav, held at 32768 bytes.
+@option /card/Music/Albums ui.select
+key down
+key center                      # Кино
+key soft_left
+key center                      # Copy
+expect files/copy-to
+key left
+key left
+key center                      # Phone
+@pause 32768
+key soft_left
+@paused
+@card-out
+@resume
+@wait files/folder+dialog 60
+shot card-removed-marked
+key soft_right
+@no-data Albums
+@card-in
+shot card-back-marked

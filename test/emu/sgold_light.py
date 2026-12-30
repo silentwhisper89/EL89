@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from sgold_full import switched_off
-from sgold_shell import Console, EMU, FAULT, ROOT, monitor, require, run, wait
+from sgold_shell import Console, EMU, FAULT, ROOT, command, monitor, require, run, wait
 
 sys.path.insert(0, str(ROOT))
 from tools.sgold.full import package  # noqa: E402
@@ -21,12 +21,18 @@ import emu  # noqa: E402
 
 # display.c's levels 1..5 (backlight_pwm.h): the stocks' 0x50 scale, 0x40 at the top.
 PWM = {1: 0x08, 2: 0x10, 3: 0x1C, 4: 0x28, 5: 0x40}
+LIGHT = (0x07, 0x0C, 0x12, 0x13, 0x14)
 WRITE = re.compile(r'\[\s*([\d.]+)\] \[PMIC\] WRITE\[1\] ([0-9A-F]{2}): ([0-9A-F]{2})')
 
 
 def pmic(path):
     text = (path / 'trace.log').read_text(errors='replace')
     return [(float(t), int(r, 16), int(v, 16)) for t, r, v in WRITE.findall(text)]
+
+
+def light(writes):
+    """(register, value) of the light's own: telephony switches the SIM's supply (06, 0A) in between."""
+    return [(r, v) for _, r, v in writes if r in LIGHT]
 
 
 def exercise(name, flash, phone):
@@ -51,9 +57,13 @@ def exercise(name, flash, phone):
         wait(con, 'light: read 07=0d 12=40 13=40 14=20', timeout=60)
         emu.phone_sleep(name, 4)
         require('powerd: screen on level=5' in con.text(), 'not lit at the default level')
-        # Menu, Settings (the grid's last cell), Display; the brightness slider has the focus.
+        if phone == 's66':
+            ringer_start = len(pmic(path))
+            command(con, 'crash-beep', r'crash-beep: 0')
+        # Menu, Settings (the grid's last cell), Display (row 3); the brightness slider has the focus.
         press('kp_enter')
         press('kp_divide')
+        press('down')
         press('down')
         press('kp_enter')
         mark = len(pmic(path))
@@ -61,7 +71,7 @@ def exercise(name, flash, phone):
             level('left', n)
         for n in (2, 3, 4, 5):
             level('right', n)
-        steps = [(r, v) for _, r, v in pmic(path)[mark:]]
+        steps = light(pmic(path)[mark:])
         expected = [(reg, PWM[n]) for n in (4, 3, 2, 1, 2, 3, 4, 5) for reg in (0x12, 0x13)]
         require(steps == expected, f'brightness writes {steps}, expected {expected}')
         press('f4')
@@ -70,7 +80,7 @@ def exercise(name, flash, phone):
         wait(con, 'powerd: screen dim', before, timeout=90)
         wait(con, 'powerd: screen off level=0', before, timeout=30)
         emu.phone_sleep(name, 1)
-        fade = [(r, v) for _, r, v in pmic(path)]
+        fade = light(pmic(path))
         fade = fade[len(fade) - fade[::-1].index((0x12, 8)) - 1:]
         pwm = [v for r, v in fade if r == 0x12]
         # Off runs the whole sequence (ID, LIGHT_ENABLE), then the sinks and the step-up.
@@ -84,6 +94,11 @@ def exercise(name, flash, phone):
         press('f4')  # End at home: the power dialog.
         press('kp_enter')
         switched_off(name)
+        if phone == 's66':
+            # The last write can still be buffered when the command returns.
+            sound = [(r, v) for _, r, v in pmic(path)[ringer_start:] if r in (0x40, 0x42, 0x46)]
+            require(sound[:5] == [(0x40, 0x39), (0x42, 4), (0x40, 0x2a), (0x42, 0), (0x40, 0x39)],
+                    f'crash ringer route and restore: {sound[:5]}')
         writes = pmic(path)[mark:]
         require([(r, v) for _, r, v in writes if r == 0x0E] == [(0x0E, 0x14)] and
                 writes[-1][1:] == (0x0E, 0x14), f'power-off writes {writes[-6:]}')
@@ -101,12 +116,12 @@ def main():
     parser.add_argument('--no-build', action='store_true')
     args = parser.parse_args()
     if not args.no_build:
-        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold-132x176')
+        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold')
     if not os.environ.get('FW89_FULLFLASH_' + args.phone.upper()):
         print(f'skipped: FW89_FULLFLASH_{args.phone.upper()} not set')
         sys.exit(77)
     base = Path(os.environ['FW89_FULLFLASH_' + args.phone.upper()]).read_bytes()
-    image = (ROOT / 'build/sgold-132x176/fw89-sgold-132x176.img').read_bytes()
+    image = (ROOT / 'build/sgold/fw89-sgold.img').read_bytes()
     with tempfile.TemporaryDirectory(dir=ROOT / 'build') as tmp:
         flash = Path(tmp) / 'test.bin'
         package(args.phone, base, image, flash)

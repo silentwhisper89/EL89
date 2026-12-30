@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include <stdbool.h>
+
 /* Reads and runs commands from stdin on the command thread; returns only at end of input. */
 void debug_cmd_loop(void);
 
@@ -33,16 +35,19 @@ int w2182_audio_cmd(int argc, char *argv[]);
 int w2182_dump_cmd(int argc, char *argv[]);
 int audio_watch_cmd(int argc, char *argv[]);
 struct bus *debug_audio_client(void);
+/* "fw89 audio call on": audiod takes the phone for in a call, without telephony. */
+bool debug_audio_call(void);
 int dsp_bench_cmd(int argc, char *argv[]);
 int ff_bench_cmd(int argc, char *argv[]);
 /* camera-dump and camera-bench (camera_cmd.c, debug builds with the direct camera). */
 int camera_cmd(int argc, char *argv[]);
+/* camera-record (camera_record_cmd.c, debug builds with a camera). */
+int camera_record_cmd(int argc, char *argv[]);
 /* "fw89 mic [SECONDS]": audiod's microphone capture, its level, pitch and continuity
    (audio_cmd.c). */
 int mic_cmd(int argc, char *argv[]);
 int dsp_info_cmd(int argc, char *argv[]);
 int dsp_power(int argc, char *argv[]);
-int dsp_hang_cmd(int argc, char *argv[]);
 int dsp_mem_cmd(int argc, char *argv[]);
 int audio_cmd(int argc, char *argv[]);
 int play_cmd(int argc, char *argv[]);
@@ -56,6 +61,7 @@ int poweroff_cmd(int argc, char *argv[]) __attribute__((noreturn));
 int restart_cmd(int argc, char *argv[]) __attribute__((noreturn));
 int time_cmd(int argc, char *argv[]);
 int wdt_hang_cmd(int argc, char *argv[]);
+int hang_cmd(int argc, char *argv[]);
 int wdt_cmd(int argc, char *argv[]);
 int logs_cmd(int argc, char *argv[]);
 int dmesg_cmd(int argc, char *argv[]);
@@ -69,6 +75,7 @@ int cpu_info_cmd(int argc, char *argv[]);
 int wakeups_cmd(int argc, char *argv[]);
 int cpu_cmd(int argc, char *argv[]);
 int governor_cmd(int argc, char *argv[]);
+int cpu_hold_cmd(int argc, char *argv[]);
 
 /* Debug builds: PLAY_PAUSE held plays the test tone on the headset (dsp_cmd.c). */
 int tone_keys_start(void);

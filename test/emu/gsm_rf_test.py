@@ -10,10 +10,10 @@ import subprocess
 import sys
 import time
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from tx_power_test import (Burst, RAMP_FIRST, RAMP_LAST, ROOT, TEMP_LINE, board_file, compare,
+from tx_power_test import (Burst, RAMP_FIRST, RAMP_LAST, ROOT, STROBE_US, TEMP_LINE, board_file, compare,
                            emu, emu_driver, thermistor_c)
 
 sys.path.insert(0, str(ROOT / "third_party/siegsm/tools/gsmnet"))
@@ -26,11 +26,13 @@ from emu import PhoneDeadline, phone_sleep  # noqa: E402
 class Capture:
 	messages: list
 	tx: list
-	gains: collections.Counter
+	gains: collections.Counter      # (R1, R2) on the common channels, from the access on
+	dedicated: collections.Counter  # (R1, R2) from the SDCCH's first downlink block on
 	before: dict
 	acquisition: set
 	accesses: int = 1
 	frame_error: str = ""
+	carried: collections.Counter = field(default_factory=collections.Counter)  # of dedicated: the first bursts' at the gain it started with
 
 
 def event_of(packet):
@@ -54,7 +56,7 @@ def event_of(packet):
 	return ("UL" if up else "DL", payload.hex())
 
 
-def capture(name, flash, device, arfcn, path, timeout):
+def capture(name, flash, device, arfcn, path, timeout, cell):
 	log = ROOT / "build/run" / name / "trace.log"
 	log.unlink(missing_ok=True)
 	h = zlib.crc32(name.encode())
@@ -65,7 +67,7 @@ def capture(name, flash, device, arfcn, path, timeout):
 		out.write(gsmtap.pcap_header())
 		r = emu("start", name, "--device", device, "--flash", flash, "--accessory", "data-cable",
 		        "--serial", "--gsm-arfcn", arfcn, "--gsm-gsmtap", host,
-		        "--trace-io", "TPU,RF", "--trace-time")
+		        "--trace-io", "TPU,RF", "--trace-time", *cell)
 		if r.returncode:
 			raise RuntimeError(r.stdout[-500:])
 		try:
@@ -236,7 +238,7 @@ def frame_offset(tx, burst):
 def bursts(log, messages, blocks, access, external=False):
 	b = Burst()
 	tx = []
-	gains = collections.Counter()
+	windows = []
 	before = {}
 	acquisition = set()
 	with log.open(errors="replace") as lines:
@@ -248,7 +250,7 @@ def bursts(log, messages, blocks, access, external=False):
 				r1 = b.last_r1[2]
 				r2 = int(line.split(" 02: ")[1].split()[0], 16)
 				if tx:
-					gains[r1, r2] += 1
+					windows.append((b.last_r1[0], r1, r2))
 				else:
 					before[r1] = r2
 					acquisition.add((r1, r2))
@@ -257,7 +259,7 @@ def bursts(log, messages, blocks, access, external=False):
 				# GSMTAP reports the first frame of DISC. Shutdown can lag into GPRS.
 				if not external and frame_offset(tx, b) >= blocks[-1] + 3:
 					break
-				b = Burst()
+				b = Burst(b.events)
 				b.init_done = True
 				b.ram = tx[-1].ram.copy()
 	offsets = [frame_offset(tx, burst) for burst in tx]
@@ -268,7 +270,7 @@ def bursts(log, messages, blocks, access, external=False):
 		# A restarted TRX can change FN between attempts. Anchor the dedicated
 		# channel at the last RACH so an undecoded first SABM remains visible.
 		accesses = next((i for i in range(len(tx) - 1) if offsets[i + 1] == offsets[i] + 1), 0)
-		if not accesses or not gains or blocks[0] % 51 != 37:
+		if not accesses or not windows or blocks[0] % 51 != 37:
 			raise RuntimeError(f"{log}: no access or dedicated traffic")
 		expected = {(fn - access) % 2715648 + i for fn in blocks for i in range(4)}
 		got = [f - offsets[accesses - 1] for f in offsets[accesses:]]
@@ -294,37 +296,87 @@ def bursts(log, messages, blocks, access, external=False):
 			group = set(range(start, start + 4))
 			if group <= extra:
 				extra -= group
-		if (not gains or len(offsets) != len(set(offsets)) or missing or extra or
+		if (not windows or len(offsets) != len(set(offsets)) or missing or extra or
 		        any((access + start) % 51 != 37 for start in blocks)):
 			raise RuntimeError(f"{log}: inconsistent RF frames {offsets}, SDCCH starts {blocks}")
-	print(log.parent.name, len(tx), "bursts, RX (R1,R2,count)",
-	      " ".join(f"{r1:x}/{r2:x}/{n}" for (r1, r2), n in gains.most_common(8)), flush=True)
+	# The first uplink block is at T3 37, the downlink block before it at 22. Its first window's R1 is
+	# 15.4 frames before the uplink's, and that frame's monitor 15.7.
+	start = tx[accesses].burst[0][0] - 15.5 * 60 / 13000
+	gains = collections.Counter((r1, r2) for t, r1, r2 in windows if t < start)
+	dedicated = collections.Counter((r1, r2) for t, r1, r2 in windows if t >= start)
+	first = next((r2 for t, _, r2 in windows if t >= start), None)
+	carried = collections.Counter((r1, r2) for t, r1, r2 in windows
+	                              if start <= t < start + FIRST_MOVE * 60 / 13000 and r2 == first)
+	for channel, counts in ("common", gains), ("dedicated", dedicated):
+		print(log.parent.name, len(tx), f"bursts, RX {channel} (R1,R2,count)",
+		      " ".join(f"{r1:x}/{r2:x}/{n}" for (r1, r2), n in counts.most_common(8)), flush=True)
 	if not all(off in tx[0].ramp for off in range(RAMP_FIRST, RAMP_LAST + 4, 4)):
 		raise RuntimeError(f"{log}: incomplete ramp")
-	return Capture(messages, tx, gains, before, acquisition, accesses, frame_error)
+	return Capture(messages, tx, gains, dedicated, before, acquisition, accesses, frame_error, carried)
+
+
+# A channel's first 14 bursts keep the gain it started with (8 in 51 frames at most; fact 53).
+FIRST_MOVE = 120
+
+
+def by_channel(gains):
+	channels = collections.defaultdict(list)
+	for r1, r2 in sorted(gains):
+		channels[r1].append(r2)
+	return channels
+
+
+def near(r2, reference):
+	"""The same front-end range (bits 7:6) and a PGA step (bits 5:0, 2 dB) at most one away: the
+	rounding of a gain moved to the same level from another start."""
+	return any(r2 >> 6 == v >> 6 and abs((r2 & 63) - (v & 63)) <= 1 for v in reference)
+
+
+def between(r2, reference):
+	"""The reference's front-end range and a step within its steps, one of rounding on either side."""
+	steps = [v & 63 for v in reference if v >> 6 == r2 >> 6]
+	return bool(steps) and min(steps) - 1 <= r2 & 63 <= max(steps) + 1
+
+
+def check_gains(stock, fw):
+	errors = []
+	common, channel = by_channel(stock.gains), by_channel(stock.dedicated)
+	fw_common, fw_channel = by_channel(fw.gains | fw.carried), by_channel(fw.dedicated)
+	fw_moved = by_channel(fw.dedicated - fw.carried)
+	missing = (common.keys() | channel.keys()) ^ (fw_common.keys() | fw_channel.keys())
+	missing |= channel.keys() ^ fw_channel.keys()
+	errors.extend(f"missing RX window R1={r1:x}" for r1 in sorted(missing))
+	# The gain follows the level as the stock's does. Camped (gsm-l1-rf.md fact 54) the emulator's
+	# bursts and monitors differ by 7.5 dB, and the order of the windows decides which moved it last.
+	for r1, got in fw_common.items():
+		carrier = r1 & 0x7ffff
+		ref = [v for c in (common, channel) for k, vs in c.items() if k & 0x7ffff == carrier for v in vs]
+		if common.get(r1) != got:
+			print(f"DIFF R1={r1:x} R2 stock={common.get(r1)} FW89={got} (camped)")
+		if not all(between(v, ref) for v in got):
+			errors.append(f"camped gain R1={r1:x} R2={got}, stock {ref}")
+	# On the dedicated channel both move it together, after the first bursts at the camp's gain (fact 53).
+	for r1, got in fw_moved.items():
+		ref = channel.get(r1, [])
+		if ref != got:
+			print(f"DIFF R1={r1:x} R2 stock={ref} FW89={got} (dedicated channel)")
+		if not all(near(v, ref) for v in got):
+			errors.append(f"dedicated channel gain R1={r1:x} R2={got}, stock {ref}")
+	return errors
 
 
 def check(stock, fw):
-	expected, reference, stock_gain = stock.messages, stock.tx, stock.gains
-	actual, observed, fw_gain = fw.messages, fw.tx, fw.gains
-	errors = []
-	for r1 in sorted({r for r, _ in stock_gain} | {r for r, _ in fw_gain}):
-		ref = sorted(v for r, v in stock_gain if r == r1)
-		got = sorted(v for r, v in fw_gain if r == r1)
-		if not ref or not got:
-			errors.append(f"missing RX window R1={r1:x}")
-		elif ref != got:
-			print(f"DIFF R1={r1:x} R2 stock={ref} FW89={got} (camp gain, gsm-l1-rf.md fact 22)")
-			# HD15515x mode 3 is the monitor. Demodulation keeps the search gain.
-			held = got == [fw.before.get(r1)]
-			monitor = r1 >> 19 == 3 and got == [0x2d]
-			search = r1 >> 19 == 0 and (r1, got[0]) in stock.acquisition
-			if not held or not (monitor or search or all(v in ref for v in got)):
-				errors.append(f"unexplained gain R1={r1:x} R2={got}")
+	expected, reference = stock.messages, stock.tx
+	actual, observed = fw.messages, fw.tx
+	errors = check_gains(stock, fw)
 	valid = expected[0][0] == "PCL" or [e[0] for e in expected] == [
 	        "access", "assignment", "UL", "DL", "DL", "UL", "DL", "UL", "UL"]
 	if actual != expected or not valid:
 		errors.append(f"registration differs: {expected} vs {actual}")
+	if observed and observed[0].widths == [3, 1, 1] and observed[0].burst[1][1] == 3:
+		guards = observed[-1].events.guards
+		if guards != len(observed):
+			errors.append(f"{len(observed)} uplink bursts but {guards} frame guards")
 	for i, burst in enumerate(observed):
 		# Dedicated SDCCH blocks can include different numbers of idle UI frames.
 		pattern = reference[0 if i < fw.accesses else stock.accesses]
@@ -368,19 +420,78 @@ def live_cycle(name, flash, board, timeout, external=False):
 		emu_driver.stop(name)
 
 
+def service_programs(log, timings, guard):
+	"""S68 service captures may have different slot assignments, TA, levels and payloads.
+	Compare relative edges, including both PA edges, and the actual RF bus strobes.
+	Registration tests separately check the frame schedule and ramp contents.
+	"""
+	b = Burst()
+	programs = collections.Counter()
+	with log.open(errors="replace") as lines:
+		for line in lines:
+			if "WRITE[" not in line:
+				continue
+			b.line(line)
+			if not b.done():
+				continue
+			events = [(op, tick, tr) for op, _, tick, tr in b.tx_events if op != 3]
+			if not events or [op for op, _, tr in events if tr == 1 << 16] != [1, 2]:
+				raise RuntimeError(f"{log}: missing or invalid TXONPA sequence at {b.burst[0][0]}")
+			base = events[0][1]
+			# Stock can select a later pair of ramp runs in packet mode (board-s68.md).
+			edges = tuple((op, t - base, tr - 6 if tr in (54, 55) else tr) for op, t, tr in events)
+			bus = tuple((r, v) for _, r, v in b.burst)
+			key = bus, tuple(b.widths), edges
+			# Timestamps include serialisation. Compare the same telegram lengths.
+			start = b.burst[0][0]
+			strobes = tuple((t - start) * 1e6 for t, _, _ in b.burst[1:])
+			if not guard:
+				timings.setdefault(key, strobes)
+			if key not in timings:
+				raise RuntimeError(f"{log}: no stock program for burst at {start}")
+			if any(abs(x - y) > STROBE_US for x, y in zip(strobes, timings[key])):
+				raise RuntimeError(f"{log}: RF strobe differs at {start}, {strobes} vs {timings[key]}")
+			programs[key] += 1
+			b = Burst(b.events)
+			b.init_done = True
+	total = sum(programs.values())
+	if not total or len(b.events.pending) > 1:
+		raise RuntimeError(f"{log}: {total} bursts, {len(b.events.pending)} unmatched programs")
+	if guard and not total <= b.events.guards <= total + 1:
+		raise RuntimeError(f"{log}: {total} bursts but {b.events.guards} frame guards")
+	print(log.parent.name, total, "bursts,", len(programs), "programs,", b.events.guards, "frame guards")
+	return programs
+
+
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
-	parser.add_argument("--board", default="el71", choices=["el71", "s75"])
+	parser.add_argument("--board", default="el71", choices=["el71", "s75", "c81", "s68"])
 	parser.add_argument("--name", default="gsm-rf")
 	parser.add_argument("--no-build", action="store_true")
+	parser.add_argument("--service-traces", type=Path, nargs=2, metavar=("STOCK", "FW89"),
+	                    help="compare S68 service traces from --trace-rf on the same carrier")
 	parser.add_argument("--replay", action="store_true", help="check retained PCAPs and traces without booting")
 	parser.add_argument("--live", action="store_true", help="also cycle the running FW89 sensor via QOM")
 	parser.add_argument("--osmocom", type=Path, help="live Ethernet GSMTAP PCAP of a single OsmoBTS via trxmux")
 	parser.add_argument("--pcl", type=int, help="require this power control level in SI3 and on SACCH")
 	parser.add_argument("--arfcn", type=int, default=512)
+	parser.add_argument("--pcs1900", action="store_true", help="use PCS for the built-in cell")
+	parser.add_argument("--battery", type=int, help="built-in cell battery input in mV")
 	parser.add_argument("--ohm", action="append", type=int)
 	parser.add_argument("--timeout", type=float, default=180)
 	a = parser.parse_args()
+	if a.service_traces:
+		stock, fw = a.service_traces
+		timings = {}
+		service_programs(stock, timings, False)
+		service_programs(fw, timings, True)
+		print("PASS service RF telegrams and relative transmit edges")
+		return 0
+	if a.osmocom and (a.pcs1900 or a.battery is not None):
+		parser.error("--pcs1900 and --battery require the built-in cell")
+	cell = ["--gsm-pcs1900"] if a.pcs1900 else []
+	if a.battery is not None:
+		cell += ["--battery", a.battery]
 	if a.pcl is not None and not a.osmocom:
 		parser.error("--pcl requires --osmocom")
 	if a.live and a.replay:
@@ -393,7 +504,7 @@ def main():
 	out.mkdir(parents=True, exist_ok=True)
 	flash = out / "flash.bin"
 	tool = [sys.executable, str(ROOT / "tools/fw89.py")]
-	opts = ["--board", a.board, "--debug"]
+	opts = ["--board", a.board]
 	if not a.no_build and not a.replay:
 		subprocess.run(tool + ["build", *opts], cwd=ROOT, check=True)
 	if not a.replay:
@@ -417,7 +528,7 @@ def main():
 			elif a.osmocom:
 				pair.append(external_capture(name, image, device, a.arfcn, path, a.timeout, a.osmocom))
 			else:
-				pair.append(capture(name, image, device, a.arfcn, path, a.timeout))
+				pair.append(capture(name, image, device, a.arfcn, path, a.timeout, cell))
 		errors = check(*pair)
 		if a.pcl is not None and pair[0].messages[0] != ("PCL", a.pcl):
 			errors.append(f"expected PCL {a.pcl}, saw {pair[0].messages[0]}")

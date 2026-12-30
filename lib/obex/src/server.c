@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,8 +12,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <obex/bfb.h>
 #include <obex/packet.h>
 #include <obex/server.h>
+#include <path/changed.h>
 
 static const uint8_t uuid_flexmem[16] = {0x6B, 0x01, 0xCB, 0x31, 0x41, 0x06, 0x11, 0xD4,
                                          0x9A, 0x77, 0x00, 0x50, 0xDA, 0x3F, 0x47, 0x1F};
@@ -26,6 +29,7 @@ static const char irmc_sync[] = "IRMC-SYNC";
 
 #define ROOT_MODIFIED "19970101T000000"
 #define LISTING_TYPE  "x-obex/folder-listing"
+#define OBEX_TYPES    "x-obex/"
 
 #define TLV_INFO   0x32
 #define TLV_OP     0x34
@@ -33,6 +37,7 @@ static const char irmc_sync[] = "IRMC-SYNC";
 #define TLV_DST    0x36
 #define TLV_OFFSET 0x37
 #define TLV_ATTR   0x38
+#define TLV_CRC    0x39
 
 #define INFO_TOTAL 0x01
 #define INFO_FREE  0x02
@@ -317,15 +322,24 @@ static void recover_backups(struct obex_server *s, const char *dir) {
 }
 
 static void end_xfer(struct obex_server *s) {
+	bool put = s->xfer == OBEX_XFER_PUT;
+	struct stat st;
+	int regular = s->fd >= 0 && fstat(s->fd, &st) == 0 && S_ISREG(st.st_mode);
+
 	if (s->fd >= 0)
 		close(s->fd);
 	s->fd = -1;
+	/* FlexMem keeps what an unfinished PUT wrote and folder browsing removes it, as the stock does
+	   (doc/obex.md). */
 	if (s->temporary[0]) {
-		/* FlexMem keeps what an unfinished PUT wrote, as the stock does (doc/obex.md). */
-		if (s->cfg.file_browsing || install_upload(s))
+		if (s->browsing || install_upload(s))
 			unlink(s->temporary);
 		s->temporary[0] = 0;
+	} else if (s->browsing && s->xfer == OBEX_XFER_PUT && regular) {
+		unlink(s->path);
 	}
+	if (put)
+		path_changed(s->path);
 	if (s->dir)
 		closedir(s->dir);
 	s->dir = NULL;
@@ -381,6 +395,7 @@ static size_t do_connect(struct obex_server *s, const uint8_t *req, size_t n, ui
 	if (s->peer_max < OBEX_MIN_PACKET)
 		s->peer_max = OBEX_MIN_PACKET;
 	s->connected = 1;
+	s->browsing = r.target_len == 16 && !memcmp(r.target, uuid_fbs, 16);
 	s->root = -1;
 	s->cwd[0] = 0;
 	obex_build_start(&b, rsp, cap, OBEX_RSP_SUCCESS);
@@ -523,10 +538,12 @@ static void put_entry(struct buf *b, int dir, const char *name, unsigned long lo
 	puts_(b, "\" />\r\n");
 }
 
-static void format_time(time_t t, char out[32]) {
+static void format_time(const struct obex_server *s, time_t t, char out[32]) {
 	struct tm tm;
 
-	if (!localtime_r(&t, &tm) || tm.tm_year < -1900 || tm.tm_year > 9999 - 1900) {
+	if (s->cfg.ops.local_time)
+		t = s->cfg.ops.local_time(t);
+	if (!gmtime_r(&t, &tm) || tm.tm_year < -1900 || tm.tm_year > 9999 - 1900) {
 		snprintf(out, 32, "%s", ROOT_MODIFIED);
 		return;
 	}
@@ -554,7 +571,7 @@ static int fill_listing(struct obex_server *s, struct buf *b) {
 		if (!allowed(s, e->d_name) || !strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") ||
 		    join(path, sizeof(path), s->path, e->d_name) || stat(path, &st) != 0)
 			continue;
-		format_time(st.st_mtime, modified);
+		format_time(s, st.st_mtime, modified);
 		if (S_ISDIR(st.st_mode))
 			put_entry(b, 1, e->d_name, 0, modified, readonly ? "R" : "RWD", "");
 		else
@@ -596,7 +613,8 @@ static int start_listing(struct obex_server *s, const char *dir, int root) {
 		for (size_t i = 0; i < s->cfg.nroots; i++)
 			if (root_present(s, i, NULL, NULL))
 				put_entry(&b, 1, s->cfg.roots[i].name, 0, ROOT_MODIFIED,
-				          readonly ? "R" : "W", readonly ? "" : s->cfg.roots[i].group_perm);
+				          readonly ? "R" : s->cfg.file_browsing ? "RW" : "W",
+				          readonly ? "" : s->cfg.roots[i].group_perm);
 	return fill_listing(s, &b);
 }
 
@@ -704,9 +722,40 @@ static size_t do_info(struct obex_server *s, const struct req *r, uint8_t *rsp, 
 	return obex_build_end(&b);
 }
 
+static uint32_t get_u32(const uint8_t *p) {
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+/* The checksum of the first LEFT bytes of a file (doc/hw/obex-stock.md, facts 4 to 6). */
+static size_t do_crc(struct obex_server *s, const char *path, uint32_t left, uint8_t *rsp, size_t cap) {
+	uint8_t buf[COPY_CHUNK], tlv[4] = {TLV_CRC, 2};
+	struct obex_builder b;
+	uint16_t crc = 0;
+	ssize_t n = 0;
+	int fd = open(path, O_RDONLY), err;
+
+	if (fd < 0)
+		return report(s, "GET", path, errno, OBEX_RSP_NOT_FOUND, rsp, cap);
+	while (left && (n = read(fd, buf, left < sizeof(buf) ? left : sizeof(buf))) > 0) {
+		crc = bfb_crc_more(crc, buf, (size_t)n);
+		left -= (uint32_t)n;
+	}
+	err = errno;
+	close(fd);
+	if (n < 0)
+		return report(s, "GET", path, err, OBEX_RSP_NOT_FOUND, rsp, cap);
+	tlv[2] = (uint8_t)(crc >> 8);
+	tlv[3] = (uint8_t)crc;
+	obex_build_start(&b, rsp, cap, OBEX_RSP_SUCCESS);
+	obex_build_hdr(&b, OBEX_HDR_APP_PARAMS, tlv, sizeof(tlv));
+	return obex_build_end(&b);
+}
+
 static size_t do_get(struct obex_server *s, const uint8_t *req, size_t n, uint8_t *rsp, size_t cap) {
 	struct req r = {0};
 	char name[OBEX_PATH_MAX], path[OBEX_PATH_MAX];
+	const uint8_t *v;
+	size_t len;
 	struct stat st;
 
 	if (parse_headers(req, n, 3, &r) < 0) {
@@ -759,25 +808,24 @@ static size_t do_get(struct obex_server *s, const uint8_t *req, size_t n, uint8_
 		return simple(rsp, cap, OBEX_RSP_NOT_FOUND);
 	if (S_ISDIR(st.st_mode))
 		return simple(rsp, cap, OBEX_RSP_FORBIDDEN);
+	if ((v = find_tlv(r.params, r.params_len, TLV_CRC, &len)) != NULL)
+		return len == 4 ? do_crc(s, path, get_u32(v), rsp, cap) : simple(rsp, cap, OBEX_RSP_BAD_REQUEST);
 	if ((s->fd = open(path, O_RDONLY)) < 0)
 		return fail(s, "GET", path, errno, rsp, cap);
 	snprintf(s->path, sizeof(s->path), "%s", path);
 	s->remaining = (uint64_t)st.st_size > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)st.st_size;
-	{
-		size_t len;
-		const uint8_t *v = find_tlv(r.params, r.params_len, TLV_OFFSET, &len);
-		if (v && len == 4) {
-			uint32_t off = (uint32_t)v[0] << 24 | (uint32_t)v[1] << 16 | (uint32_t)v[2] << 8 | v[3];
-			/* Past the end the stock firmware sends empty packets for ever; FW89 an empty file. */
-			if (off > s->remaining)
-				off = s->remaining;
-			if (lseek(s->fd, (off_t)off, SEEK_SET) < 0) {
-				int err = errno;
-				end_xfer(s);
-				return fail(s, "GET", path, err, rsp, cap);
-			}
-			s->remaining -= off;
+	v = find_tlv(r.params, r.params_len, TLV_OFFSET, &len);
+	if (v && len == 4) {
+		uint32_t off = get_u32(v);
+		/* Past the end the stock firmware sends empty packets for ever; FW89 an empty file. */
+		if (off > s->remaining)
+			off = s->remaining;
+		if (lseek(s->fd, (off_t)off, SEEK_SET) < 0) {
+			int err = errno;
+			end_xfer(s);
+			return fail(s, "GET", path, err, rsp, cap);
 		}
+		s->remaining -= off;
 	}
 	s->xfer = OBEX_XFER_GET_FILE;
 	return get_next(s, rsp, cap, 1);
@@ -815,6 +863,8 @@ static int copy_file(const char *src, const char *dst) {
 	uint8_t buf[COPY_CHUNK];
 	int in = open(src, O_RDONLY), out, err = 0;
 	ssize_t n;
+	off_t copied = 0;
+	struct stat st;
 
 	if (in < 0)
 		return errno;
@@ -833,9 +883,13 @@ static int copy_file(const char *src, const char *dst) {
 			}
 			done += w;
 		}
+		copied += n;
 	}
-	if (n < 0)
+	/* A move deletes the original after this: only a whole copy that is stored will do. */
+	if (n < 0 || fstat(in, &st) != 0 || fsync(out) != 0)
 		err = errno;
+	else if (copied != st.st_size)
+		err = EIO;
 out:
 	if (close(out) != 0 && !err)
 		err = errno;
@@ -873,15 +927,21 @@ static size_t do_move(struct obex_server *s, const struct req *r, const uint8_t 
 		if (S_ISDIR(st.st_mode))
 			return simple(rsp, cap, OBEX_RSP_FORBIDDEN);
 		err = copy_file(src, dst);
+		path_changed(dst);
 		return err ? fail_write(s, "COPY", dst, err, rsp, cap) : simple(rsp, cap, OBEX_RSP_SUCCESS);
 	}
-	if (rename(src, dst) == 0)
+	if (rename(src, dst) == 0) {
+		path_changed(src);
+		path_changed(dst);
 		return simple(rsp, cap, OBEX_RSP_SUCCESS);
+	}
 	/* Between two volumes a file is copied and the original removed. */
 	if (errno == EXDEV && !S_ISDIR(st.st_mode)) {
 		int err = copy_file(src, dst);
 		if (!err && unlink(src) != 0)
 			err = errno;
+		path_changed(src);
+		path_changed(dst);
 		return err ? fail_write(s, "MOVE", dst, err, rsp, cap) : simple(rsp, cap, OBEX_RSP_SUCCESS);
 	}
 	return fail(s, "MOVE", src, errno, rsp, cap);
@@ -961,12 +1021,36 @@ static size_t put_body(struct obex_server *s, const struct req *r, const uint8_t
 			s->temporary[0] = 0;
 		} else if ((err || bad_size) && regular)
 			unlink(s->path);
+		path_changed(s->path);
 	}
 	if (bad_size)
 		return simple(rsp, cap, OBEX_RSP_BAD_REQUEST);
 	if (err)
 		return fail_write(s, "PUT", s->path, err, rsp, cap);
 	return simple(rsp, cap, final ? OBEX_RSP_SUCCESS : OBEX_RSP_CONTINUE);
+}
+
+/* The attributes parameter is the listing's user-perm and group-perm in quotes, as "RWD""R". A file
+ * without R is hidden and one without D a system file, which no file system here keeps; without W it
+ * is read-only. */
+static size_t set_attributes(struct obex_server *s, const char *path, const uint8_t *v, size_t len,
+                             uint8_t *rsp, size_t cap) {
+	const uint8_t *start = memchr(v, '"', len), *end = NULL;
+	struct stat st;
+
+	if (stat(path, &st))
+		return simple(rsp, cap, OBEX_RSP_NOT_FOUND);
+	if (start)
+		end = memchr(start + 1, '"', (size_t)(v + len - start - 1));
+	if (!end || !memchr(start, 'R', (size_t)(end - start)) || !memchr(start, 'D', (size_t)(end - start)))
+		return report(s, "ATTRIBUTES", path, ENOTSUP, OBEX_RSP_NOT_FOUND, rsp, cap);
+	int write = memchr(start, 'W', (size_t)(end - start)) != NULL;
+	/* /data keeps the mark, the card's driver has no chmod(): only what is there afterwards counts. */
+	if (!(st.st_mode & S_IWUSR) != !write &&
+	        (chmod(path, write ? st.st_mode | S_IWUSR : st.st_mode & ~(S_IWUSR | S_IWGRP | S_IWOTH)) ||
+	         stat(path, &st) || !(st.st_mode & S_IWUSR) != !write))
+		return report(s, "ATTRIBUTES", path, ENOTSUP, OBEX_RSP_NOT_FOUND, rsp, cap);
+	return simple(rsp, cap, OBEX_RSP_SUCCESS);
 }
 
 static size_t do_put(struct obex_server *s, const uint8_t *req, size_t n, uint8_t *rsp, size_t cap) {
@@ -982,8 +1066,8 @@ static size_t do_put(struct obex_server *s, const uint8_t *req, size_t n, uint8_
 		end_xfer(s);
 		return simple(rsp, cap, OBEX_RSP_BAD_REQUEST);
 	}
-	/* A name starts another file, also when the last one never got its final packet. */
-	if (s->xfer == OBEX_XFER_PUT && !r.name)
+	/* A name or a parameter starts another request, also when the last file never got its final packet. */
+	if (s->xfer == OBEX_XFER_PUT && !r.name && !r.params)
 		return put_body(s, &r, req, n, NULL, 0, rsp, cap);
 	end_xfer(s);
 
@@ -991,6 +1075,10 @@ static size_t do_put(struct obex_server *s, const uint8_t *req, size_t n, uint8_
 		return simple(rsp, cap, OBEX_RSP_FORBIDDEN);
 	if ((v = find_tlv(r.params, r.params_len, TLV_OP, &len)) != NULL)
 		return do_move(s, &r, v, len, rsp, cap);
+	/* Without this a delete with a parameter that isn't served, or is cut short, would still delete. */
+	const uint8_t *attributes = find_tlv(r.params, r.params_len, TLV_ATTR, &len);
+	if (r.params && !attributes)
+		return simple(rsp, cap, OBEX_RSP_NOT_FOUND);
 	if (!r.name)
 		return simple(rsp, cap, OBEX_RSP_FORBIDDEN);
 	if (decode_name(s, &r, name, sizeof(name)))
@@ -1000,15 +1088,19 @@ static size_t do_put(struct obex_server *s, const uint8_t *req, size_t n, uint8_
 		return simple(rsp, cap, final && !r.has_body ? OBEX_RSP_NOT_FOUND : OBEX_RSP_FORBIDDEN);
 	if (join(path, sizeof(path), s->cwd, name))
 		return simple(rsp, cap, OBEX_RSP_NOT_FOUND);
-	if (find_tlv(r.params, r.params_len, TLV_ATTR, &len)) {
-		/* Permissions are not kept: FW89's file systems have no attributes to change. */
-		return simple(rsp, cap, stat(path, &st) == 0 ? OBEX_RSP_SUCCESS : OBEX_RSP_NOT_FOUND);
-	}
+	if (attributes)
+		return set_attributes(s, path, attributes, len, rsp, cap);
+	/* An object of OBEX's own, not a file. */
+	if (r.type_len >= sizeof(OBEX_TYPES) - 1 && !strncasecmp((const char *)r.type, OBEX_TYPES, sizeof(OBEX_TYPES) - 1))
+		return simple(rsp, cap, OBEX_RSP_FORBIDDEN);
 	if (final && !r.has_body) {
+		if (r.has_length && r.length) /* the content is missing */
+			return simple(rsp, cap, OBEX_RSP_BAD_REQUEST);
 		if (stat(path, &st) != 0)
 			return simple(rsp, cap, OBEX_RSP_NOT_FOUND);
 		if ((S_ISDIR(st.st_mode) ? rmdir(path) : unlink(path)) != 0)
 			return fail(s, "DELETE", path, errno == EEXIST ? ENOTEMPTY : errno, rsp, cap);
+		path_changed(path);
 		return simple(rsp, cap, OBEX_RSP_SUCCESS);
 	}
 	int exists = stat(path, &st) == 0;

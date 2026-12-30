@@ -117,7 +117,11 @@ struct midi_bank {
 	const uint16_t *table;
 	size_t words;
 	uint8_t kind; /* enum midi_bank_kind: which synth takes the records */
+	const uint8_t *drum_pans; /* MIDI_DRUM_PANS keys from MIDI_DRUM_PAN_KEY on; NULL: centred */
 };
+
+#define MIDI_DRUM_PAN_KEY 35u
+#define MIDI_DRUM_PANS    47u
 
 /* The lane word for "nothing in this slot" of the bank's synth. */
 uint16_t midi_lane_empty(const struct midi_bank *bank);
@@ -139,6 +143,8 @@ struct midi_channel {
 	uint8_t range, range_cents; /* pitch bend range */
 	uint16_t bend;
 	bool drum, sustain;
+	bool pan_set; /* by the song: wins over the drums' own pans */
+	bool muted;   /* by the song's SP-MIDI table */
 };
 
 /* Beeps and tones over a song (midi_synth_tone): a channel of their own after the file's 16,
@@ -152,6 +158,7 @@ struct midi_synth {
 	struct midi_channel channels[MIDI_TONE_CHANNEL + 1];
 	uint8_t tone_key; /* the tone channel's sounding key, 0xFF for none */
 	uint8_t master; /* 0-127, scales every level (Java's VolumeControl) */
+	uint8_t song_master; /* the same, by the song */
 	uint32_t clock;
 	bool silent; /* events change the state but queue nothing (seeking) */
 	uint16_t queue[MIDI_QUEUE_WORDS];
@@ -162,6 +169,8 @@ struct midi_synth {
 void midi_synth_init(struct midi_synth *s, const struct midi_bank *bank);
 /* Back to the start-up state: controllers, programs, voices, empty queue. Keeps master. */
 void midi_synth_reset(struct midi_synth *s);
+/* The song starts over: ends its notes and resets its channels. The tone channel goes on. */
+void midi_synth_loop(struct midi_synth *s);
 void midi_synth_event(struct midi_synth *s, const struct midi_event *ev);
 /* master 0-127; volume records for the sounding voices. */
 void midi_synth_set_master(struct midi_synth *s, uint8_t master);
@@ -205,6 +214,17 @@ int midi_player_open(struct midi_player *p, const uint8_t *data, size_t len,
 /* The next 4 slots. Returns false once the file has played and the queue is empty (the frame is
  * then all midi_lane_empty()); with loops left the file starts again instead. */
 bool midi_player_frame(struct midi_player *p, uint16_t frame[MIDI_FRAME_WORDS]);
+/* Stereo PCM for outputs that cannot hear the DSP. Zero the oscillators on start.
+ * One frame needs rate / 50 stereo pairs at 44.1 or 48 kHz. */
+struct midi_pcm {
+	struct midi_osc {
+		uint32_t stamp, phase, noise;
+		int amplitude;
+		unsigned age, program;
+	} osc[MIDI_VOICES];
+};
+
+bool midi_player_pcm(struct midi_player *p, struct midi_pcm *pcm, unsigned rate, int16_t *out);
 /* Restarts at ms: the controllers and programs up to there apply, notes held over it don't. */
 void midi_player_seek(struct midi_player *p, uint32_t ms);
 uint32_t midi_player_position_ms(const struct midi_player *p);

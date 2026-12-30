@@ -73,11 +73,24 @@ bool input_wait(struct input_event *ev, uint32_t timeout_ms);
 unsigned int input_slider_count(void);
 unsigned int input_slider_pin(unsigned int n);
 uint8_t input_slider_levels(void);
+/* The position these levels (an INPUT_SLIDER event's value) mean, as the stocks take them
+ * (doc/hw/keypad.md fact 21): each switch is low at its end of the travel, the first closed, the
+ * second open. Both low is no position. */
+enum input_slider {
+	INPUT_SLIDER_UNKNOWN,
+	INPUT_SLIDER_OPEN,
+	INPUT_SLIDER_CLOSED,
+	INPUT_SLIDER_BETWEEN,
+};
+enum input_slider input_slider_position(uint8_t levels);
 /* Whether the key (enum fw89_key) was held at power-on: read once, 100 ms after input_init(),
  * and kept for the whole boot. * held then is not reported as a key until released. */
 bool input_held_at_start(unsigned int key);
 
 /* "NAV_UP", "soft_left", "press"; "?" for an unknown value. */
+unsigned input_key_limit(void);
 const char *input_key_name(unsigned int key);
 const char *input_role_name(unsigned int role);
 const char *input_type_name(unsigned int type);
+
+uint8_t input_core_role(unsigned int key);

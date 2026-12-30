@@ -3,25 +3,33 @@
 # A walk through Settings and About (apps/settings, apps/about; doc/ui/README.md, "Settings"),
 # shared by the host golden test (test/host/ui/runner.c, ctest ui.settings.<board>, whose app
 # table has only these two apps) and the emulator test (test/emu/settings_test.py, whose debug
-# menu has the demo apps first). Settings is the menu's last row in either: About isn't listed.
+# menu has the demo apps first). Settings opens with #. Other lists About first.
 # "shot NAME" compares the screen with goldens/<board>/settings-NAME.png (host) or
 # test/emu/<board>/goldens/settings-NAME.png (emulator). Every value it changes is put back by Reset settings near the end.
 # free=fixed: the log grows during the walk and would move the rounded free space.
+emu-only status-bar aside
 cfg noanim=1 hold=1 clock=14:41 date=2026-12-06 lang=en theme=dark build=fixed free=fixed
+host-only svc telephony  # and with it powerd's vibration patterns
 status batt=76 card=1 play=none charging=0 locked=0
 expect home
 key center
 expect menu
 key hash
 expect settings/settings
-shot list
+host-only shot list
+emu-only shot-frame list
 key up                       # wraps to the last row
-shot list-end
+shot-frame list-end
 key down
 # --- Sound
-key center
+key 4
 expect settings/sound
 shot sound
+key down                     # past the profile, the ringtones and their vibration
+key down
+key down
+key down
+key down
 key left                     # Media 9 -> 8
 key down
 key right                    # Tones 8 -> 9
@@ -43,8 +51,7 @@ key center                   # Pause on unplug off
 shot sound-eq
 key soft_right
 # --- Display
-key down
-key center
+key 3
 expect settings/display
 shot display
 key left                     # Brightness 5 -> 4
@@ -57,18 +64,31 @@ key center                   # 1 min
 shot backlight-1min
 key soft_right
 shot display-changed
+key soft_right
+key 2
+expect settings/appearance
+key center
+expect settings/theme
+shot theme
+key soft_right
 key down
-key center                   # Theme wallpaper (it already is)
-expect settings/display+toast
+key down
+key down
+key center                   # Wallpaper (restore the theme wallpaper)
+expect settings/appearance+toast
 shot display-wallpaper
 key soft_right
 expect settings/settings
-shot list-changed
+host-only shot list-changed
+emu-only shot-frame list-changed
 # --- Date and time
-key down
-key center
+key 9
 expect settings/date-time
 shot date-time
+key center                   # Automatic time off and on again
+shot date-time-manual
+key center
+key down
 key center
 expect settings/date
 shot date
@@ -78,6 +98,7 @@ type 7                       # the day is full: on to the month
 shot date-month
 key soft_left
 expect settings/date-time
+shot date-time-set           # setting the date turned Automatic time off
 key down
 key center
 expect settings/time
@@ -97,6 +118,41 @@ key right
 key right
 key right                    # UTC+03:00
 shot date-time-zone
+key down
+shot date-time-sync
+cfg lang=ru
+shot date-time-sync-ru
+cfg lang=en
+key up
+key left
+key left
+key left
+key left
+key left
+key left                     # UTC again: Reset settings leaves the zone
+key center
+expect settings/time-zone
+shot time-zone               # west to east, on the first with this offset
+cfg lang=ru
+shot time-zone-ru
+cfg lang=en
+key down
+key down
+key down                     # Berlin
+key center
+expect settings/date-time
+shot date-time-region
+cfg date=2027-07-01 clock=09:16   # summer time by itself
+shot date-time-region-summer
+cfg date=2026-12-07 clock=09:15
+key center                   # on the region of now
+shot time-zone-region
+key soft_right
+key right                    # an offset: no region any more
+key left
+key left
+key left                     # UTC again
+shot date-time-no-region
 key soft_right
 # --- Language
 key down
@@ -114,9 +170,10 @@ key down
 key center                   # Windows-1251
 shot language-cp1251
 key soft_right
-# --- Keypad lock
-key down
-key center
+# --- Keyboard
+key 7
+expect settings/keyboard
+key 1
 expect settings/keypad-lock
 shot keypad-lock
 key down
@@ -125,15 +182,15 @@ key down
 key center                   # After 2 min (from Never, the default)
 shot keypad-lock-2min
 key soft_right
+expect settings/keyboard
+key soft_right
 # --- Storage
-key down
-key center
+key 6
 expect settings/storage
 shot storage
 key soft_right
 # --- Processor
-key down
-key center
+key 8
 expect settings/processor
 shot processor
 key down
@@ -146,8 +203,23 @@ key up
 key center                   # 104 MHz again
 key soft_right
 shot list-processor
-# --- Reset
+# --- Task Switcher
+key 2
+expect settings/appearance
+key up
+key center
+expect settings/switcher
 key down
+key center
+key up
+key center
+key soft_right
+expect settings/appearance
+key soft_right
+expect settings/settings
+# --- Reset
+key up
+key up
 key center
 expect settings/settings+dialog
 shot reset
@@ -157,47 +229,30 @@ wait 4000                    # the toast goes
 emu-only sleep 4
 shot list-reset
 # --- About
-key down
+key end
+expect home
 key center
+key star
+key 1
 expect about/about
 shot about
 key up
-key up                       # Licenses, at the end
-shot about-end
-key center
-expect about/licenses
-shot licenses
-key center
-expect about/license-text
-shot license-text
-key down
-key down
-shot license-text-scrolled
-key soft_right
-key down
-key center
-expect about/license-text
-shot license-nuttx
-key right                    # the next page, in place of this one
-expect about/license-text
-shot license-nuttx-2
-key soft_right
-key up
-key up                       # the DSP's startup code, at the end
-shot licenses-end
-key soft_right
+key up                       # Battery, at the end
+shot-frame about-end
 expect about/about
 key soft_right
-expect settings/settings     # back in Settings, which opened About
+expect menu
+key soft_right
+key hash
+expect settings/settings
 cfg lang=ru
 shot list-ru
-key 1                        # Sound, including when Bluetooth follows About
+key 4                        # Sound
 expect settings/sound
 shot sound-ru
 key up                       # headphones toggle, off screen on compact phones
 shot sound-unplug-ru
 key soft_right
-key up                       # the focus back on the last row, as the emulator test expects next
 cfg lang=en
 key end                      # END: the idle screen, Settings kept on its screen
 expect home

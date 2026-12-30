@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The SIM's PIN, the calls, GSM on/off and the transmit switch (fw89/bus.h): a
- * TELEPHONY_REQ_PIN, _CALL, _RADIO or _TRANSMIT on the bus to services/telephony, which has the
- * stack. Without a telephony build nothing answers: -ENOSYS.
+ * The SIM's PIN, PUK and other codes, the calls, GSM on/off and the transmit switch (fw89/bus.h): a
+ * TELEPHONY_REQ_PIN, _UNBLOCK, _SIM_CODE, _SIM_LOCK, _CALL, _RADIO or _TRANSMIT on the bus to
+ * services/telephony, which has the stack. Without a telephony build nothing answers: -ENOSYS.
  */
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <string.h>
 #include <sys/types.h>
 
@@ -14,11 +15,13 @@
 #include <fw89/sms.h>
 #include <fw89/sim_menu.h>
 #include <fw89/ussd.h>
+#include <fw89/system/phone.h>
 #ifdef FW89_SDK_MESSAGING
 #include <telephony/sms.h>
 #include <telephony/broadcast.h>
 #include <telephony/menu.h>
 #include <telephony/ussd.h>
+#include <telephony/network.h>
 #endif
 #include <telephony/telephony.h>
 
@@ -42,6 +45,71 @@ int fw89_telephony_pin(const char *pin) {
 	if ((ssize_t)n < 0)
 		return (ssize_t)n == -ENOENT ? -ENOSYS : (int)(ssize_t)n;
 	return reply.h.status;
+}
+
+int fw89_telephony_unblock(const char *puk, const char *new_pin) {
+	struct bus *b = sdk_port_bus();
+	struct telephony_unblock u = {0};
+	struct bus_msg reply;
+
+	if (!b)
+		return -ENOSYS;
+	size_t n = strlen(puk), m = strlen(new_pin);
+	if (n != 8 || strspn(puk, "0123456789") != n || m < 4 || m > 8 ||
+	        strspn(new_pin, "0123456789") != m)
+		return -EINVAL;
+	memcpy(u.puk, puk, n);
+	memcpy(u.pin, new_pin, m);
+	ssize_t ret = bus_call(b, BUS_EP_TELEPHONY, TELEPHONY_REQ_UNBLOCK, &u, sizeof(u), &reply, CALL_MS);
+	if (ret < 0)
+		return ret == -ENOENT ? -ENOSYS : (int)ret;
+	return reply.h.status;
+}
+
+int fw89_telephony_sim_code(enum fw89_sim_code op, const char *now, const char *next) {
+	struct bus *b = sdk_port_bus();
+	struct telephony_sim_code c = {.op = (uint8_t)op};
+	bool sets = op <= FW89_SIM_UNBLOCK_PIN2;
+	struct bus_msg reply;
+
+	if (!b)
+		return -ENOSYS;
+	if ((unsigned)op > FW89_SIM_PIN_OFF || !now || sets != !!next)
+		return -EINVAL;
+	size_t n = strlen(now), m = next ? strlen(next) : 4;
+	if (n < (op == FW89_SIM_UNBLOCK_PIN2 ? 8 : 4) || n > 8 || strspn(now, "0123456789") != n || m < 4 ||
+	    m > 8 || (next && strspn(next, "0123456789") != m))
+		return -EINVAL;
+	memcpy(c.now, now, n);
+	if (next)
+		memcpy(c.next, next, m);
+	ssize_t ret = bus_call(b, BUS_EP_TELEPHONY, TELEPHONY_REQ_SIM_CODE, &c, sizeof(c), &reply, CALL_MS);
+	if (ret < 0)
+		return ret == -ENOENT ? -ENOSYS : (int)ret;
+	return reply.h.status;
+}
+
+int fw89_telephony_sim_lock(struct fw89_sim_lock *out) {
+	struct bus *b = sdk_port_bus();
+	struct telephony_sim_lock l;
+	struct bus_msg reply;
+
+	if (!out)
+		return -EINVAL;
+	if (!b)
+		return -ENOSYS;
+	ssize_t ret = bus_call(b, BUS_EP_TELEPHONY, TELEPHONY_REQ_SIM_LOCK, NULL, 0, &reply, CALL_MS);
+	if (ret < 0)
+		return ret == -ENOENT ? -ENOSYS : (int)ret;
+	if (reply.h.status < 0)
+		return reply.h.status;
+	if (ret < (ssize_t)sizeof(l))
+		return -EIO;
+	memcpy(&l, reply.data, sizeof(l));
+	*out = (struct fw89_sim_lock){.pin_on = l.pin_on, .pin_tries = l.pin_tries,
+	        .puk_tries = l.puk_tries, .pin2_tries = l.pin2_tries, .puk2_tries = l.puk2_tries,
+	        .fdn = l.fdn};
+	return 0;
 }
 
 static int call_request(uint8_t op, const char *text) {
@@ -267,7 +335,191 @@ int fw89_sms_read(uint32_t id) {
 int fw89_sms_delete(uint32_t id) {
 	return telephony_sms_delete(id);
 }
+
+bool fw89_sms_held(void) {
+	return telephony_sms_held();
+}
+
+unsigned fw89_sms_waiting(uint8_t count[FW89_SMS_WAITING_KINDS]) {
+	return telephony_sms_waiting(count);
+}
+
+int fw89_network_name(char name[FW89_NETWORK_NAME], char provider[FW89_NETWORK_NAME]) {
+	_Static_assert(FW89_NETWORK_NAME == TELEPHONY_NETWORK_NAME, "names");
+	return name && provider ? telephony_network_name(name, provider) : -EINVAL;
+}
+
+int fw89_fdn_count(void) {
+	return telephony_fdn_count();
+}
+
+int fw89_fdn_get(unsigned place, char name[FW89_FDN_NAME], char number[FW89_FDN_NUMBER]) {
+	_Static_assert(FW89_FDN_NAME == TELEPHONY_FDN_NAME && FW89_FDN_NUMBER == TELEPHONY_FDN_NUMBER, "sizes");
+	return name && number ? telephony_fdn_get(place, name, number) : -EINVAL;
+}
+
+int fw89_fdn_switch(bool on, const char *pin2) {
+	return telephony_fdn_switch(on, pin2);
+}
+
+int fw89_fdn_write(unsigned place, const char *name, const char *number, const char *pin2) {
+	return name && number ? telephony_fdn_write(place, name, number, pin2) : -EINVAL;
+}
+
+_Static_assert(sizeof(struct phone_access) == sizeof(struct telephony_access) &&
+               offsetof(struct phone_access, password) == offsetof(struct telephony_access, password) &&
+               sizeof(struct phone_network) == sizeof(struct telephony_network) &&
+               offsetof(struct phone_network, name) == offsetof(struct telephony_network, name) &&
+               sizeof(struct phone_networks) == sizeof(struct telephony_networks) &&
+               offsetof(struct phone_networks, last) == offsetof(struct telephony_networks, last) &&
+               (int)PHONE_NETWORK_NO_SIM == (int)TELEPHONY_NETWORK_NO_SIM,
+               "fw89/system/phone.h mirrors telephony/network.h");
+
+int phone_access_get(struct phone_access *out) {
+	struct telephony_access a;
+	int ret = telephony_access_get(&a);
+
+	memcpy(out, &a, sizeof(a));
+	memset(&a, 0, sizeof(a));
+	return ret;
+}
+
+int phone_access_set(const struct phone_access *a) {
+	struct telephony_access to;
+
+	if (!a)
+		return telephony_access_set(NULL);
+	memcpy(&to, a, sizeof(to));
+	int ret = telephony_access_set(&to);
+	memset(&to, 0, sizeof(to));
+	return ret;
+}
+
+int phone_network_search(void) {
+	return telephony_network_search();
+}
+
+int phone_network_choose(const struct phone_network *n) {
+	struct telephony_network to;
+
+	memcpy(&to, n, sizeof(to));
+	return telephony_network_choose(&to);
+}
+
+int phone_network_automatic(void) {
+	return telephony_network_automatic();
+}
+
+int phone_network_cancel(void) {
+	return telephony_network_cancel();
+}
+
+void phone_networks(struct phone_networks *out) {
+	struct telephony_networks n;
+
+	telephony_networks(&n);
+	memcpy(out, &n, sizeof(*out));
+}
+
+int phone_network_get(unsigned index, struct phone_network *out) {
+	struct telephony_network n;
+	int ret = telephony_network_get(index, &n);
+
+	if (ret == 0)
+		memcpy(out, &n, sizeof(*out));
+	return ret;
+}
+
+int fw89_sms_flash(struct fw89_sms *out) {
+	struct telephony_sms m;
+	int rc = out ? telephony_sms_flash(&m) : -EINVAL;
+	if (!rc)
+		copy_sms(out, &m);
+	return rc;
+}
 #else
+bool fw89_sms_held(void) {
+	return false;
+}
+
+unsigned fw89_sms_waiting(uint8_t count[FW89_SMS_WAITING_KINDS]) {
+	memset(count, 0, FW89_SMS_WAITING_KINDS);
+	return 0;
+}
+
+int fw89_sms_flash(struct fw89_sms *out) {
+	(void)out;
+	return -ENOSYS;
+}
+
+int fw89_network_name(char name[FW89_NETWORK_NAME], char provider[FW89_NETWORK_NAME]) {
+	(void)name;
+	(void)provider;
+	return -ENOSYS;
+}
+
+int phone_access_get(struct phone_access *out) {
+	memset(out, 0, sizeof(*out));
+	return -ENOSYS;
+}
+
+int phone_access_set(const struct phone_access *a) {
+	(void)a;
+	return -ENOSYS;
+}
+
+int phone_network_search(void) {
+	return -ENOSYS;
+}
+
+int phone_network_choose(const struct phone_network *n) {
+	(void)n;
+	return -ENOSYS;
+}
+
+int phone_network_automatic(void) {
+	return -ENOSYS;
+}
+
+int phone_network_cancel(void) {
+	return -ENOSYS;
+}
+
+void phone_networks(struct phone_networks *out) {
+	memset(out, 0, sizeof(*out));
+}
+
+int phone_network_get(unsigned index, struct phone_network *out) {
+	(void)index;
+	(void)out;
+	return -ENOENT;
+}
+
+int fw89_fdn_count(void) {
+	return -ENOSYS;
+}
+
+int fw89_fdn_get(unsigned place, char name[FW89_FDN_NAME], char number[FW89_FDN_NUMBER]) {
+	(void)place;
+	(void)name;
+	(void)number;
+	return -ENOSYS;
+}
+
+int fw89_fdn_switch(bool on, const char *pin2) {
+	(void)on;
+	(void)pin2;
+	return -ENOSYS;
+}
+
+int fw89_fdn_write(unsigned place, const char *name, const char *number, const char *pin2) {
+	(void)place;
+	(void)name;
+	(void)number;
+	(void)pin2;
+	return -ENOSYS;
+}
+
 int fw89_broadcast_topics(uint16_t *topics, unsigned capacity) {
 	(void)topics;
 	(void)capacity;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Acceptance run of the Files app (doc/tasks/T6.2-file-manager.md) on the phone as built: the
-debug image and a 128 MiB
+"""Acceptance run of the Files app (doc/ui/README.md) on the phone as built: the
+image and a 128 MiB
 FAT32 card image made here (make_card: Latin, Cyrillic, CJK and Hangul names, WAV songs, fixed
 dates).
 
@@ -19,6 +19,7 @@ cut at "@ACTION" lines, which this script does between the pieces:
   @touch PATH   a new empty file, behind the Files app's back; @rm PATH removes it again
   @mv FROM TO R fw89 fs mv (rename()) gives R: ok, or the errno it fails with
   @ls DIR NAME  DIR lists NAME, in that case
+  @option PATH KEY  the option KEY (a string key) on PATH, as "fw89 files option" chooses it
 Then the instance is stopped and the card image it wrote is checked on the host (mtools): the
 folder copied back from /data equals the original, the deleted folder is gone, the moved file is
 on the phone only, the new folder is there, and the renamed Cyrillic and CJK files have their
@@ -48,6 +49,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / 'test/fixtures/card'))
 import gen  # noqa: E402
+import settings_test  # noqa: E402
 import uidemo  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/emu'))
 import emu  # noqa: E402
@@ -184,6 +186,17 @@ class Run:
         self.failures.append(f'{where}: {text}')
         return False
 
+    def restart(self):
+        mark = self.phone.size()
+        uidemo.emu_ok('mon', self.name, 'system_reset')
+        if not self.phone.wait(settings_test.BOOTED, mark, 120):
+            return self.fail('restart', 'the phone did not start')
+        if b'input: END held at start' in self.phone.log.read_bytes()[mark:] and not self.phone.wait(
+                re.compile(rb'input: END released'), mark, 60):
+            return self.fail('restart', 'END stays held')
+        self.phone.releases = 0  # the phone counts its keys from its start
+        return uidemo.boot_screen_gone(self.name) or self.fail('restart', 'the boot screen stays')
+
     def library(self, songs, timeout=180):
         deadline = emu.PhoneDeadline(self.name, timeout)
         while not deadline.expired():
@@ -264,6 +277,10 @@ class Run:
         if op in ('touch', 'rm'):
             out = self.cmd(f'fs {op} {arg}', rf'fs: ({op} [^\n]*|FAIL[^\n]*)\n') or ''
             return f'fs: {op} ' in out or self.fail(where, f'@{op} {arg}: {out.strip()}')
+        if op == 'option':
+            self.key_mark = self.phone.size()
+            out = self.cmd(f'files option {arg}', r'files: (OK|FAIL)[^\n]*\n') or ''
+            return 'files: OK' in out or self.fail(where, f'{arg}: {out.strip()[-80:]}')
         if op == 'tree':
             print(f'files_test: {arg}: {self.tree(arg)}')
             return True
@@ -288,7 +305,7 @@ class Run:
                 fails = []
                 uidemo.walk(self.phone, self.a, self.rundir, fails, one)
                 self.failures += [f.replace(f'{self.WALK.name}:1', where) for f in fails]
-                if fails and not line.startswith(('shot ', 'expect ')):
+                if fails and not line.startswith(('shot', 'expect ')):
                     return
 
 
@@ -342,7 +359,7 @@ def check_card(img, manifest, work):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', choices=['el71', 's75'])
+    p.add_argument('--board', choices=['el71', 's75', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: files-test-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -360,15 +377,14 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'files_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     work = out / 'files-test'
     if not a.no_build:
-        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board,
-                    '--debug'])
+        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     flash = work / 'flash.bin'
-    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
                 '--base', Path(base).resolve(), '--out', flash])
     card = work / 'card.img'
     manifest = make_card(card)

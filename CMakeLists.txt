@@ -24,9 +24,6 @@ set(FW89_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(FW89_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH "Python for tools/check_includes.py")
 
-# FreeType 2.14 for the UI typography hinting/LCD renderer (third_party/freetype).
-add_subdirectory("${FW89_ROOT}/third_party/freetype" freetype)
-
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
@@ -41,10 +38,32 @@ include_directories(SYSTEM "${NUTTX_EXPORT}/include")
 add_compile_options(-nostdinc "SHELL:-isystem ${gcc_include}")
 add_compile_definitions(__NuttX__)
 
-set(CMAKE_C_FLAGS_RELEASE "-Os -g -DNDEBUG")
-set(CMAKE_C_FLAGS_DEBUG "-Og -g -DFW89_DEBUG=1 -DSIEGSM_DEBUG=1")
+# __FILE__ in the Osmocom logs and asserts: no folders of the machine that builds.
+add_compile_options("-fmacro-prefix-map=${FW89_ROOT}/=" "-fmacro-prefix-map=${CMAKE_BINARY_DIR}/="
+	"-fmacro-prefix-map=${FW89_ROOT}/build/osmocom-src/=")
+# ccache passes the compiler the paths relative to this directory (tools/fw89.py, compiler_launcher):
+# the same names for them. The last option that matches counts.
+file(RELATIVE_PATH image "${FW89_ROOT}/build" "${FW89_OUT}")
+file(RELATIVE_PATH from_out "${CMAKE_BINARY_DIR}" "${FW89_OUT}")
+file(RELATIVE_PATH from_build "${CMAKE_BINARY_DIR}" "${FW89_ROOT}/build")
+file(RELATIVE_PATH from_root "${CMAKE_BINARY_DIR}" "${FW89_ROOT}")
+foreach(var image from_out from_build from_root)
+	string(REGEX REPLACE "/+$" "" ${var} "${${var}}")
+endforeach()
+add_compile_options("-fmacro-prefix-map=${from_out}/=build/${image}/" "-fmacro-prefix-map=${from_build}/=build/"
+	"-fmacro-prefix-map=${from_build}/osmocom-src/=" "-fmacro-prefix-map=${from_root}/="
+	"-fdebug-prefix-map=${FW89_ROOT}=.")
 
-# Targets compiled as ARM instead of Thumb: everything defined under third_party/codecs/ (T5.1),
+# All application images include the console. The small S66 cable targets have
+# their own diagnostics and fit in 8 MiB of RAM.
+set(CMAKE_BUILD_TYPE Firmware)
+set(CMAKE_C_FLAGS_FIRMWARE "-Os -g")
+if(NOT FW89_BOARD STREQUAL "s66" AND NOT (FW89_BOARD STREQUAL "sgold" AND FW89_RAMBOOT))
+	set(FW89_DIAGNOSTICS ON)
+	set(CMAKE_C_FLAGS_FIRMWARE "-Og -g -DFW89_DIAGNOSTICS=1 -DSIEGSM_DEBUG=1")
+endif()
+
+# Targets compiled as ARM instead of Thumb: everything defined under third_party/codecs/,
 # plus the targets named here.
 set(FW89_ARM_CODE)
 
@@ -54,6 +73,7 @@ target_include_directories(fw89_sdk INTERFACE "${FW89_ROOT}/sdk/include")
 
 # platform/'s public headers. platform/ itself is compiled into NuttX's chip library
 # (os/nuttx/arch/pmb887x/Make.defs), which the image links.
+add_subdirectory(platform/lz4)
 add_library(fw89_platform INTERFACE)
 target_include_directories(fw89_platform INTERFACE "${FW89_ROOT}/platform/include"
 	"${FW89_ROOT}/third_party/siegsm/include")
@@ -99,10 +119,10 @@ function(fw89_add_layer dir layer)
 endfunction()
 set(FW89_ROOT_THIRD_PARTY "${FW89_ROOT}/third_party")
 
-if(FW89_BOARD MATCHES "^sgold2-" OR FW89_BOARD STREQUAL "el71" OR FW89_BOARD STREQUAL "e71")
+if(FW89_BOARD MATCHES "^(sgold2-|el71$|e71$)" OR (FW89_BOARD STREQUAL "sgold" AND NOT FW89_RAMBOOT))
 	add_library(fw89_usb STATIC hal/src/usb/usb.c)
 	target_include_directories(fw89_usb PRIVATE hal/include hal/regs "${FW89_OUT}/gen"
-		third_party/bsp third_party/bsp/lib/gen platform/include)
+		third_party/bsp third_party/bsp/lib/gen PUBLIC lib/usb/include)
 endif()
 
 function(fw89_add_layer_dirs pattern layer)
@@ -114,9 +134,17 @@ function(fw89_add_layer_dirs pattern layer)
 	endforeach()
 endfunction()
 
-if(FW89_BOARD STREQUAL "sgold-132x176")
+if(FW89_BOARD STREQUAL "sgold")
 	add_compile_definitions(FW89_SGOLD_FULL=1)
 	set(FW89_SGOLD_FULL ON)
+	# With -Og it is larger than the SGOLD phones' 5.75 MiB for code (os/nuttx/boards/pmb887x/scripts/ld.script).
+	string(REPLACE "-Og" "-Os" CMAKE_C_FLAGS_FIRMWARE "${CMAKE_C_FLAGS_FIRMWARE}")
+endif()
+
+# Bluetooth, decided at run time by the board's data; the 8 MiB cable image has no room for it.
+if(NOT FW89_BOARD STREQUAL "s66" AND NOT (FW89_SGOLD_FULL AND FW89_RAMBOOT))
+	set(FW89_BLUETOOTH ON)
+	add_compile_definitions(FW89_BLUETOOTH=1)
 endif()
 
 if(FW89_BOARD STREQUAL "s66")
@@ -124,19 +152,19 @@ if(FW89_BOARD STREQUAL "s66")
 	add_compile_definitions(FW89_SGOLD_SHELL)
 	fw89_add_layer(lib/text lib)
 	fw89_add_layer(lib/bus lib)
+	fw89_add_layer(lib/zones lib)
 	fw89_add_layer(services/audiod services)
 	fw89_add_layer(sdk sdk)
 	fw89_add_layer(ui ui)
 	fw89_add_layer(services/init init)
 else()
-# T5.1's decoders: third_party/codecs/ defines the decoder libraries (as ARM code, above);
+# The decoders: third_party/codecs/ defines the decoder libraries (as ARM code, above);
 # services/audiod/ (found by the services glob) builds the registry on top of them.
 # pvmp3 and PV aacdec are C++ (no exceptions, RTTI or C++ runtime); the image still links as C.
 if(EXISTS "${FW89_ROOT}/third_party/codecs/CMakeLists.txt")
 	enable_language(CXX)
-	set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
-	set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
-	# Speed matters more than size for the decoders, in debug images too.
+	set(CMAKE_CXX_FLAGS_FIRMWARE "${CMAKE_C_FLAGS_FIRMWARE}")
+	# Speed matters more than size for the decoders, in application images too.
 	set(FW89_CODEC_FLAGS -O2)
 	add_subdirectory(third_party/codecs)
 	fw89_targets_in("${FW89_ROOT}/third_party/codecs" codec_targets)
@@ -144,26 +172,63 @@ if(EXISTS "${FW89_ROOT}/third_party/codecs/CMakeLists.txt")
 endif()
 
 # Registry order for the SDK and Other. Keypad positions live in ui/appmgr/appmgr.c.
-set(FW89_APP_ORDER music files apps browser j2me terminal messages simmenu developer settings about pictures video viewer
-	calculator calendar notes converter date_calc stopwatch countdown speeddial gallery world_time)
+set(FW89_APP_ORDER music files apps agave j2me terminal messages simmenu developer settings about pictures video viewer
+	calculator calendar notes converter date_calc stopwatch countdown alarm calls recorder screenrec disk_usage gallery world_time contacts shortcuts)
 set_property(GLOBAL PROPERTY FW89_APPS)
 if(FW89_BOARD MATCHES "^(sgold2-240x320|el71|e71)$")
 	set(FW89_DIRECT_CAMERA ON)
+endif()
+# The SGOLD phones' camera is behind their display bridge; the 8 MiB cable image has no room for it.
+if(FW89_DIRECT_CAMERA OR FW89_BOARD MATCHES "^(sgold2-132x176|s75)$" OR
+		(FW89_SGOLD_FULL AND NOT FW89_RAMBOOT))
+	set(FW89_HAS_CAMERA ON)
 endif()
 # Apps that are UI-app packages in the apps area instead of code in the image (D131): the image
 # keeps a stub of each (ui/appmgr/packaged.c), and the build leaves OUT/packages/<name>.elf, which
 # the flasher preinstalls.
 set(FW89_PACKAGED_APPS "default" CACHE STRING "Apps built as packages: default, none or a list")
-# fw89_app(NAME SOURCES... [PACKAGE_LIBS TARGETS...]): PACKAGE_LIBS are the libraries the app's
-# package carries, which the image then goes without (D131).
+# fw89_app(NAME [BOARD_SOURCES...] [HIDDEN] [PACKAGE_LIBS TARGETS...]): PACKAGE_LIBS are the libraries the
+# app's package carries, which the image then goes without (D131). HIDDEN: its package isn't listed
+# in the Apps menu, as it is opened from elsewhere.
 function(fw89_app name)
-	cmake_parse_arguments(A "" "" "PACKAGE_LIBS" ${ARGN})
+	set(manifest "${CMAKE_CURRENT_SOURCE_DIR}/fw89.json")
+	if(NOT EXISTS "${manifest}")
+		set(manifest "${CMAKE_CURRENT_SOURCE_DIR}/${name}/fw89.json")
+	endif()
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${manifest}")
+	file(READ "${manifest}" project)
+	string(JSON id GET "${project}" name)
+	string(JSON schema GET "${project}" schema)
+	string(JSON firmware GET "${project}" build firmware)
+	if(NOT id STREQUAL name OR NOT schema EQUAL 1 OR NOT firmware)
+		message(FATAL_ERROR "Invalid firmware manifest for ${name}: ${manifest}")
+	endif()
+	string(JSON version GET "${project}" version)
+	string(JSON title_type TYPE "${project}" title)
+	if(title_type STREQUAL "OBJECT")
+		string(JSON title GET "${project}" title en)
+	else()
+		string(JSON title GET "${project}" title)
+	endif()
+	string(JSON count LENGTH "${project}" build sources)
+	math(EXPR last "${count} - 1")
+	set(sources)
+	foreach(i RANGE ${last})
+		string(JSON src GET "${project}" build sources ${i})
+		file(RELATIVE_PATH src "${CMAKE_CURRENT_SOURCE_DIR}" "${FW89_ROOT}/${src}")
+		list(APPEND sources "${src}")
+	endforeach()
+	cmake_parse_arguments(A "HIDDEN" "" "PACKAGE_LIBS" ${ARGN})
+	set(hidden)
+	if(A_HIDDEN)
+		set(hidden HIDDEN)
+	endif()
 	if(name IN_LIST FW89_PACKAGED)
-		fw89_app_package(${name} ${A_UNPARSED_ARGUMENTS} LIBS ${A_PACKAGE_LIBS})
+		fw89_app_package(${name} "${version}" "${title}" ${sources} ${A_UNPARSED_ARGUMENTS} ${hidden} LIBS ${A_PACKAGE_LIBS})
 		set_property(GLOBAL APPEND PROPERTY FW89_APPS ${name})
 		return()
 	endif()
-	add_library(fw89_app_${name} STATIC ${A_UNPARSED_ARGUMENTS})
+	add_library(fw89_app_${name} STATIC ${sources} ${A_UNPARSED_ARGUMENTS})
 	target_link_libraries(fw89_app_${name} PRIVATE fw89_sdk)
 	set_property(GLOBAL APPEND PROPERTY FW89_APPS ${name})
 endfunction()
@@ -177,17 +242,28 @@ if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
 	add_compile_definitions(FW89_ERASE_DRIVES=1)
 endif()
 # FFmpeg as the "ffmpeg" library package instead of in the image (D111; services/video): the
-# installed S66 image doesn't fit its flash with it (D114, owner 2026-12-18), and every image
+# installed S66 image doesn't fit its flash with it (D114), and every image
 # with an apps area has it so (D131; the EL71 benchmark found it as fast from apps flash).
-if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
+# RAM boots leave it out too: ffmpeg.pkg89 then runs from the card.
+if(NOT FW89_SGOLD_SHELL)
 	set(FW89_VIDEO_FFMPEG_PACKAGE ON)
 endif()
 if(FW89_PACKAGED_APPS STREQUAL "default")
-	# Images with an apps area; RAM-boot payloads and the S66 shell have none.
-	if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
-		set(FW89_PACKAGED music browser j2me pictures video viewer documents camera calculator calendar notes converter date_calc stopwatch countdown gallery world_time)
+	# RAM-boot payloads have no apps area: only Java and Agave, the biggest, are left out, and their
+	# packages run from the card. The S66 shell has neither, the 8 MiB SGOLD RAM boot no network.
+	if(FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
+		set(FW89_PACKAGED j2me)
+	elseif(NOT FW89_SGOLD_SHELL)
+		set(FW89_PACKAGED music j2me pictures video viewer pdfviewer archives camera calculator calendar notes converter date_calc stopwatch countdown alarm gallery world_time recorder screenrec disk_usage)
 	else()
 		set(FW89_PACKAGED)
+	endif()
+	if(NOT FW89_SGOLD_SHELL AND NOT (FW89_SGOLD_FULL AND FW89_RAMBOOT))
+		list(APPEND FW89_PACKAGED agave)
+	endif()
+	# Built but not preinstalled: the 8 MiB apps area has no room for them beside the others.
+	if(FW89_SGOLD_FULL)
+		set(FW89_PACKAGES_ON_REQUEST cjkfont ffmpeg-extra ssh)
 	endif()
 elseif(FW89_PACKAGED_APPS STREQUAL "none")
 	set(FW89_PACKAGED)
@@ -214,13 +290,32 @@ if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
 	set(FW89_CJK_PACKAGE ON)
 	set(FW89_T9_PACKAGES ON)
 endif()
-# The icon packs as the "icons" package's files; its library tells the UI when they are there.
+# The icon packs as the "icons" package's files (ui/theme/icons.c); a RAM boot has them on /rom.
 if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
 	set(FW89_ICONS_PACKAGE ON)
 endif()
-# Ogg Vorbis and AMR-WB in the "codecs" library package (D131; services/audiod/decoder).
+# Ogg Vorbis and AMR-WB in the "codecs" library package (D131; services/audiod/decoder), and on
+# SGOLD2 the other codecs the image can do without: SGOLD's packages have only 8 MiB (D114).
 if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
 	set(FW89_DEC_LIBRARY ON)
+	if(NOT FW89_SGOLD_FULL)
+		set(FW89_CODEC_LIBRARIES ON)
+	endif()
+endif()
+# Package code receives the callbacks at load time. Built-ins call the manager directly.
+if(NOT FW89_SGOLD_FULL AND NOT FW89_SGOLD_SHELL)
+	foreach(t fw89_codec_amrnb fw89_codec_amrwb fw89_codec_voaacenc)
+		target_include_directories(${t} PRIVATE "${FW89_ROOT}/platform/include")
+		target_compile_definitions(${t} PRIVATE FW89_CODEC_FILTER)
+	endforeach()
+	if(FW89_CODEC_LIBRARIES)
+		target_compile_definitions(fw89_codec_amrwb PRIVATE FW89_PACKAGE_PITCH)
+		target_compile_definitions(fw89_codec_voaacenc PRIVATE FW89_PACKAGE_CORR)
+	endif()
+endif()
+# What installed packages link to stays at fixed addresses (tools/sdk/slots.py).
+if(NOT FW89_RAMBOOT AND NOT FW89_SGOLD_SHELL)
+	set(FW89_SLOTS ON)
 endif()
 if(FW89_RAMBOOT)
 	add_compile_definitions(FW89_RAMBOOT=1)
@@ -231,12 +326,16 @@ if(FW89_RAMBOOT)
 	endif()
 endif()
 
-# Telephony (D30, S8.3, D64, D66): every image of tools/fw89.py has it, RAM-boot payloads too. The Osmocom upper stack (third_party/siegsm/third_party/osmocom) with its one app, the mobile app
+# Telephony (D30, D64, D66): installed firmware and the SGOLD2 RAM boot.
+# The Osmocom upper stack (third_party/siegsm/third_party/osmocom) runs the mobile app
 # with the modem app's GPRS stack in it (GSM service and GPRS data), started by
 # services/telephony. A firmware with it is AGPL-3.0 as a whole.
 option(FW89_TELEPHONY "Link the Osmocom stack and services/telephony (every fw89.py image)" OFF)
+if(FW89_SGOLD_SHELL OR (FW89_SGOLD_FULL AND NOT FW89_TELEPHONY))
+	add_compile_definitions(FW89_NO_PHONE=1)
+endif()
 if(FW89_TELEPHONY)
-	# The in-process stack with FW89's NuttX port of it (doc/siegsm-port.md).
+	# The in-process stack with FW89's NuttX port of it (doc/gsm.md).
 	set(OSMO_PORT inproc)
 	set(SIEGSM_OSMO_PORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/os/nuttx/siegsm")
 	add_subdirectory(third_party/siegsm)
@@ -272,14 +371,14 @@ list(APPEND FW89_ARM_CODE fw89_encode)
 # FFmpeg's demuxers and decoders for the video player (D77, doc/video.md): LGPL-2.1-or-later,
 # vendored by tools/video/vendor_ffmpeg.py; ARM code, as the audio codecs.
 add_subdirectory(third_party/ffmpeg)
-list(APPEND FW89_ARM_CODE fw89_ffmpeg)
+list(APPEND FW89_ARM_CODE fw89_ffmpeg fw89_ffmpeg_extra)
 
 # libjpeg-turbo's decoder (pictures, covers, Java; third_party/libjpeg-turbo, defined where
 # services/mediad includes it): ARM code is smaller than Thumb-1 for it, and faster.
 list(APPEND FW89_ARM_CODE fw89_jpeg)
 
 # ARM tinfl cuts game PNG startup time even with Thumb code elsewhere.
-list(APPEND FW89_ARM_CODE fw89_miniz)
+list(APPEND FW89_ARM_CODE fw89_miniz fw89_picture)
 
 fw89_add_layer_dirs("lib/*" lib)
 fw89_add_layer_dirs("services/*" services)
@@ -289,12 +388,17 @@ fw89_add_layer_dirs("apps/*" apps)
 
 get_property(found GLOBAL PROPERTY FW89_APPS)
 if(FW89_SGOLD_FULL)
-	# Installed and cable S66 builds have no telephony service.
-	list(REMOVE_ITEM found messages simmenu speeddial)
+	if(NOT FW89_TELEPHONY)
+		list(REMOVE_ITEM found calls messages simmenu)
+	endif()
 endif()
 if(FW89_SGOLD_FULL AND FW89_RAMBOOT)
-	# Keep room for Music and phoneME on the 8 MiB cable target.
-	list(REMOVE_ITEM found terminal video browser calculator calendar notes converter date_calc stopwatch countdown gallery world_time)
+	# Keep room for Music on the 8 MiB cable target. Java's package loads there, but leaves too
+	# little memory for a MIDlet's heap (doc/java.md, "MIDlet heap on the S66").
+	list(REMOVE_ITEM found usb j2me terminal video calculator calendar notes converter date_calc stopwatch countdown alarm gallery world_time recorder screenrec disk_usage)
+endif()
+if(NOT TARGET fw89_bluetooth)
+	list(REMOVE_ITEM found btreceive)
 endif()
 list(SORT found)
 set(apps)
@@ -324,25 +428,43 @@ endforeach()
 file(GLOB nuttx_libs CONFIGURE_DEPENDS "${NUTTX_EXPORT}/libs/*.a")
 list(SORT nuttx_libs)
 list(JOIN nuttx_libs "\" \"" nuttx_libs_quoted)
+# Images with an apps area keep what packages link to at fixed addresses (sdk/slots.txt).
+set(slots_link)
+set(slots_deps)
+if(FW89_SLOTS)
+	# Everything else keeps its place too, from one version to the next (doc/image-layout.md).
+	set(FW89_LAYOUT_DIR "${FW89_ROOT}/sdk/layout" CACHE PATH "Core layout input directory")
+	set(layout "${FW89_LAYOUT_DIR}/${FW89_BOARD}.txt")
+	set(erase_block 0x20000)
+	if(FW89_BOARD STREQUAL "sgold2-240x320")
+		set(erase_block 0x40000)
+	endif()
+	set(slots_deps "${FW89_ROOT}/tools/sdk/slots.py" "${FW89_ROOT}/tools/sdk/layout.py"
+		"${FW89_ROOT}/sdk/layout-order.txt" "${FW89_ROOT}/sdk/slots.txt"
+		"${FW89_OUT}/sdk/exports.txt" "${FW89_OUT}/sdk/exports-firmware.txt")
+	file(GLOB layout_input CONFIGURE_DEPENDS "${layout}")
+	list(APPEND slots_deps ${layout_input})
+	set(slots_link "\"${FW89_PYTHON}\" \"${FW89_ROOT}/tools/sdk/slots.py\" link --layout \"${layout}\" --block ${erase_block} --out \"${FW89_OUT}/sdk/slots\" --ldscript \"${FW89_LDSCRIPT}\" --names \"${FW89_OUT}/sdk/exports.txt\" \"${FW89_OUT}/sdk/exports-firmware.txt\" --")
+endif()
 set(CMAKE_C_LINK_EXECUTABLE
-	"<CMAKE_C_COMPILER> <FLAGS> <CMAKE_C_LINK_FLAGS> <LINK_FLAGS> \"${NUTTX_HEAD_OBJ}\" <OBJECTS> -o <TARGET> -Wl,--start-group <LINK_LIBRARIES> \"${nuttx_libs_quoted}\" -Wl,--end-group")
+	"${slots_link} <CMAKE_C_COMPILER> <FLAGS> <CMAKE_C_LINK_FLAGS> <LINK_FLAGS> \"${NUTTX_HEAD_OBJ}\" <OBJECTS> -o <TARGET> -Wl,--start-group <LINK_LIBRARIES> \"${nuttx_libs_quoted}\" -Wl,--end-group")
 
 set(image fw89-${FW89_BOARD})
-add_executable(fw89_image)
+add_executable(fw89_image os/nuttx/adapters/card_attributes.c)
 target_link_libraries(fw89_image PRIVATE fw89_init)
 
 # Route debug handler output from firmware, UI and app commands to the calling console.
 foreach(target fw89_init fw89_ui)
-	target_compile_definitions(${target} PRIVATE $<$<CONFIG:Debug>:printf=ui_console_printf>)
+	target_compile_definitions(${target} PRIVATE $<$<BOOL:${FW89_DIAGNOSTICS}>:printf=ui_console_printf>)
 endforeach()
 foreach(app IN LISTS apps)
-	target_compile_definitions(fw89_app_${app} PRIVATE $<$<CONFIG:Debug>:printf=ui_console_printf>)
+	target_compile_definitions(fw89_app_${app} PRIVATE $<$<BOOL:${FW89_DIAGNOSTICS}>:printf=ui_console_printf>)
 endforeach()
 set_target_properties(fw89_image PROPERTIES
 	OUTPUT_NAME ${image}
 	SUFFIX .elf
 	RUNTIME_OUTPUT_DIRECTORY "${FW89_OUT}"
-	LINK_DEPENDS "${FW89_LDSCRIPT};${NUTTX_HEAD_OBJ};${nuttx_libs}")
+	LINK_DEPENDS "${FW89_LDSCRIPT};${NUTTX_HEAD_OBJ};${nuttx_libs};${slots_deps}")
 target_link_options(fw89_image PRIVATE
 	-nostdlib -nostartfiles
 	-T${FW89_LDSCRIPT}
@@ -351,3 +473,8 @@ target_link_options(fw89_image PRIVATE
 	-Wl,-Map=${FW89_OUT}/${image}.map)
 set_target_properties(fw89_image PROPERTIES LINKER_LANGUAGE C)
 
+# The default packages of this build (tools/image_files.py): OUT/packages keeps the files of apps
+# that were packages in an earlier one.
+get_property(files GLOBAL PROPERTY FW89_PACKAGE_FILES)
+list(JOIN files "\n" files)
+file(GENERATE OUTPUT "${FW89_OUT}/packages/packages.txt" CONTENT "${files}\n")

@@ -24,10 +24,22 @@
 static atomic_bool busy;
 static atomic_int saved = -1;
 static const struct settings_key key = {.def = 1, .min = 0, .max = 100};
-const struct settings_ns powerd_settings_ns;
+const struct settings_ns powerd_settings_ns, powerd_battery_ns;
 
 const struct settings_key *powerd_setting_key(int id) {
 	return id == 1 ? &key : NULL;
+}
+
+int bus_call(struct bus *b, enum bus_endpoint dst, uint16_t type, const void *data, size_t len,
+        struct bus_msg *reply, int timeout_ms) {
+	(void)b;
+	(void)dst;
+	(void)type;
+	(void)data;
+	(void)len;
+	(void)reply;
+	(void)timeout_ms;
+	return -ENOENT;
 }
 
 struct settings *settings_open(const struct settings_ns *ns, const char *dir, struct bus *bus) {
@@ -35,6 +47,10 @@ struct settings *settings_open(const struct settings_ns *ns, const char *dir, st
 	(void)dir;
 	(void)bus;
 	return (struct settings *)&busy;
+}
+
+void settings_close(struct settings *s) {
+	(void)s;
 }
 
 int settings_set_int(struct settings *s, uint16_t id, int32_t value) {
@@ -54,6 +70,11 @@ int32_t settings_get_int(struct settings *s, uint16_t id) {
 
 bool platform_log_enabled(void) {
 	return true;
+}
+
+int safefile_mkdirs(const char *dir) {
+	(void)dir;
+	return 0;
 }
 
 int platform_log_dir(void) {
@@ -105,6 +126,15 @@ int main(void) {
 	assert(saved == 42);
 	assert(powerd_io_flush(5000) == 0);
 	expect_log("a\nb\nc\n");
+
+	/* The battery's state, in its own file, goes the same way, a changed one only. */
+	powerd_state_save(1, 77);
+	assert(powerd_io_flush(5000) == 0);
+	assert(saved == 77 && powerd_state_get(1) == 77 && powerd_setting_get(1) == 42);
+	saved = 0;
+	powerd_state_save(1, 77);
+	assert(powerd_io_flush(5000) == 0);
+	assert(saved == 0);
 
 	/* More than the queue holds: the count of what went is written once. */
 	busy = true;

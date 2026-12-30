@@ -10,8 +10,8 @@
  * - A file on /data is never rewritten in place: replace it (fw89_fs_replace or begin/write/
  *   commit), and read it with fw89_fs_open, which finishes a replace that a power cut interrupted
  *   (D28): a rename over an existing file removes it first, as the phone's firmware does.
- * - Names are at most FW89_NAME_MAX_DATA bytes, and case does not tell two apart ("A" and "a"
- *   are one file, kept in the case it was last given).
+ * - Names are at most FW89_NAME_MAX_DATA characters (fw89_name_units()), and case does not tell
+ *   two apart ("A" and "a" are one file, kept in the case it was last given).
  * - A write that finds no room fails with ENOSPC. A RAM-boot image (D38) writes the phone's own
  *   FFS on its flash, as a flash image writes its /data.
  */
@@ -33,7 +33,26 @@
    volume mounted read-only reports no write permission on its root. */
 #define FW89_DIR_CACHE     "/cache"
 #define FW89_DIR_CONFIG    "/config"
-#define FW89_NAME_MAX_DATA 126 /* bytes of a file name on /data (sieffs: 126 UTF-16 units) */
+/* The drives in the order in which every list of them shows them. A phone doesn't have all of them.
+   A further one goes before FW89_DRIVE_APPS. platform/paths.h has the same order for the firmware. */
+enum fw89_drive {
+	FW89_DRIVE_PHONE,  /* FW89_DIR_DATA */
+	FW89_DRIVE_CACHE,  /* FW89_DIR_CACHE */
+	FW89_DRIVE_CONFIG, /* FW89_DIR_CONFIG */
+	FW89_DRIVE_APPS,   /* /app, the installed packages */
+	FW89_DRIVE_CARD,   /* FW89_DIR_CARD */
+	FW89_DRIVES
+};
+#define FW89_NAME_MAX_DATA 126 /* UTF-16 units of a file name on /data; no more bytes always fit */
+
+/* A UTF-8 name's length as the drives count it, in UTF-16 units: FW89_NAME_MAX_DATA on /data, 255
+   on the card. A path has room for 255 bytes of it on either. */
+static inline size_t fw89_name_units(const char *name) {
+	size_t n = 0;
+	for (; *name; name++)
+		n += ((unsigned char)*name & 0xC0) == 0x80 ? 0 : (unsigned char)*name >= 0xF0 ? 2 : 1;
+	return n;
+}
 
 /* "<FW89_DIR_APPS>/<app_id>.<name>" into buf; makes FW89_DIR_APPS if needed. 0, -ENAMETOOLONG (the
    name is over FW89_NAME_MAX_DATA or buf too small), -EINVAL, or the error of mkdir. */
@@ -46,7 +65,8 @@ int fw89_fs_replace(const char *path, const void *data, size_t len);
 typedef struct fw89_file_update fw89_file_update;
 fw89_file_update *fw89_fs_begin(const char *path); /* NULL with errno set */
 int fw89_fs_write(fw89_file_update *u, const void *data, size_t len);
-/* Syncs and renames into place; frees u. On an error path keeps the old version. */
+/* Syncs and renames into place, then frees u. If the final rename fails after removal
+ * of the old file, the complete replacement stays in path.tmp for recovery. */
 int fw89_fs_commit(fw89_file_update *u);
 /* Gives up: path keeps the old version; frees u. */
 void fw89_fs_abort(fw89_file_update *u);
@@ -54,8 +74,10 @@ void fw89_fs_abort(fw89_file_update *u);
 /*
  * Opens a replaced file for reading (O_RDONLY), first finishing a replace that a cut interrupted:
  * when path is missing and path.tmp is there, valid(tmp, ctx) says whether the .tmp is complete
- * (a size, a checksum or an end marker in the file's format). valid may be NULL when the format
- * has no such check: a lone .tmp is then dropped. Returns the descriptor or a negative errno.
+ * (a size, a checksum or an end marker in the file's format). With valid NULL a lone .tmp is
+ * deleted, though it is the only copy when the cut came after the old file was removed: a power cut
+ * can then lose the file. Pass NULL only for what the app can do without; for a format with no such
+ * check, accept a .tmp that isn't empty. Returns the descriptor or a negative errno.
  */
 int fw89_fs_open(const char *path, bool (*valid)(const char *tmp, void *ctx), void *ctx);
 
@@ -84,7 +106,8 @@ size_t fw89_path_parent_len(const char *path);
 /* The extension without the dot, or "". */
 const char *fw89_path_ext(const char *path);
 /* What a file is by its name's extension (SDK 0.68). Kinds this phone has no app for are
-   FW89_FILE_OTHER. */
+   FW89_FILE_OTHER. An .srt file is one of the stock phones' tones or subtitles: with a full path
+   it is looked into (SDK 0.83), by its name alone it is FW89_FILE_OTHER. */
 enum fw89_file_kind {
 	FW89_FILE_OTHER,
 	FW89_FILE_AUDIO,

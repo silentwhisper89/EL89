@@ -10,7 +10,7 @@ its bootcore), starts it waiting for the cable and sends the bsp's plain preload
 an eight-byte payload: the preloader answers only if the bootcore started it. Then the phone
 starts without the cable and FW89 must reach its banner from the moved entry.
 
-  test/emu/bootsvc_test.py --board el71|e71|s75|s68|s66 [--name N] [--no-build]
+  test/emu/bootsvc_test.py --board el71|e71|s75|s68|c81|s66 [--name N] [--no-build]
 """
 import argparse
 import os
@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_image  # noqa: E402
+from ramboot_test import ACK_TIMEOUT  # noqa: E402
 from uidemo import EMU, FW89IMG, ROOT, emu_ok, run  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/emu'))
 import emu  # noqa: E402
@@ -36,11 +37,11 @@ PLATFORM = 'siemens'
 def installed(board, base, out):
     """A copy of the fullflash with FW89 installed the way the flasher kit leaves it."""
     if board == 's66':
-        image = ROOT / 'build/sgold-132x176/fw89-sgold-132x176.img'
+        image = ROOT / 'build/sgold/fw89-sgold.img'
         run([sys.executable, str(ROOT / 'tools/sgold/full.py'), '--board', 's66', '--base', base,
              '--image', image, '--out', out])
     else:
-        build = ROOT / 'build' / f'{board}-debug'
+        build = ROOT / 'build' / board
         run([FW89IMG, 'build-flash', '--flashmap', build / 'gen/flashmap.json', '--base', base,
              '--image', build / f'fw89-{board}.img', '--out', out] +
             data_image.args(board, build / 'gen/flashmap.json'))
@@ -76,8 +77,17 @@ def keyless_boot(name, flash, board):
     return log.read_text(errors='replace')
 
 
+def answered_boot(name, flash, board, tries=3):
+    """keyless_boot, again after boot.sh missed an ACK: it times them by the host's clock."""
+    for _ in range(tries):
+        text = keyless_boot(name, flash, board)
+        if text is None or 'Preloader ready' in text or ACK_TIMEOUT not in text:
+            break
+    return text
+
+
 def cable(name, flash, board, failures):
-    text = keyless_boot(name, flash, board)
+    text = answered_boot(name, flash, board)
     if text is None:
         failures.append('cable: the emulator did not start')
     elif 'Preloader ready' not in text or CUT not in text:
@@ -124,7 +134,7 @@ def flash_start(name, flash, board, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 's68', 's66'])
+    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 'c81', 's68', 'c81', 's66'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance prefix (default: bootsvc-<board>)')
     p.add_argument('--no-build', action='store_true')
@@ -133,9 +143,9 @@ def main():
     if not base:
         sys.exit(f'bootsvc_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
     if not a.no_build:
-        board = 'sgold-132x176' if a.board == 's66' else a.board
+        board = 'sgold' if a.board == 's66' else a.board
         run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', board,
-             *([] if a.board == 's66' else ['--debug'])])
+             ])
     name = a.name or f'bootsvc-{a.board}'
     rundir = ROOT / 'build/run'
     rundir.mkdir(parents=True, exist_ok=True)

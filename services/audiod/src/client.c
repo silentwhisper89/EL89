@@ -43,8 +43,8 @@ struct audiod_feed *audiod_claim_feed(uint64_t id) {
 	return claim(AUDIOD_REQ_FEED, id);
 }
 
-struct audiod_capture *audiod_claim_capture(uint64_t id) {
-	return claim(AUDIOD_REQ_CAPTURE, id);
+struct audiod_capture *audiod_claim_capture(uint16_t type, uint64_t id) {
+	return claim(type, id);
 }
 
 static int call_object(struct bus *b, uint16_t type, const struct audiod_msg *m, size_t len,
@@ -73,7 +73,7 @@ static int call_object(struct bus *b, uint16_t type, const struct audiod_msg *m,
 		if (type == AUDIOD_REQ_FEED)
 			audiod_feed_abort(object);
 		else
-			audiod_capture_end(object, n);
+			audiod_capture_end(object, type == AUDIOD_REQ_CAPTURE_STOP ? 0 : n);
 	}
 	return n;
 }
@@ -85,7 +85,8 @@ int audiod_client_call(struct bus *b, uint16_t type, const struct audiod_msg *m,
 	int n;
 #ifdef FW89_AUDIOD_FEEDS
 	if (m && ((type == AUDIOD_REQ_FEED && len == sizeof(m->u.feed)) ||
-	                 (type == AUDIOD_REQ_CAPTURE && len == sizeof(m->u.capture))))
+	                 ((type == AUDIOD_REQ_CAPTURE || type == AUDIOD_REQ_CAPTURE_STOP) &&
+	                         len == sizeof(m->u.capture))))
 		n = call_object(b, type, m, len, &reply, timeout_ms);
 	else
 #endif
@@ -108,29 +109,50 @@ int audiod_client_open(struct bus *b, const char *path, unsigned int slot, uint3
 	return audiod_client_open_slot(b, path, &open, NULL, timeout_ms);
 }
 
-int audiod_client_open_slot(struct bus *b, const char *path, const struct audiod_open *open,
-        struct audiod_status *status, int timeout_ms) {
+static int send_path(struct bus *b, const char *path, unsigned int slot, int timeout_ms) {
 	size_t len = strlen(path), off = 0;
-	unsigned int slot = open->slot;
-	struct audiod_msg m;
-	int err;
 
-	if (len == 0 || len >= AUDIOD_PATH_MAX || slot > 1)
+	if (len == 0 || len >= AUDIOD_PATH_MAX)
 		return -EINVAL;
 	while (off < len) {
 		size_t k = len - off < AUDIOD_PART_MAX ? len - off : AUDIOD_PART_MAX;
+		struct audiod_msg m = {0};
 
-		memset(&m, 0, sizeof(m));
 		m.u.part.slot = (uint8_t)slot;
 		m.u.part.len = (uint8_t)k;
 		m.u.part.offset = (uint16_t)off;
 		memcpy(m.u.part.data, path + off, k);
-		err = audiod_client_call(b, AUDIOD_REQ_PATH, &m, sizeof(m.u.part), NULL, timeout_ms);
+		int err = audiod_client_call(b, AUDIOD_REQ_PATH, &m, sizeof(m.u.part), NULL, timeout_ms);
 		if (err)
 			return err;
 		off += k;
 	}
-	memset(&m, 0, sizeof(m));
-	m.u.open = *open;
-	return audiod_client_call(b, AUDIOD_REQ_OPEN, &m, sizeof(m.u.open), status, timeout_ms);
+	return 0;
+}
+
+int audiod_client_open_slot(struct bus *b, const char *path, const struct audiod_open *open,
+        struct audiod_status *status, int timeout_ms) {
+	struct audiod_msg m = {.u.open = *open};
+	int err = open->slot > 1 ? -EINVAL : send_path(b, path, open->slot, timeout_ms);
+
+	return err ? err
+	           : audiod_client_call(b, AUDIOD_REQ_OPEN, &m, sizeof(m.u.open), status, timeout_ms);
+}
+
+int audiod_client_ring(struct bus *b, const char *path, unsigned int tone, unsigned int level,
+        int loops, unsigned int flags, int timeout_ms) {
+	struct audiod_msg m = {.u.ring = {.on = 1,
+	                               .tone = (uint8_t)tone,
+	                               .level = (uint8_t)level,
+	                               .flags = (uint8_t)(flags & ~AUDIOD_RING_FILE),
+	                               .loops = (int16_t)loops}};
+
+	if (path && *path) {
+		int err = send_path(b, path, AUDIOD_SLOT_RING, timeout_ms);
+		if (err == -EBUSY)
+			return err;
+		if (!err)
+			m.u.ring.flags |= AUDIOD_RING_FILE;
+	}
+	return audiod_client_call(b, AUDIOD_REQ_RING, &m, sizeof(m.u.ring), NULL, timeout_ms);
 }

@@ -64,7 +64,7 @@ struct fw89_tls {
 	uint32_t verify; /* the certificate's verification flags */
 	enum fw89_tls_error error;
 	bool opened;
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	struct {
 		uint32_t start; /* the handshake's first step; 0 before */
 		uint32_t io;    /* ms spent in the socket calls */
@@ -236,9 +236,9 @@ static bool clock_set(void) {
 	return rtc_state() == RTC_STATE_OK && time(NULL) >= (time_t)CLOCK_SET;
 }
 
-/* --- The handshake's timeline (debug images) ------------------------------------------------ */
+/* --- The handshake's timeline (application images) ------------------------------------------------ */
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 static uint32_t now_ms(void) {
 	struct timespec ts;
 
@@ -268,17 +268,16 @@ static const char *state_name(int s) {
 
 /*
  * Records go out together: Mbed TLS hands over each record of a flight on its own (TLS 1.3's
- * ChangeCipherSpec and Finished; TLS 1.2's key exchange, ChangeCipherSpec and Finished), and a
- * TCP send without write buffering returns only once its data is acknowledged, a round trip each:
- * seconds over GPRS. They wait in the session until Mbed TLS wants to read or the call that made
- * them ends (flush()).
+ * ChangeCipherSpec and Finished; TLS 1.2's key exchange, ChangeCipherSpec and Finished), and a send
+ * each can make a packet each, which costs time over GPRS. They wait in the session until Mbed TLS
+ * wants to read or the call that made them ends (flush()).
  */
 static int send_raw(struct fw89_tls *t, const unsigned char *buf, size_t len) {
 	TRACE_IO_START;
 	ssize_t n = send(t->io.fd, buf, len, 0);
 
 	TRACE_IO_END;
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	if (!t->opened && t->tr.start)
 		printf("tls: send %u B at +%u ms, taken in %u ms\n", (unsigned)len,
 		       (unsigned)(io_t0 - t->tr.start), (unsigned)(now_ms() - io_t0));
@@ -344,9 +343,13 @@ static int tls_send(void *ctx, const unsigned char *buf, size_t len) {
 
 /* --- Errors --------------------------------------------------------------------------------- */
 
+/* Mbed TLS adds a low-level code, the cause, to a high-level one (mbedtls/error.h). */
 static bool memory_failed(int code) {
+	int cause = -(-code & 0x7F);
+	if (cause == MBEDTLS_ERR_MPI_ALLOC_FAILED || cause == MBEDTLS_ERR_ASN1_ALLOC_FAILED)
+		return true;
 	return code == MBEDTLS_ERR_SSL_ALLOC_FAILED || code == MBEDTLS_ERR_X509_ALLOC_FAILED ||
-	       code == MBEDTLS_ERR_ECP_ALLOC_FAILED || code == MBEDTLS_ERR_MPI_ALLOC_FAILED ||
+	       code == MBEDTLS_ERR_ECP_ALLOC_FAILED || code == MBEDTLS_ERR_MD_ALLOC_FAILED ||
 	       code == MBEDTLS_ERR_PK_ALLOC_FAILED || code == MBEDTLS_ERR_CIPHER_ALLOC_FAILED;
 }
 
@@ -449,25 +452,23 @@ int fw89_tls_trust(const uint8_t *der, size_t len) {
 	return ret;
 }
 
-/* The bundle and the trusted roots as one chain. A root the library can't parse is left out:
-   the bundle has all it can (tools/tls checks that), and a refused root was checked when it was
-   trusted. */
+/* The bundle and the trusted roots as one chain. Each of them is known to parse (tools/tls checks
+   the bundle, fw89_tls_trust the others), so a failure is memory, whatever the code: a chain
+   without that root would refuse its sites. */
 static int parse_roots(struct roots *r) {
 	const uint8_t *p = fw89_tls_roots_der;
-	int ret = 0;
 
-	for (unsigned i = 0; i < fw89_tls_roots_count && !ret; i++) {
+	for (unsigned i = 0; i < fw89_tls_roots_count; i++) {
 		size_t len = fw89_tls_roots_len[i];
-		if (memory_failed(mbedtls_x509_crt_parse_der(&r->chain, p, len)))
-			ret = -ENOMEM;
+		int ret = mbedtls_x509_crt_parse_der(&r->chain, p, len);
+		if (ret)
+			return -ENOMEM;
 		p += len;
 	}
-	for (unsigned i = 0; i < trusted_n && !ret; i++) {
-		int q = mbedtls_x509_crt_parse_der(&r->chain, trusted[i].der, trusted[i].len);
-		if (memory_failed(q))
-			ret = -ENOMEM;
-	}
-	return ret;
+	for (unsigned i = 0; i < trusted_n; i++)
+		if (mbedtls_x509_crt_parse_der(&r->chain, trusted[i].der, trusted[i].len))
+			return -ENOMEM;
+	return 0;
 }
 
 /* With the lock held. */
@@ -566,8 +567,10 @@ fw89_tls *fw89_tls_new(const char *host) {
 			pthread_mutex_lock(&trusted_lock);
 			t->roots = roots_get();
 			pthread_mutex_unlock(&trusted_lock);
-			if (!t->roots)
-				ret = -errno;
+			if (!t->roots) {
+				t->error = FW89_TLS_ERR_MEMORY;
+				t->err = ret = -ENOMEM;
+			}
 		}
 		if (!ret) {
 			mbedtls_ssl_conf_ca_chain(&t->conf, &t->roots->chain, NULL);
@@ -588,7 +591,7 @@ fw89_tls *fw89_tls_new(const char *host) {
 	return t;
 }
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 /* mbedtls_ssl_handshake()'s loop, with a line per state done: when (from the first step), the
    time computing in it (the socket's waits left out: other threads' time is in it), and the
    bytes taken from the socket by then. */

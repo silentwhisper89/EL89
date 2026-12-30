@@ -71,6 +71,7 @@ struct sd_info {
 	uint32_t ocr;
 	uint16_t rca;
 	uint32_t clock_hz; /* bus clock in use */
+	bool write_protected; /* by the card's CSD, or by sd_refuse_writes */
 	struct sd_cid cid;
 	struct sd_csd csd;
 };
@@ -86,6 +87,10 @@ struct sd_stats {
 	uint32_t cd_events;
 };
 
+#ifdef FW89_SGOLD_FULL
+/* A card operation runs: no deep sleep (platform/cpu). Any context. */
+bool sd_busy(void);
+#endif
 /* Sets up the MMCI and the detect interrupt. Leaves the card unpowered until sd_probe. */
 int sd_init(void);
 
@@ -103,8 +108,6 @@ int sd_probe(void);
 bool sd_take_lost(void);
 /* Tests: the next n transfer commands and CMD13s time out without reaching the card. */
 void sd_inject_silence(unsigned int n);
-/* sd_probe with commands sent even when the detect says the slot is empty (hal_mmci_ignore_cd). */
-int sd_probe_forced(void);
 
 /* True if the card probed last still answers (CMD13 in a data-transfer state). */
 bool sd_alive(void);
@@ -114,6 +117,9 @@ void sd_release(void);
 
 void sd_get_info(struct sd_info *info);
 
+/* From now on sd_write returns -EROFS: a host whose write path hasn't been tried on hardware. */
+void sd_refuse_writes(void);
+
 /* SGOLD2: switch phase 4 between card commands, even on a phone without a slot. */
 void sd_usb_clock(bool on);
 /* "sdsc", "sdhc", "mmc" or "mmchc" (sector mode). */
@@ -122,9 +128,6 @@ void sd_get_stats(struct sd_stats *stats);
 
 /* MMC_CD's level, for logs only (true = high). */
 bool sd_cd_level(void);
-
-/* hal_mmci_pins (storaged's S65/S66 card watch); 0 on a board without a card. */
-unsigned int sd_pins(uint16_t *regs, uint16_t *values, unsigned int max);
 
 /*
  * Waits up to timeout_ms (< 0: forever) for a card detect edge, then until the line has been

@@ -3,9 +3,12 @@
  * (fw89_open_file, fw89/app.h). */
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <strings.h>
 
 #include <fw89/fw89.h>
+#include <fw89/system/store.h>
+#include <tags/tags.h>
 
 /* The 8 MiB S66 RAM image has no video app and fewer codecs. */
 #if defined(FW89_SGOLD_FULL) && defined(FW89_RAMBOOT)
@@ -24,12 +27,13 @@ static bool ext_in(const char *name, const char *const *list, size_t n) {
 #define EXT_IN(name, list) ext_in(name, list, sizeof(list) / sizeof((list)[0]))
 
 int fw89_file_kind(const char *name) {
-	static const char *const audio[] = {"mp3", "m4a", "aac", "wav", "amr", "awb"};
-	static const char *const more_audio[] = {"flac", "ogg", "oga", "mid", "midi", "kar"};
 	static const char *const documents[] = {"pdf", "zip", "rar", "zst", "zstd", "tar", "gz", "tgz",
 	        "tzst", "bz2", "tbz", "tbz2", "cpio", "z", "cbz", "cbr"};
-	static const char *const programs[] = {"elf", "pkg89", "upd89", "jar", "jad"};
-	if (EXT_IN(name, audio) || (FULL_MEDIA && EXT_IN(name, more_audio)))
+	static const char *const programs[] = {"elf", "so", "pkg89", "upd89", "jar", "jad"};
+	enum tags_sound sound = tags_sound_name(name);
+	if (sound == TAGS_SOUND_MUSIC || sound == TAGS_SOUND_TONE)
+		return FW89_FILE_AUDIO;
+	if (name[0] == '/' && !strcasecmp(fw89_path_ext(name), "srt") && tags_sound_only(name))
 		return FW89_FILE_AUDIO;
 	if (EXT_IN(name, programs))
 		return FW89_FILE_PROGRAM;
@@ -40,31 +44,48 @@ int fw89_file_kind(const char *name) {
 	return fw89_picture_name(name) ? FW89_FILE_PICTURE : FW89_FILE_OTHER;
 }
 
-/* The folder becomes the queue. A file outside the library plays alone. Music gets the path
-   either way, to show the song before mediad and audiod report it. */
+/* Music gets the track that audiod may still report: the one before. */
 static int open_audio(const char *path) {
-	char arg[528];
+	struct fw89_playback p;
+	char arg[24];
+	fw89_audio_state_cached(&p);
 	int r = fw89_media_play_file(path);
 	if (r < 0)
 		return r;
-	snprintf(arg, sizeof(arg), "%s:%s", r == 0 ? "now-song" : "now-playing", path);
+	snprintf(arg, sizeof(arg), "opened:%u", (unsigned)p.track);
 	return fw89_app_start("music", arg);
 }
 
 int fw89_open_file(const char *path) {
-	int kind = fw89_file_kind(fw89_path_name(path));
+	int kind = fw89_file_kind(path);
 	if (kind == FW89_FILE_PROGRAM || fw89_path_within(path, "/app/bin"))
 		return -ENOTSUP;
+	char app[32];
+	if (fw89_store_handler(fw89_path_ext(path), app, sizeof(app))) {
+		char module[48], why[160];
+		snprintf(module, sizeof(module), "/app/bin/%s", app);
+		int err = fw89_app_start_file(module, path, why, sizeof(why));
+		if (err != -ENOENT)
+			return err;
+	}
+	if (!strcasecmp(fw89_path_ext(path), "vcf")) {
+		int err = fw89_app_start("contacts", path);
+		if (err != -ENOENT) /* without the app: as text */
+			return err;
+	}
 	/* A name that says nothing: the file's first bytes may. */
 	if (kind == FW89_FILE_OTHER && FULL_MEDIA && fw89_video_probe(path))
 		kind = FW89_FILE_VIDEO;
 	if (kind == FW89_FILE_OTHER && !fw89_picture_probe(path, &(struct fw89_picture_info){0}))
 		kind = FW89_FILE_PICTURE;
+	if (kind == FW89_FILE_VIDEO && tags_sound_only(path))
+		kind = FW89_FILE_AUDIO;
 	switch (kind) {
 		case FW89_FILE_AUDIO:
 			return open_audio(path);
 		case FW89_FILE_DOCUMENT:
-			return fw89_app_start("documents", path);
+			return fw89_app_start(
+			        !strcasecmp(fw89_path_ext(path), "pdf") ? "pdfviewer" : "archives", path);
 		case FW89_FILE_VIDEO:
 			return fw89_app_start("video", path);
 		case FW89_FILE_PICTURE:

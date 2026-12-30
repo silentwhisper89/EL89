@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Acceptance run of the DSP manager and PCM output (doc/tasks/T3.6-dsp-manager-pcm.md).
+"""Acceptance run of the DSP manager and PCM output (doc/dsp-manager.md).
 
-For one board: builds FW89's debug image, makes a flash from the user's fullflash and runs
+For one board: builds FW89's image, makes a flash from the user's fullflash and runs
   - tone: "fw89 tone 440 3" captured as WAV: 440 Hz +-1 %, 3 s +-50 ms, no dropout over 5 ms
     (tools/emu/audio.py tone_spans); "fw89 dsp-info" shows the accepted stream and no pipe
     errors. EL71 only: two more tones at steps 8 and 10, whose levels must differ by the
@@ -85,7 +85,10 @@ def pmic_writes(rundir):
 
 def check_tones(wav, count, failures, label):
     """The first COUNT tones in the capture; each checked for frequency and dropouts."""
-    rate, x = audio.read_wav(wav)
+    capture = audio.read_capture(wav, failures, label)
+    if capture is None:
+        return []
+    rate, x = capture
     # The WAV holds only what the PCM stream played, so consecutive tones are apart by the
     # silence the firmware pads them with: 15 to 45 ms, by the phase of the PCM blocks when the
     # command came. Split at 10 ms, above the 5 ms dropout limit.
@@ -197,14 +200,14 @@ def check_headset(a, out, flash, failures):
     rundir = ROOT / 'build/run' / name
     start(name, flash, a.board, '--accessory', 'headset-stereo')
     try:
-        # No console: dsp_init's last step, the PMIC audio supply (SUPPLY_ENABLE_1), shows it ran.
+        # No console: dsp_init's last step, the PMIC's audio modes (SUPPLY_MODE), shows it ran.
         deadline = emu.PhoneDeadline(name, 90)
         while not deadline.expired():
-            if any(reg == 0x06 for _, reg, _ in pmic_writes(rundir)):
+            if any(reg == 0x0A for _, reg, _ in pmic_writes(rundir)):
                 break
             emu.phone_sleep(name, 1)
         else:
-            failures.append('headset: no PMIC audio supply write (DSP not started?)')
+            failures.append('headset: no PMIC audio mode write (DSP not started?)')
             return
         emu.phone_sleep(name, 2)
         emu_ok('key', name, play_pause_key(a.board) + ':1000')
@@ -309,7 +312,7 @@ def check_corrupted(a, out, flash, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance prefix (default: dsp-test-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -318,9 +321,9 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'dsp_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     flash = out / 'flash-test-dsp.bin'
     run([FW89IMG, 'build-flash', '--flashmap', out / 'gen/flashmap.json',
          '--base', str(Path(base).resolve()), '--image', out / f'fw89-{a.board}.img',

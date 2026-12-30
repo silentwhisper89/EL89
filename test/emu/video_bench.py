@@ -4,11 +4,11 @@
 
   test/emu/video_bench.py --board el71|s75 [--name N] [--no-build] [--clips A,B,...]
                           [--speed-set | --phone-set | --el71-set | --el71-fast | --el71-sustain | --el71-hq | --el71-h264]
-                          [--full] [--compact] [--smooth] [--direct] [--profile] [--interval S] [--top N] [--json OUT]
+                          [--h263-set | --files F,...] [--full] [--compact] [--smooth] [--direct] [--profile] [--interval S] [--top N] [--json OUT]
                           [--no-memory-timing] [--dsp-decoders N] [--list]
 
 Makes the benchmark clips with the host's ffmpeg (synthetic sources only, cached in
-build/video-bench/clips), puts them on a FAT32 card, boots the debug image with
+build/video-bench/clips), puts them on a FAT32 card, boots the image with
 PMB887X_MEMORY_TIMING=1 and plays each clip to its end. For each clip it prints one line:
 
   bench: CLIP ui=<pictures> decoded=<n> dropped=<n> skipped=<n> ms=<active> ui_fps=<f>
@@ -20,12 +20,15 @@ ui, decoded, dropped, skipped and ms are the engine's own "video summary" (doc/v
 clock. For a phone ARM running 3-4 times slower, aim for 25-33% busy as a first estimate.
 Panel transfer time, DSP work and scheduling make this an approximation.
 
+After it, for H.263, the engine's own stage times as "stage: CLIP" lines: milliseconds a decoded
+picture (and each time), so that the account of a phone's log and the emulator's compare.
+
 --profile samples the guest PC through the QEMU monitor every --interval seconds of host time
 while each clip plays and prints the hottest functions of the debug ELF (`prof: CLIP pct name`).
 The PC is the one QEMU last stored, so it is resolved to functions only (doc/video.md).
 --full starts in full screen (landscape pictures turned a quarter on the EL71).
 --smooth requests lower-resolution decoding where possible.
---speed-set uses the matched 320 and 160 wide clips from doc/spikes/2026-12-19-video-speed.md.
+--speed-set uses the matched 320 and 160 wide clips from doc/video.md.
 --phone-set compares small Microsoft Video 1 encodes with mono AAC and IMA ADPCM.
 --el71-set converts the same HEVC input to 320x240 at several rates. Use with --full.
 --el71-fast compares native and phone-rotated MS Video 1 at 25 fps with IMA and AAC.
@@ -35,6 +38,8 @@ The PC is the one QEMU last stored, so it is resolved to functions only (doc/vid
 --el71-h264 compares panel-oriented H.264 at 12, 25, 15, 10 and 8 fps. Use with --full.
 --clips ms-audio.mkv raises the MS Video 1 data rate after 61 seconds. Use --timeout 320.
 --direct enables the S75 player's experimental direct display for this session.
+--h263-set plays 6 seconds each of the H.263 sizes and rates a phone's logs showed, under a minute.
+--files plays your own files instead.
 --dsp-decoders N boots with `audio.dsp_decoders = N` (/data/fw89var/fw89-test.cfg): 0 keeps the
 soundtrack on the ARM, for the DSP's share of the busy time (D108, D122).
 """
@@ -45,6 +50,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -131,6 +137,21 @@ for width, rate in [(128, 10), (96, 8)]:
         size, fps, enc, tone, sr, ['-c:a', 'adpcm_ima_wav', '-ac', '1'])
 
 
+# H.263 at the sizes and rates of the phone's logs, at a camera's data rates.
+def h263_clip(w, h, fps, kbps, sar='1/1', sound=('-c:a', 'adpcm_ima_wav')):
+    return ((w, h), fps, ['-vf', f'setsar={sar}', '-c:v', 'h263p', '-b:v', f'{kbps}k', '-g', str(fps)],
+            TONE, 32000 if sound[1] != 'aac' else 22050, [*sound, '-ac', '1'])
+
+
+H263_AAC = ('-c:a', 'aac', '-b:a', '32k')
+H263_CLIPS = {
+    'h263-240x320-25-ima.mkv': h263_clip(240, 320, 25, 1300),
+    'h263-240x320-25-aac.mkv': h263_clip(240, 320, 25, 700, sound=H263_AAC),
+    'h263-180x320-15-ima.mkv': h263_clip(180, 320, 15, 1100),
+    'h263-320x240-25-aac.mkv': h263_clip(320, 240, 25, 900, sar='4/3', sound=H263_AAC),
+    'h263-132x176-25-aac.mkv': h263_clip(132, 176, 25, 400, sound=H263_AAC),
+}
+
 EL71_CLIPS = {f'el71-{rate}.mkv': rate for rate in (12, 10, 8, 6)}
 FAST_CLIPS = {'fast-ima.mkv': [], 'fast-ima-landscape.mkv': ['--no-rotate'],
               'fast-aac.mkv': ['--audio', 'aac'],
@@ -182,6 +203,8 @@ def recipe(name):
         clips, cam, dur = PHONE_CLIPS, SPEED_CAM, 8
     elif name in SPEED_CLIPS:
         clips, cam, dur = SPEED_CLIPS, SPEED_CAM, 8
+    elif name in H263_CLIPS:
+        clips, cam, dur = H263_CLIPS, SPEED_CAM, 6
     else:
         clips, cam, dur = CLIPS, CAM, DURATION
     (w, h), rate, vopts, snd, sr, aopts = clips[name]
@@ -272,6 +295,22 @@ def fields(line):
     return dict(x.split('=', 1) for x in line.split() if '=' in x)
 
 
+def stage_lines(clip, text, decoded):
+    """The engine's stage times as milliseconds a decoded picture; {} without any."""
+    out = {}
+    for m in re.finditer(r'video stage: (\w+) ([^\r\n]*)', text):
+        f = fields(m.group(2))
+        n, us = int(f['n']), int(f['total_us'])
+        if n:
+            out[m.group(1)] = {'n': n, 'avg_us': us // n, 'max_us': int(f['max_us']),
+                               'per_picture_us': us // max(decoded, 1)}
+    if out:
+        print(f'stage: {clip} ' + ' '.join(
+            f"{k}={v['per_picture_us'] / 1000:.1f}({v['n']}x{v['avg_us'] / 1000:.1f})"
+            for k, v in out.items()), flush=True)
+    return out
+
+
 def play(v, a, clip, elf_syms):
     name = v.name
     log = ROOT / 'build/run' / name / 'serial.log'
@@ -328,6 +367,7 @@ def play(v, a, clip, elf_syms):
             r[f'{stage}_n'], r[f'{stage}_avg_us'] = int(sm.group(1)), int(sm.group(3))
     line = ' '.join(f'{k}={v}' for k, v in r.items() if v is not None)
     print(f'bench: {clip} {line}', flush=True)
+    r['stages'] = stage_lines(clip, gfx, int(r['decoded'] or 0))
     if samples:
         addrs, names = elf_syms
         by = collections.Counter()
@@ -345,13 +385,16 @@ def play(v, a, clip, elf_syms):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: video-bench-<board>)')
     p.add_argument('--no-build', action='store_true')
     p.add_argument('--clips', help='comma-separated clip names (default: all)')
     group = p.add_mutually_exclusive_group()
     group.add_argument('--speed-set', action='store_true', help='use matched clips at two resolutions')
+    group.add_argument('--h263-set', action='store_true', help="the H.263 formats of a phone's logs")
+    group.add_argument('--files', type=lambda t: [Path(p) for p in t.split(',')],
+                       help='your own files, comma-separated')
     group.add_argument('--phone-set', action='store_true', help='compare small clips for slow phones')
     group.add_argument('--el71-set', action='store_true', help='compare 320x240 frame rates')
     group.add_argument('--el71-fast', action='store_true', help='compare full-screen MS Video 1 encodes')
@@ -385,9 +428,13 @@ def main():
         clips = HQ_CLIPS
     if a.el71_h264:
         clips = AVC_CLIPS
-    names = a.clips.split(',') if a.clips else list(clips)
+    if a.h263_set:
+        clips = H263_CLIPS
+    own = {f.name: f for f in a.files or []}
+    names = list(own) if own else a.clips.split(',') if a.clips else list(clips)
     for n in names:
-        if n != MS_AUDIO and not any(n in table for table in (CLIPS, SPEED_CLIPS, PHONE_CLIPS, CONVERTED)):
+        if n != MS_AUDIO and not any(n in table for table in (CLIPS, SPEED_CLIPS, PHONE_CLIPS, CONVERTED,
+                                                        H263_CLIPS, own)):
             p.error(f'unknown clip {n!r}')
     if a.list:
         for n in names:
@@ -401,14 +448,17 @@ def main():
     if not a.no_memory_timing:
         os.environ['PMB887X_MEMORY_TIMING'] = '1'
     if not a.no_build:
-        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board, '--debug'])
-    make_clips(names)
-    work = ROOT / 'build' / f'{a.board}-debug' / f'video-bench-{name}'
+        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
+    if not own:
+        make_clips(names)
+    work = ROOT / 'build' / a.board / f'video-bench-{name}'
     (work / 'clips').mkdir(parents=True, exist_ok=True)
     for f in (work / 'clips').iterdir():
         f.unlink()
     for n in names:
-        if n in CONVERTED:
+        if own:
+            shutil.copyfile(own[n], work / 'clips' / n)
+        elif n in CONVERTED:
             # Run the current converter in this instance's private clip directory.
             tool, *options, source, out = recipe(n)
             subprocess.run([sys.executable, ROOT / tool, *options, CLIP_DIR / source,
@@ -422,11 +472,11 @@ def main():
         (work / 'data' / 'fw89var' / 'fw89-test.cfg').write_text(
             f'audio.dsp_decoders = {a.dsp_decoders}\n')
         data = ['--data-dir', work / 'data', '--no-samples']
-    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
                 '--base', Path(base).resolve(), *data, '--out', flash])
     card = work / 'card.img'
     video_test.make_card(card, work / 'clips')
-    elf = ROOT / f'build/{a.board}-debug/fw89-{a.board}.elf'
+    elf = ROOT / f'build/{a.board}/fw89-{a.board}.elf'
     syms = symbols(elf) if a.profile else None
     yuv, a.yuv = a.yuv, False
     v = video_test.Video(a, name)

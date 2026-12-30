@@ -23,7 +23,8 @@
 #include "dsp_internal.h"
 #include "stream.h"
 
-#define RING          4u
+/* 160 ms: a stop plays out what is queued, so a longer ring would be heard after a pause. */
+#define RING          8u
 #define FRAME         DSP_MIDI_FRAME_WORDS
 #define LANE_WORDS    64u
 #define LANE_EMPTY    0xB800u
@@ -46,6 +47,7 @@
 #define STOCK_TABLE_WORDS 0x112Du
 #define STOCK_WAVE_WORDS  0x155Du
 #define TABLE_INDEX_WORDS 0x900u
+#define DRUM_PANS         47u
 
 static const uint16_t buffer_on[] = {0x0500, 0x4B6D, 0x0500, 0x03E9};
 
@@ -64,6 +66,7 @@ static struct {
 	hal_sem_t free;
 	hal_sem_t drained;
 	volatile unsigned int off_left; /* voices-off frames still to go out */
+	volatile unsigned int missed; /* requests that found no frame */
 	bool have_bank;
 	int bank_err;
 	unsigned int slow_chunks; /* chunks the DSP took after more than CHUNK_SPIN_US */
@@ -96,13 +99,14 @@ static int find_bank(void) {
 		return -EBADMSG;
 	midi.bank.stock = e.size == (STOCK_TABLE_WORDS + STOCK_WAVE_WORDS) * 2 &&
 	                  e.extra == STOCK_TABLE_WORDS;
+	if (!dsp_bundled_entry(DSP_STOCK_DRUM_PANS, 0, &e) && e.size == DRUM_PANS)
+		midi.bank.drum_pans = e.data;
 	return 0;
 }
 
 int dsp_midi_bank(struct dsp_midi_bank *bank) {
 	if (!midi.ready)
 		return -ENODEV;
-	/* Not midi.lock: the search takes a while and nothing else waits for it. */
 	hal_mutex_lock(&midi.bank_lock);
 	if (!midi.have_bank && !midi.bank_err) {
 		uint64_t t0 = hal_time_us();
@@ -146,6 +150,7 @@ bool dsp_midi_request(void) {
 		if (midi.off_left && --midi.off_left == 0)
 			hal_sem_post(&midi.drained);
 	} else {
+		midi.missed++;
 		for (unsigned int k = 0; k < FRAME / LANE_WORDS; k++)
 			hal_dsp_shared_set(SHARED_FRAME + k * LANE_WORDS, LANE_EMPTY);
 	}
@@ -230,7 +235,8 @@ static int download(void) {
 /* The stock start (fact 5), up to the start command: the script's request (the synth on, its
  * graph and the path, D85), then the waves. */
 static int configure(const struct dsp_personality *pe, unsigned int volume) {
-	const struct audio_route_config route = {midi.output, RATE, pe->midi_channels, volume};
+	const struct audio_route_config route = {
+	        .output = midi.output, .rate = RATE, .channels = pe->midi_channels, .step = volume};
 	int ret = audio_route_open(AUDIO_ROUTE_MIDI, &route);
 
 	return ret < 0 ? ret : download();
@@ -268,6 +274,7 @@ static int start_locked(enum audio_output output, unsigned int volume, const uin
 	memset((void *)midi.full, 0, sizeof(midi.full));
 	midi.fill = midi.play = 0;
 	midi.off_left = 0;
+	midi.missed = 0;
 	hal_sem_destroy(&midi.free);
 	hal_sem_destroy(&midi.drained);
 	hal_sem_init(&midi.free, RING);
@@ -305,7 +312,7 @@ static int stop_locked(void) {
 		off[78] = 0xA0A0u;
 		off[2 * LANE_WORDS] = LANE_EMPTY;
 		off[3 * LANE_WORDS] = LANE_EMPTY;
-		unsigned int queued = 0;
+		unsigned int queued = 0, missed = midi.missed;
 		hal_irqstate_t state = hal_irq_save();
 
 		for (unsigned int i = 0; i < RING; i++)
@@ -317,6 +324,8 @@ static int stop_locked(void) {
 				break;
 		if (!hal_sem_timedwait(&midi.drained, WRITE_TIMEOUT))
 			hal_log(HAL_LOG_WARN, "dsp: no MIDI requests while stopping");
+		if (missed)
+			hal_log(HAL_LOG_WARN, "dsp: MIDI was late for %u frames of 20 ms", missed);
 	}
 	midi.started = false;
 	hal_dsp_flags_clear(MIDI_FLAG);

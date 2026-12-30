@@ -10,6 +10,8 @@
 
 #include "fw89_sgold_storage.h"
 #include "fw89_storage_cut.h"
+#include "fw89_disk_resize.h"
+#include "board_init.h"
 #include "fw89_storage_progress.h"
 
 #ifdef CONFIG_FS_SIEFFS
@@ -24,6 +26,7 @@
 
 #include <board.h>
 #include <hal/board.h>
+#include <hal/sgold.h>
 
 /* The stocks' volume maps are board data (fw89_sgold_maps, doc/hw/sgold-ffs.md): a phone's
  * volumes are the largest map whose every block carries its volume's name (find_map(): but for one
@@ -31,19 +34,23 @@
  * order (table_agrees()). Mounted and written through the map's fixed addresses; the table's
  * pointers are only compared, bounds-checked. */
 #define SECTOR 0x20000u
+#define PARTITION 0x200000u
 #define UNIT 16u
 #ifdef CONFIG_PMB887X_SGOLD_FULL
 #include <hal/cfi.h>
 #include <hal/os.h>
 #include <nuttx/mutex.h>
+#include <platform/apps_area.h>
+#include <platform/disk_release.h>
 #include <platform/sgold_storage.h>
+#include <platform/flash_ops.h>
 #include <platform/flashmap.h>
 #include <platform/memprot.h>
 #include <time.h>
 #include <unistd.h>
 
 #define STOCK_WRITE
-#define STOCK(name) "layout=sgold,chunk=1024,records=256,name=" name
+#define STOCK(name) "layout=sgold,chunk=1024,name=" name
 #define TARGET(ro, rw) rw
 #define STOCK_FLAGS 0
 #else
@@ -71,27 +78,18 @@ static const struct fw89_sgold_map *stock_map;
 
 #define STOCK_COUNT (sizeof(volumes) / sizeof(volumes[0]))
 #ifdef STOCK_WRITE
-/* FW89's own disk (D116): the map's disk runs in address order, or the S66's pooled disk from
- * before D114's amendment of 2026-12-18 (OLD_RUNS: 201 sectors, the apps area's range too). An old
- * disk stays read-write without an apps area until Erase drives makes the map's (the user is
- * told, fw89_storage_old_disk()); it is never converted silently. */
-#define DISK_RUNS 6
-static const uint32_t old_runs[DISK_RUNS][2] = {
-	{0xa0020000, 0xa0080000}, {0xa00a0000, 0xa0220000},
-	{0xa0260000, 0xa0800000}, {0xa0e00000, 0xa0fe0000},
-	{0xa1000000, 0xa1180000}, {0xa11c0000, 0xa2000000}
-};
-/* The old disk's sectors outside layout A's new disk: the apps area and the crash log. */
-static const uint32_t old_only[][2] = {{0xa1000000, 0xa1180000}, {0xa11c0000, 0xa1800000}};
-#define OLD_SECTORS 201u
-static uint32_t disk_runs[DISK_RUNS][2];
+/* FW89's own disk (D116): the map's disk runs in address order. */
+static uint32_t disk_runs[FW89_SGOLD_MAP_DISK][2];
 static unsigned disk_nruns;
 #define POOL_OPTIONS STOCK("FW89")
 #define FORMAT_POINT "/fw89format"
 static struct stock pool = {.name = "FW89", .device = "/dev/fw89pool", .mount = "/data"};
 static enum fw89_storage_state state = FW89_STORAGE_IO;
 /* own_disk: Erase drives can make the map's disk (the map is known, the flash writable). */
-static bool pooled, own_disk, old_disk;
+static bool pooled, own_disk;
+/* The border (D154): the disk's last run on the first die starts there on this phone, and what is
+ * left of the run below it is apps area. */
+static uint32_t border;
 static pid_t formatting;
 static mutex_t reset_lock = NXMUTEX_INITIALIZER;
 #endif
@@ -301,12 +299,13 @@ static const struct fw89_sgold_map *find_map(void) {
 }
 
 #ifdef STOCK_WRITE
-static struct hal_cfi_chip chip;
-static bool chip_probed;
+/* The SK65 has a second die, with the stock's FFS alone on it. */
+static struct hal_cfi_chip chips[2];
+static unsigned chip_count;
 /* Writes to every volume, once all are mounted. */
 static bool mounts_ready;
-/* Before that, only what sieffs repairs in its mount (sgold.md): the one volume being mounted, from
- * the thread that mounts it (mount_repaired()). */
+/* Before that, only what sieffs repairs in its mount (third_party/sieffs/doc/sgold.md): the
+ * one volume being mounted, from the thread that mounts it (mount_repaired()). */
 static const struct stock *repairing;
 static pid_t repairer;
 /* A CFI error: no write until a restart. */
@@ -331,6 +330,24 @@ static void bus_give(void) {
  * bus_lock, when the wait for it timed out. */
 static volatile bool frozen;
 
+static const struct hal_cfi_chip *chip_at(uint32_t addr) {
+	for (unsigned i = 0; i < chip_count; i++)
+		if (addr >= chips[i].base && addr - chips[i].base < chips[i].size)
+			return &chips[i];
+	return NULL;
+}
+
+/* A protected sector of a Spansion part is unprotected here, at the mount, as by the stocks (its
+ * volatile DYB, doc/hw/sgold-flash.md "CF75: Spansion"); one that a PPB protects stays so. */
+static bool unlockable(const struct hal_cfi_chip *c, uint32_t addr) {
+	int lock = hal_cfi_lock_state(c, addr);
+	if (lock > 0 && c->cmdset == HAL_CFI_CMDSET_AMD)
+		return hal_cfi_clear_stock_dyb(c, addr) == 0;
+	/* An ordinary block lock can be lifted for the operation.
+	 * A locked-down block could fail late in a destructive reset. */
+	return lock >= 0 && !(lock & 2);
+}
+
 /* The top logical sector spans four 32 KiB erase blocks. */
 static bool valid_blocks(const struct stock *s) {
 	for (unsigned j = 0; j < s->count; j++) {
@@ -338,16 +355,14 @@ static bool valid_blocks(const struct stock *s) {
 		uint32_t end = addr + SECTOR;
 		while (addr < end) {
 			uint32_t base, len, bank, size;
-			if (hal_cfi_block(&chip, addr, &base, &len) || base != addr ||
+			const struct hal_cfi_chip *c = chip_at(addr);
+			/* Only the second die, without code, may be a single partition. */
+			if (!c || hal_cfi_block(c, addr, &base, &len) || base != addr ||
 			    !len || len > end - addr || !hal_cfi_writable(addr, len) ||
-			    hal_cfi_partition(&chip, addr, &bank, &size) ||
-			    size != 0x200000 || bank != (addr & ~0x1fffffu) ||
-			    (bank >= 0xa0800000 && bank < 0xa0e00000))
-				return false;
-			/* An ordinary block lock can be lifted for the operation.
-			 * A locked-down block could fail late in a destructive reset. */
-			int lock = hal_cfi_lock_state(&chip, addr);
-			if (lock < 0 || (lock & 2))
+			    hal_cfi_partition(c, addr, &bank, &size) ||
+			    (size != PARTITION && (c->base == FW89_FLASH_BASE || size != c->size)) ||
+			    bank != (addr & ~(size - 1)) ||
+			    (bank >= 0xa0800000 && bank < 0xa0e00000) || !unlockable(c, addr))
 				return false;
 			addr += len;
 		}
@@ -355,45 +370,102 @@ static bool valid_blocks(const struct stock *s) {
 	return true;
 }
 
-/* The pool's runs: the map's disk, or the old S66 disk (OLD). */
-static void use_disk(const struct fw89_sgold_map *map, bool old) {
+/* The disk's run the apps area can grow into. */
+static const struct fw89_sgold_run *shared_run(const struct fw89_sgold_map *map) {
+	const struct fw89_sgold_run *run = &map->disk[0];
+	for (unsigned r = 1; r < map->disk_runs; r++)
+		if (map->disk[r].start < 0xa2000000)
+			run = &map->disk[r];
+	return run;
+}
+
+/* A partition of layout A's run stays the disk's, and about half of the run on layouts B. */
+static uint32_t border_max(const struct fw89_sgold_map *map) {
+	return strcmp(map->name, "a") ? 0xa1800000u : 0xa1e00000u;
+}
+
+static void use_disk(const struct fw89_sgold_map *map, uint32_t at) {
+	const struct fw89_sgold_run *shared = shared_run(map);
 	disk_nruns = 0;
 	pool.count = 0;
-	for (unsigned r = 0; r < (old ? DISK_RUNS : map->disk_runs); r++, disk_nruns++) {
-		disk_runs[r][0] = old ? old_runs[r][0] : map->disk[r].start;
-		disk_runs[r][1] = old ? old_runs[r][1] : map->disk[r].end;
+	for (unsigned r = 0; r < map->disk_runs; r++, disk_nruns++) {
+		disk_runs[r][0] = &map->disk[r] == shared ? at : map->disk[r].start;
+		disk_runs[r][1] = map->disk[r].end;
 		pool.count += (disk_runs[r][1] - disk_runs[r][0]) / SECTOR;
 	}
-	old_disk = old;
 }
 
 static bool disk_tag(uint32_t addr) {
-	return !memcmp((const void *)addr, "FW89\0\0\0", 8);
+	return !memcmp((const void *)addr, "FW89\0\0\0", 8) && !disk_released((const void *)addr, 0);
 }
 
-/* The old disk's sectors outside the new one that still carry its tag, while the old disk still
- * holds the apps area's start (fw89_apps_area.c: no apps area then). With an apps area the tag
- * could only be a package's bytes, and Erase drives keeps installed packages (D131). */
-static unsigned old_tags(const struct fw89_sgold_map *map) {
-	unsigned n = 0, all = 0;
-	bool apps_taken = false;
-	for (unsigned i = 0; i < map->apps_runs; i++)
-		apps_taken |= map->apps[i].start && disk_tag(map->apps[i].start);
-	for (unsigned r = 0; !strcmp(map->name, "a") && r < sizeof(old_only) / sizeof(old_only[0]); r++)
-		for (uint32_t a = old_only[r][0]; a < old_only[r][1]; a += SECTOR, all++)
-			n += disk_tag(a);
-	/* The apps area's start can be the block a cut left untagged: the others then all have it. */
-	return apps_taken || (n && n + CUT_BLOCKS >= all) ? n : 0;
+/* Whether the partition of ADDR has a sector that says it isn't the disk's (D155). */
+static bool partition_released(uint32_t addr) {
+	uint32_t start = addr & ~(PARTITION - 1);
+	for (uint32_t a = start; a < start + PARTITION; a += SECTOR)
+		if (disk_released((const void *)a, 0))
+			return true;
+	return false;
 }
 
-/* An Intel die FW89's driver writes, with the stock's block geometry. */
+static bool blank(uint32_t addr, size_t size);
+
+/* Where the disk starts in the shared run, a partition's start: below the lowest sector of FW89's
+ * disk in it, but for partitions a change of the sizes released; without one, below the stock's volumes; and with neither (a cut of power during
+ * Erase drives) where only erased flash follows, so that nothing installed is in the disk. */
+static uint32_t find_border(const struct fw89_sgold_map *map) {
+	const struct fw89_sgold_run *run = shared_run(map);
+	uint32_t most = border_max(map), lowest = 0;
+	for (uint32_t a = run->start; a < run->end && !lowest; a += SECTOR)
+		if (disk_tag(a) && !partition_released(a))
+			lowest = a;
+	bool stock = false;
+	for (size_t i = 0; i < STOCK_COUNT && !lowest; i++)
+		for (unsigned j = 0; j < volumes[i].count && !stock; j++)
+			stock = !memcmp((const void *)sector(&volumes[i], j), volumes[i].name,
+			        strlen(volumes[i].name) + 1);
+	if (stock) {
+		lowest = run->end;
+		for (size_t i = 0; i < STOCK_COUNT; i++)
+			for (unsigned r = 0; r < volumes[i].vol->runs; r++) {
+				uint32_t a = volumes[i].vol->run[r].start;
+				if (a >= run->start && a < lowest)
+					lowest = a;
+			}
+	}
+	if (lowest) {
+		uint32_t at = lowest & ~(PARTITION - 1);
+		return at < run->start ? run->start : at > most ? most : at;
+	}
+	for (uint32_t at = run->start; at <= most; at += PARTITION)
+		if (blank(at, run->end - at))
+			return at;
+	return run->start;
+}
+
+uint32_t fw89_sgold_apps_more(uint32_t *start) {
+	*start = stock_map ? shared_run(stock_map)->start : 0;
+	return stock_map ? border : 0;
+}
+
+/* The dies FW89's driver writes, with the stock's block geometry. The first is asked outside FW89's
+ * partitions, the second at its base, as by the stock. */
 static bool stock_geometry(void) {
-	if (hal_cfi_probe(volumes[0].vol->run[0].start, &chip))
-		return false;
-	chip_probed = true;
-	if (chip.base != 0xa0000000 || chip.size != 0x2000000 || chip.vendor != 0x89 ||
-	    chip.device != 0x880d || chip.cmdset != HAL_CFI_CMDSET_INTEL_EXT)
-		return false;
+	const uint32_t end = flash_end();
+	uint32_t at = volumes[0].vol->run[0].start;
+	do {
+		struct hal_cfi_chip *c = &chips[chip_count];
+		int err = hal_cfi_probe(at, c);
+		if (err || c->base != FW89_FLASH_BASE + chip_count * 0x2000000u || !hal_cfi_sgold_die(c)) {
+			syslog(LOG_WARNING, "sgold: chip at %08" PRIx32 " %d, %04x:%04x:%04x\n", at, err,
+			        c->vendor, c->device, c->device2);
+			chip_count = 0;
+			return false;
+		}
+		syslog(LOG_INFO, "sgold: chip at %08" PRIx32 " %04x:%04x:%04x\n", c->base, c->vendor,
+		        c->device, c->device2);
+		at = c->base + c->size;
+	} while (++chip_count < 2 && at < end);
 	for (size_t i = 0; i < STOCK_COUNT; i++)
 		if (!valid_blocks(&volumes[i]))
 			return false;
@@ -420,6 +492,19 @@ static bool may_change(const struct stock *s) {
 }
 
 static int stock_change(const struct stock *s, size_t off, size_t len, const uint8_t *src) {
+	if (src && len && (bus_seq & 1) && mounts_ready && !quarantined && (s == &pool) == pooled &&
+	        len <= SECTOR - off % SECTOR) {
+		uint32_t addr = sector(s, off / SECTOR) + off % SECTOR;
+		int err;
+		if (flash_program_beside(chip_at(addr), addr, src, len, SECTOR, &frozen, &err)) {
+			if (!err)
+				return 0;
+			quarantined = true;
+			mounts_ready = false;
+			state = FW89_STORAGE_IO;
+			return -EIO;
+		}
+	}
 	int ret = bus_take();
 	if (ret < 0)
 		return ret;
@@ -434,7 +519,8 @@ static int stock_change(const struct stock *s, size_t off, size_t len, const uin
 		}
 		uint32_t addr = sector(s, off / SECTOR) + off % SECTOR;
 		uint32_t base, size;
-		if (hal_cfi_block(&chip, addr, &base, &size)) {
+		const struct hal_cfi_chip *c = chip_at(addr);
+		if (!c || hal_cfi_block(c, addr, &base, &size)) {
 			ret = -EIO;
 			break;
 		}
@@ -445,13 +531,16 @@ static int stock_change(const struct stock *s, size_t off, size_t len, const uin
 			ret = -EINVAL;
 			break;
 		}
-		int err = hal_cfi_unlock(&chip, base);
-		if (!err && hal_cfi_lock_state(&chip, base) != 0)
+		int err = hal_cfi_unlock(c, base);
+		if (!err && hal_cfi_lock_state(c, base) != 0)
 			err = HAL_CFI_ERR_LOCKED;
+		uint64_t t0 = hal_time_us();
 		if (!err)
-			err = src ? hal_cfi_program(&chip, addr, src, n) : hal_cfi_erase(&chip, addr);
-		int lock = hal_cfi_busy() ? HAL_CFI_ERR_TIMEOUT : hal_cfi_lock(&chip, base);
-		if (!lock && hal_cfi_lock_state(&chip, base) != 1)
+			err = src ? flash_program_range(c, addr, src, n) : flash_erase_block(c, base, size);
+		flash_count(addr, n, t0);
+		int lock = hal_cfi_busy() ? HAL_CFI_ERR_TIMEOUT : hal_cfi_lock(c, base);
+		/* A Spansion sector has no block lock: it stays as the mount left it. */
+		if (!lock && hal_cfi_lock_state(c, base) != (c->cmdset != HAL_CFI_CMDSET_AMD))
 			lock = HAL_CFI_ERR_VERIFY;
 		if (!err && !lock && !src && !blank(base, size))
 			err = HAL_CFI_ERR_VERIFY;
@@ -465,6 +554,7 @@ static int stock_change(const struct stock *s, size_t off, size_t len, const uin
 			ret = -EIO;
 			break;
 		}
+		pmb887x_start_goes_on();
 		if (src)
 			src += n;
 		off += n;
@@ -532,6 +622,26 @@ static void copy_out(const struct stock *s, off_t off, size_t len, uint8_t *buf)
 	}
 }
 
+#ifdef STOCK_WRITE
+/* How long a read waits before checking for another program or erase, as in fw89_data.c. */
+#define LOOK_MS 10
+
+static bool read_beside(const struct stock *s, off_t off, size_t len, uint8_t *buf) {
+	while (len) {
+		size_t within = off % SECTOR;
+		size_t take = SECTOR - within;
+		if (take > len)
+			take = len;
+		if (!flash_read_beside(sector(s, off / SECTOR) + within, buf, take))
+			return false;
+		len -= take;
+		off += take;
+		buf += take;
+	}
+	return true;
+}
+#endif
+
 static ssize_t stock_read(struct mtd_dev_s *dev, off_t off, size_t len, uint8_t *buf) {
 	const struct stock *s = (const struct stock *)dev;
 	size_t size = s->count * SECTOR;
@@ -547,9 +657,16 @@ static ssize_t stock_read(struct mtd_dev_s *dev, off_t off, size_t len, uint8_t 
 		if (bus_seq == seq)
 			return len;
 	}
-	int ret = bus_take();
+	/* Programs and erases publish their safe read ranges while the holder polls. */
+	int ret;
+	do {
+		if (read_beside(s, off, len, buf))
+			return len;
+		ret = nxmutex_timedlock(&bus_lock, LOOK_MS);
+	} while (ret == -ETIMEDOUT);
 	if (ret < 0)
 		return ret;
+	bus_seq++;
 	if (hal_cfi_busy()) {
 		bus_give();
 		return -EIO;
@@ -599,7 +716,7 @@ static int register_volume(struct stock *s) {
 static int mount_volume(struct stock *s) {
 	bool ro = STOCK_FLAGS || read_only;
 	/* The piece size is the stock's (the SK65's two-die FFS cuts 2048-byte pieces). */
-	snprintf(s->options, sizeof(s->options), "layout=sgold,%schunk=%u,records=256,name=%s",
+	snprintf(s->options, sizeof(s->options), "layout=sgold,%schunk=%u,name=%s",
 	        ro ? "ro," : "", s->vol ? s->vol->chunk : 1024u, s->name);
 	uint64_t t0 = hal_time_us();
 	int ret = nx_mount(s->device, s->mount, "sieffs", ro ? MS_RDONLY : 0, s->options);
@@ -650,17 +767,11 @@ enum fw89_storage_state fw89_storage_state(void) {
 /* Any matching header rules out an absent filesystem. Require a set complete but for CUT_BLOCKS a
  * volume and a SieFFS mount that finds or makes it whole before enabling normal writes. */
 static enum fw89_storage_state detect(const struct fw89_sgold_map *map) {
-	unsigned fresh = 0, stock = 0, old = old_tags(map);
+	unsigned fresh = 0, stock = 0;
 	bool whole = true;
-	use_disk(map, false);
+	use_disk(map, border);
 	for (unsigned i = 0; i < pool.count; i++)
 		fresh += disk_tag(sector(&pool, i));
-	if (old) {
-		if (fresh + old + CUT_BLOCKS < OLD_SECTORS)
-			return FW89_STORAGE_DAMAGED;
-		use_disk(map, true);
-		return FW89_STORAGE_POOLED;
-	}
 	if (fresh)
 		return fresh + CUT_BLOCKS >= pool.count ? FW89_STORAGE_POOLED : FW89_STORAGE_DAMAGED;
 	for (size_t i = 0; i < STOCK_COUNT; i++) {
@@ -678,7 +789,34 @@ static enum fw89_storage_state detect(const struct fw89_sgold_map *map) {
 	return whole ? FW89_STORAGE_STOCK : FW89_STORAGE_DAMAGED;
 }
 
-static int reset(void) {
+unsigned fw89_storage_splits(struct fw89_storage_split *out, unsigned max) {
+	unsigned n = 0;
+	if (!own_disk || read_only || !stock_map)
+		return 0;
+	const struct fw89_sgold_run *run = shared_run(stock_map);
+	struct apps_span spans[APPS_AREA_MAX_SPANS];
+	uint32_t apps = 0, disk = 0;
+	for (unsigned i = apps_area_spans(spans, APPS_AREA_MAX_SPANS); i--;)
+		if (spans[i].start != run->start)
+			apps += spans[i].size;
+	for (unsigned r = 0; r < stock_map->disk_runs; r++)
+		disk += stock_map->disk[r].end - stock_map->disk[r].start;
+	for (uint32_t at = run->start; at <= border_max(stock_map) && n < max; at += PARTITION)
+		out[n++] = (struct fw89_storage_split){.border = at,
+		        .apps = apps + (at - run->start),
+		        .disk = disk - (at - run->start),
+		        .current = pooled && at == border,
+		        .preset = at == (pooled ? border : run->start)};
+	return n;
+}
+
+/* The disk from AT on in the shared run, and the guard opened for it. With bus_lock held. */
+static void open_disk(uint32_t at) {
+	use_disk(stock_map, at);
+	hal_cfi_sgold_disk((const uint32_t (*)[2])disk_runs, disk_nruns);
+}
+
+static int reset(uint32_t to) {
 #ifdef CONFIG_FW89_RAMBOOT
 	/* Erasing the drives reuses the OS sectors, which a RAM boot runs from. */
 	return -EPERM;
@@ -688,6 +826,11 @@ static int reset(void) {
 	enum fw89_storage_state initial = fw89_storage_state();
 	if (initial == FW89_STORAGE_IO)
 		return -EIO;
+	const uint32_t first = shared_run(stock_map)->start;
+	if (!to)
+		to = border;
+	if (to < first || to > border_max(stock_map) || (to - first) % PARTITION)
+		return -EINVAL;
 	struct stock *drives = pooled ? &pool : volumes;
 	unsigned count = pooled ? 1 : STOCK_COUNT;
 	if (initial == FW89_STORAGE_STOCK || initial == FW89_STORAGE_POOLED) {
@@ -718,10 +861,13 @@ static int reset(void) {
 	state = FW89_STORAGE_IO;
 	mounts_ready = false;
 	pooled = true;
-	/* An old S66 disk's sectors go with it, the apps area's range too: its tags would otherwise
-	   leave the phone without apps area (fw89_apps_area.c) and look like the old disk again. */
-	use_disk(stock_map, old_disk || old_tags(stock_map));
-	hal_cfi_sgold_disk((const uint32_t (*)[2])disk_runs, disk_nruns);
+	/* The old disk and, with a smaller apps area, its former end, which was evacuated. */
+	uint32_t low = to < border ? to : border;
+	if (low < border && memprot_flash_uncache(low, border - low)) {
+		bus_give();
+		return -EIO;
+	}
+	open_disk(low);
 	if (hal_cfi_busy() || !valid_blocks(&pool)) {
 		bus_give();
 		return -EIO;
@@ -731,21 +877,19 @@ static int reset(void) {
 
 	syslog(LOG_INFO, "sgold: resetting %u sectors\n", pool.count);
 	storage_progress_begin(pool.count, SECTOR >> 10);
-	for (unsigned i = 0; i < pool.count && !ret; i++) {
+	/* From the top down: until a sector of the shared run is left, a start after a cut of power
+	 * finds the old border by it (find_border()). */
+	for (unsigned i = pool.count; i-- && !ret;) {
 		uint32_t started = storage_progress_ms();
 		ret = stock_change(&pool, i * SECTOR, SECTOR, NULL);
 		if (!ret)
 			storage_progress_block(started, true);
 	}
-	if (!ret && old_disk) {
-		if (nxmutex_lock(&bus_lock) < 0) {
-			storage_progress_end(-EIO);
-			return -EIO;
-		}
-		use_disk(stock_map, false);
-		hal_cfi_sgold_disk((const uint32_t (*)[2])disk_runs, disk_nruns);
-		nxmutex_unlock(&bus_lock);
-		syslog(LOG_INFO, "sgold: the new disk has %u sectors\n", pool.count);
+	if (!ret && (ret = bus_take()) >= 0) {
+		border = to;
+		open_disk(to);
+		bus_give();
+		ret = 0;
 	}
 	storage_progress_phase(FW89_STORAGE_PHASE_FORMAT);
 	if (!ret)
@@ -770,74 +914,177 @@ static int reset(void) {
 		syslog(LOG_ERR, "sgold: format failed %d\n", ret);
 		return -EIO;
 	}
-	syslog(LOG_INFO, "sgold: format verified %u sectors\n", pool.count);
+	syslog(LOG_INFO, "sgold: format verified %u sectors, apps area up to %08" PRIx32 "\n", pool.count,
+	       border);
 	return 0;
 }
 
-bool fw89_storage_old_disk(void) {
-	return pooled && old_disk;
+/* The sectors between two borders in the disk as it is from LOW on (open_disk()). */
+static struct disk_resize sectors_between(uint32_t low, uint32_t high) {
+	unsigned first = 0;
+	while (first < pool.count && sector(&pool, first) != low)
+		first++;
+	return (struct disk_resize){.mtd = &pool.mtd, .block = SECTOR, .count = pool.count,
+	        .first = first, .n = (high - low) / SECTOR, .per = PARTITION / SECTOR};
 }
 
-int fw89_storage_reset(void) {
+static int may_resize(uint32_t to) {
+#ifdef CONFIG_FW89_RAMBOOT
+	return -EPERM;
+#endif
+	if (!own_disk || read_only || !pooled || fw89_storage_state() != FW89_STORAGE_POOLED)
+		return -ENOTSUP;
+	const uint32_t first = shared_run(stock_map)->start;
+	return to == border || to < first || to > border_max(stock_map) || (to - first) % PARTITION
+	               ? -EINVAL : 0;
+}
+
+int fw89_storage_pack(uint32_t to) {
+	int ret = may_resize(to);
+	if (ret || to < border)
+		return ret;
+	struct disk_resize d = sectors_between(border, to);
+	return storage_pack(&d, pool.mount);
+}
+
+static int resize(uint32_t to) {
+	int ret = may_resize(to);
+	if (ret)
+		return ret;
+	if (nx_umount2(pool.mount, 0) < 0)
+		return -EBUSY;
+	if ((ret = bus_take()) < 0)
+		return ret;
+	const uint32_t was = border, low = to < was ? to : was, high = to < was ? was : to;
+	bool ready = state == FW89_STORAGE_POOLED && !hal_cfi_busy() &&
+	             !(low < was && memprot_flash_uncache(low, was - low));
+	if (ready) {
+		open_disk(low);
+		ready = valid_blocks(&pool);
+	}
+	state = FW89_STORAGE_IO;
+	mounts_ready = false;
+	formatting = ready ? gettid() : 0;
+	bus_give();
+	if (!ready)
+		return -EIO;
+	struct disk_resize d = sectors_between(low, high);
+	ret = to > was ? disk_shrink(&d) : disk_grow(&d);
+	if (ret == -ENOSPC) {
+		/* Files were written since fw89_storage_pack(). Nothing was moved. */
+		(void)bus_take();
+		formatting = 0;
+		state = FW89_STORAGE_POOLED;
+		bus_give();
+		if (mount_volume(&pool) < 0)
+			return -EIO;
+		mounts_ready = true;
+		return ret;
+	}
+	if (!ret && (ret = bus_take()) >= 0) {
+		border = to;
+		open_disk(to);
+		bus_give();
+		ret = 0;
+	}
+	storage_progress_phase(FW89_STORAGE_PHASE_CHECK);
+	if (!ret)
+		ret = nx_mount(pool.device, FORMAT_POINT, "sieffs", 0, POOL_OPTIONS);
+	if (!ret)
+		ret = nx_umount2(FORMAT_POINT, 0);
+	(void)bus_take();
+	formatting = 0;
+	bus_give();
+	storage_progress_end(ret);
+	syslog(ret ? LOG_ERR : LOG_INFO, "sgold: resized from %08" PRIx32 " to %08" PRIx32 ", %u sectors: %d\n",
+	       was, to, pool.count, ret);
+	return ret ? -EIO : 0;
+}
+
+/* At the start, before the apps area is made read-only code. With the guard as open_disk() leaves
+ * it for the border. */
+static void finish_release(void) {
+	const uint32_t first = shared_run(stock_map)->start, at = border;
+	bool marked = false;
+	for (uint32_t a = first; a < at; a += SECTOR)
+		marked |= disk_released((const void *)a, 0);
+	if (!marked || bus_take() < 0)
+		return;
+	bool was = pooled;
+	open_disk(first);
+	pooled = true;
+	formatting = gettid();
+	bool ready = valid_blocks(&pool);
+	bus_give();
+	struct disk_resize d = sectors_between(first, at);
+	if (ready)
+		disk_finish_release(&d);
+	(void)bus_take();
+	formatting = 0;
+	pooled = was;
+	open_disk(at);
+	bus_give();
+}
+
+int fw89_storage_reset(uint32_t to) {
 	int ret = nxmutex_trylock(&reset_lock);
 	if (ret < 0)
 		return ret;
-	ret = reset();
+	ret = reset(to);
+	nxmutex_unlock(&reset_lock);
+	return ret;
+}
+
+int fw89_storage_resize(uint32_t to) {
+	int ret = nxmutex_trylock(&reset_lock);
+	if (ret < 0)
+		return ret;
+	ret = resize(to);
 	nxmutex_unlock(&reset_lock);
 	return ret;
 }
 #endif
 
 #if defined(STOCK_WRITE) && !defined(CONFIG_FW89_RAMBOOT)
-/*
- * The crash log (D101, D117; doc/hw/sgold-flash.md "Crash log"): one 128 KiB sector outside every
- * stock volume, BCORE, EELITE, EEFULL and FW89's windows, in a 2 MiB partition FW89 runs no code
- * from. Layout A: the last sector below the upper FFS; layouts B: the last below FW89's body.
- */
-#define CRASHLOG_A 0xa17e0000u
-#define CRASHLOG_B 0xa07e0000u
-#define EXIT_HEADER 0xf8010001u /* siesexit's block header, 01 00 01 F8 */
-
-/* Whether any entry of the stock's table has a block in [addr, addr + len). */
-static bool table_uses(uint32_t addr, uint32_t len) {
+/* Whether the stock's table lists EXIT as the one sector the map says. */
+static bool table_lists_exit(const struct fw89_sgold_map *map) {
 	uint32_t table = find_table(), count, pairs;
 	char name[17];
+	bool found = false;
 	if (!table)
-		return true;
-	for (uint32_t e = table; table_entry(e, name, &count, &pairs); e += TABLE_ENTRY)
-		for (unsigned i = 0; i < count; i++) {
-			uint32_t at = word_at(pairs + 8 * i), n = word_at(pairs + 8 * i + 4);
-			if (at < addr + len && addr < at + n)
-				return true;
-		}
-	return false;
+		return false;
+	for (uint32_t e = table; table_entry(e, name, &count, &pairs); e += TABLE_ENTRY) {
+		if (strcmp(name, "EXIT"))
+			continue;
+		if (found || count != 1 || word_at(pairs) != map->exit.start || word_at(pairs + 4) != SECTOR)
+			return false;
+		found = true;
+	}
+	return found && map->exit.end - map->exit.start == SECTOR;
 }
 
+/* The crash log goes into the stock's EXIT (D101, doc/hw/exit-crashlog.md): a sector that no disk has,
+ * in a partition FW89 runs no code from. */
 static void crashlog_arm(const struct fw89_sgold_map *map) {
-	uint32_t at = strcmp(map->name, "a") ? CRASHLOG_B : CRASHLOG_A;
+	const uint32_t at = map->exit.start;
 	uint32_t base, len, bank, size;
+	const struct hal_cfi_chip *chip = &chips[0];
 	const char *why = NULL;
 
 	hal_cfi_exit_region(NULL, 0, 0);
-	if (pooled && old_disk)
-		why = "the old S66 disk has the sector";
-	else if (table_uses(at, SECTOR))
-		why = "the stock's table has the sector";
-	else if (hal_cfi_block(&chip, at, &base, &len) || base != at || len != SECTOR ||
-	         hal_cfi_partition(&chip, at, &bank, &size) || in_fw89_window(bank, size))
+	if (!table_lists_exit(map))
+		why = "the stock's table has another EXIT";
+	else if (hal_cfi_block(chip, at, &base, &len) || base != at || len != SECTOR ||
+	         hal_cfi_partition(chip, at, &bank, &size) || in_fw89_window(bank, size))
 		why = "the sector is not one block outside FW89's partitions";
-	else if (hal_cfi_lock_state(&chip, at) < 0 || (hal_cfi_lock_state(&chip, at) & 2))
+	else if (hal_cfi_lock_state(chip, at) < 0 || (hal_cfi_lock_state(chip, at) & 2))
 		why = "the sector is locked down";
-	/* Stock bytes there (code or patches of the stock OS) stay until an install erases them,
-	   so that an undo can put them back (tools/sgold/flasher.py). */
-	else if (word_at(at) != EXIT_HEADER && !blank(at, SECTOR))
-		why = "the sector holds stock data";
 	if (why) {
 		syslog(LOG_WARNING, "sgold: no crash log at %08" PRIx32 ": %s\n", at, why);
 		return;
 	}
-	hal_cfi_exit_region(&chip, at, SECTOR);
-	syslog(LOG_INFO, "sgold: crash log at %08" PRIx32 "\n", at);
+	hal_cfi_exit_region(chip, at, SECTOR);
+	syslog(LOG_INFO, "sgold: crash log in EXIT at %08" PRIx32 "\n", at);
 }
 
 void fw89_sgold_storage_hold(bool on) {
@@ -864,6 +1111,22 @@ static void allow_writes(const struct fw89_sgold_map *map, bool on) {
 		}
 	hal_cfi_sgold_volumes(runs, n);
 }
+
+#ifdef CONFIG_FW89_RAMBOOT
+/* A RAM boot maps the whole first die read-only until here; a second die is a data bank already. */
+static int open_volumes(const struct fw89_sgold_map *map) {
+	for (unsigned v = 0; v < FW89_SGOLD_MAP_VOLUMES; v++)
+		for (unsigned r = 0; r < map->volume[v].runs; r++) {
+			const uint32_t at = map->volume[v].run[r].start, end = map->volume[v].run[r].end;
+			int ret = at < 0xa2000000u ? memprot_flash_data(at, end - at) : 0;
+			if (ret < 0) {
+				syslog(LOG_ERR, "sgold: volume at %08" PRIx32 " not writable: %d\n", at, ret);
+				return ret;
+			}
+		}
+	return 0;
+}
+#endif
 #endif
 
 /* No stock volume FW89 may use (an FFS a user moved into FW89's image window, a stock without a
@@ -888,7 +1151,7 @@ static int no_stock(void) {
 
 #ifdef STOCK_WRITE
 #ifndef CONFIG_FW89_RAMBOOT
-/* The apps area runs cached, as on the NewSGold (D114 amendment, owner 2026-12-18): it is mapped
+/* The apps area runs cached, as on the NewSGold (D114): it is mapped
  * uncached and writable until the layout is known (the same addresses are a disk's on another
  * layout); the installer's writes then open one block at a time uncached (memprot_flash_open). */
 static void cache_apps(const struct fw89_sgold_map *map) {
@@ -898,6 +1161,25 @@ static void cache_apps(const struct fw89_sgold_map *map) {
 		syslog(ret ? LOG_ERR : LOG_INFO, "sgold: apps %08" PRIx32 "-%08" PRIx32 " cached %d\n",
 		        start, end, ret);
 	}
+	uint32_t start, end = fw89_sgold_apps_more(&start);
+	if (end > start) {
+		int ret = memprot_flash_cache(start, end - start);
+		syslog(ret ? LOG_ERR : LOG_INFO, "sgold: apps %08" PRIx32 "-%08" PRIx32 " cached %d\n",
+		        start, end, ret);
+	}
+}
+#endif
+
+#ifndef CONFIG_FW89_RAMBOOT
+/* A0FE0000 is EELITE on layout A, where a stray store must fault; on layouts B it is a sector of
+ * the apps area or the disk. Any phone not known to have a layout B gets the protection. */
+static void protect_eelite(void) {
+	const uint32_t at = 0xa0fe0000u;
+	if (stock_map && strcmp(stock_map->name, "a"))
+		return;
+	int ret = memprot_flash_cache(at, SECTOR);
+	if (ret)
+		syslog(LOG_ERR, "sgold: EELITE not protected: %d\n", ret);
 }
 #endif
 
@@ -907,7 +1189,7 @@ static const struct fw89_sgold_map *disk_map(void) {
 	for (int tagged = 1; tagged >= 0; tagged--)
 		for (unsigned i = 0; i < FW89_SGOLD_MAPS; i++) {
 			const struct fw89_sgold_map *m = &fw89_sgold_maps[i];
-			uint32_t last = m->disk[m->disk_runs - 1].start;
+			uint32_t last = m->disk[m->disk_runs - 1].end - SECTOR;
 			if ((!tagged || (in_flash(last, SECTOR) && disk_tag(last))) && table_lists(m, false))
 				return m;
 		}
@@ -918,9 +1200,12 @@ static const struct fw89_sgold_map *disk_map(void) {
 static int stock_mount(void) {
 	const struct fw89_sgold_map *map = find_map();
 #ifdef STOCK_WRITE
-	bool by_table = !map;
-	if (!map)
-		map = disk_map();
+	/* An Erase drives cut on the SK65's second die leaves the smaller map b56 whole on the first:
+	 * the stock's table then lists more than the names show. */
+	const struct fw89_sgold_map *listed = map && table_lists(map, false) ? NULL : disk_map();
+	bool by_table = !map || (listed && map_blocks(listed) > map_blocks(map));
+	if (by_table)
+		map = listed;
 #endif
 	if (!map) {
 		syslog(LOG_WARNING, "sgold: no stock volume map matches, no stock mounts\n");
@@ -937,14 +1222,11 @@ static int stock_mount(void) {
 	syslog(LOG_INFO, "sgold: volume map %s\n", map->name);
 #ifdef STOCK_WRITE
 	allow_writes(map, true);
-	read_only = !stock_geometry();
 #ifdef CONFIG_FW89_RAMBOOT
-	/* A RAM boot writes the stock volumes only on the S66 and S65 it was qualified on; anywhere
-	   else nothing of the flash (the SL65's RAM kit, D117). */
-	if (!read_only && !fw89_board_is(FW89_PHONE_S66) && !fw89_board_is(FW89_PHONE_S65)) {
-		read_only = true;
-		syslog(LOG_INFO, "sgold: RAM boot, stock volumes read-only on this phone\n");
-	}
+	/* Before the chips are asked what they are: the query is a store to the first volume. */
+	read_only = open_volumes(map) < 0 || !stock_geometry();
+#else
+	read_only = !stock_geometry();
 #endif
 	if (read_only)
 		allow_writes(map, false);
@@ -955,6 +1237,8 @@ static int stock_mount(void) {
 	int ret = register_volume(&pool);
 	if (ret < 0)
 		return ret;
+	/* A flash FW89 can't write has no installer either. */
+	border = read_only ? shared_run(map)->start : find_border(map);
 	enum fw89_storage_state found = detect(map);
 	if (read_only && found == FW89_STORAGE_POOLED) {
 		syslog(LOG_ERR, "sgold: FW89 disk on a flash FW89 can't write, no mounts\n");
@@ -963,6 +1247,15 @@ static int stock_mount(void) {
 	if (read_only)
 		syslog(LOG_WARNING, "sgold: flash not writable by FW89 here, stock volumes read-only\n");
 	own_disk = !read_only;
+#ifndef CONFIG_FW89_RAMBOOT
+	/* Also when no volume can be mounted. */
+	if (!read_only)
+		crashlog_arm(map);
+	if (found == FW89_STORAGE_POOLED)
+		finish_release();
+	/* Also when the disk is damaged: the setup's erase expects it so. */
+	cache_apps(map);
+#endif
 	if (found == FW89_STORAGE_MISSING || found == FW89_STORAGE_DAMAGED) {
 		state = found;
 		syslog(LOG_WARNING, "sgold: FFS %s\n", found == FW89_STORAGE_MISSING ? "missing" : "damaged");
@@ -1000,15 +1293,6 @@ static int stock_mount(void) {
 	mounts_ready = !read_only;
 	if (pooled)
 		syslog(LOG_INFO, "sgold: FW89 disk %u sectors\n", pool.count);
-	if (old_disk)
-		syslog(LOG_WARNING, "sgold: the S66's old disk (%u sectors) has the apps area's range: no "
-		       "apps area until Settings > Storage > Erase drives\n", pool.count);
-#ifndef CONFIG_FW89_RAMBOOT
-	if (!read_only)
-		crashlog_arm(map);
-	if (!old_disk)
-		cache_apps(map);
-#endif
 #else
 	for (unsigned i = 0; i < STOCK_COUNT; i++) {
 		if (!register_volume(&volumes[i]))
@@ -1021,7 +1305,7 @@ static int stock_mount(void) {
 
 const struct hal_cfi_chip *fw89_sgold_chip(void) {
 #ifdef STOCK_WRITE
-	return chip_probed ? &chip : NULL;
+	return chip_count ? &chips[0] : NULL;
 #else
 	return NULL;
 #endif
@@ -1032,7 +1316,7 @@ bool flashmap_apps_hold(bool on) {
 	if (on) {
 		if (bus_take() < 0)
 			return false;
-		if (!frozen)
+		if (!frozen && !hal_cfi_settle())
 			return true;
 	}
 	bus_give();
@@ -1049,6 +1333,68 @@ const struct fw89_sgold_map *fw89_sgold_stock_map(void) {
 #else
 	return NULL;
 #endif
+}
+
+const struct fw89_sgold_map *fw89_sgold_update_map(void) {
+#if defined(STOCK_WRITE) && !defined(CONFIG_FW89_RAMBOOT)
+	return own_disk && !read_only && !quarantined && !hal_sgold_generic() ? stock_map : NULL;
+#else
+	return NULL;
+#endif
+}
+
+#ifdef STOCK_WRITE
+bool flashmap_read_beside(uint32_t off, void *buf, size_t len) {
+	const struct stock *s = pooled ? &pool : &volumes[0];
+	size_t size = s->count * SECTOR;
+	return off <= size && len <= size - off && read_beside(s, off, len, buf);
+}
+
+uint32_t flashmap_data_address(uint32_t off) {
+	return sector(pooled ? &pool : &volumes[0], off / SECTOR) + off % SECTOR;
+}
+
+/* The parts no layout's volumes or disk have, and around both ends of each run that is open. */
+unsigned flashmap_refusals(struct flashmap_refusal *out, unsigned max) {
+	static const uint32_t kept[] = {0xa0000000, 0xa0080000, 0xa0840000};
+	static const uint32_t kept_a[] = {0xa0200000, 0xa0220000, 0xa0240000, 0xa0820000, 0xa0fe0000};
+	static const uint32_t kept_b[] = {0xa0020000, 0xa0200000, 0xa1fa0000, 0xa1fc0000, 0xa1fe0000};
+	const bool a = stock_map && !strcmp(stock_map->name, "a");
+	const struct stock *drives = pooled ? &pool : volumes;
+	unsigned n = 0;
+	for (unsigned i = 0; i < 3; i++)
+		n = flash_refusal(chip_at(kept[i]), out, n, max, kept[i], 2);
+	for (unsigned i = 0; i < 5; i++) {
+		uint32_t at = a ? kept_a[i] : kept_b[i];
+		n = flash_refusal(chip_at(at), out, n, max, at, 2);
+	}
+	for (unsigned d = 0; stock_map && d < (pooled ? 1 : STOCK_COUNT); d++)
+		for (unsigned i = 0; i < drives[d].count; i++) {
+			uint32_t at = sector(&drives[d], i);
+			bool first = !i || sector(&drives[d], i - 1) + SECTOR != at;
+			bool last = i + 1 == drives[d].count || sector(&drives[d], i + 1) != at + SECTOR;
+			if (first)
+				n = flash_refusal(chip_at(at - 2), out, n, max, at - 2, 4);
+			if (last && chip_at(at + SECTOR) == chip_at(at))
+				n = flash_refusal(chip_at(at + SECTOR - 2), out, n, max, at + SECTOR - 2, 4);
+		}
+	return n;
+}
+#endif
+
+unsigned fw89_sgold_data_parts(uint32_t (*parts)[2], unsigned max) {
+	unsigned n = 0;
+#ifdef STOCK_WRITE
+	if (pooled)
+		for (; n < disk_nruns && n < max; n++)
+			memcpy(parts[n], disk_runs[n], sizeof(parts[n]));
+	else if (state == FW89_STORAGE_STOCK)
+		for (; n < volumes[0].vol->runs && n < max; n++) {
+			parts[n][0] = volumes[0].vol->run[n].start;
+			parts[n][1] = volumes[0].vol->run[n].end;
+		}
+#endif
+	return n;
 }
 
 int fw89_sgold_storage(void) {
@@ -1069,7 +1415,11 @@ int fw89_sgold_storage(void) {
 	syslog(LOG_INFO, "sgold: /tmp /data /cache /config in RAM\n");
 #endif
 #ifdef STOCK_WRITE
-	return stock_mount();
+	int ret = stock_mount();
+#ifndef CONFIG_FW89_RAMBOOT
+	protect_eelite();
+#endif
+	return ret;
 #else
 #ifdef CONFIG_FS_SIEFFS
 	/* Optional read-only views alongside the RAM filesystems. */

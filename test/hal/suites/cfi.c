@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT
 /*
  * hal/cfi: identification, geometry, lock, program, erase, suspend/resume and the error paths,
- * on the first erase block of the data region (blank in a flash from fw89img build-flash) and,
+ * on the first two erase blocks of the data region (blank in a flash from fw89img build-flash) and,
  * on the S75, on a parameter block of the second chip. Expected values: doc/hw/nor-flash.md.
  * Every block the suite writes is erased and locked again at the end.
  */
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <board.h>
 #include <hal/cfi.h>
+#include <hal/os.h>
+#include <pmb887x.h>
 #include <hal/stm.h>
 #include <hal/wdt.h>
 
@@ -34,7 +37,7 @@
 #endif
 
 static struct hal_cfi_chip chip;
-static uint8_t pattern[2048];
+static uint8_t pattern[2 * BUFFER + 10];
 
 static volatile uint16_t *w16(uint32_t addr) {
 	return (volatile uint16_t *)addr;
@@ -69,12 +72,15 @@ static void test_probe(void) {
 	tap_eq_u32("write buffer", BUFFER, chip.buffer_size);
 	tap_eq_u32("partition count", PART_COUNT, chip.part[0].count + chip.part[1].count);
 	tap_eq_u32("partition size", PART_SIZE, chip.part[0].size);
+	tap_ok(chip.features & HAL_CFI_FEAT_PROGRAM_SUSPEND, "program suspend is declared");
 	tap_ok(chip.features & HAL_CFI_FEAT_ERASE_SUSPEND, "erase suspend is declared");
 	tap_ok(chip.features & HAL_CFI_FEAT_PARTITIONS, "read-while-write partitions are declared");
 
 	uint32_t start, size;
 	hal_cfi_block(&chip, fw89_board()->data_start, &start, &size);
-	tap_eq_u32("erase block at the data region", fw89_board()->flash_block, size);
+	/* The C81's 256 KiB data blocks are two erase blocks of its chips each. */
+	tap_eq_u32("erase block at the data region",
+	        FW89_IMAGE_HAS_C81 ? 0x20000 : fw89_board()->flash_block, size);
 	hal_cfi_partition(&chip, fw89_board()->data_start, &start, &size);
 	tap_eq_u32("data region starts a partition", fw89_board()->data_start, start);
 	static const uint32_t apps[FW89_FLASH_APPS_COUNT][2] = FW89_FLASH_APPS_SPANS;
@@ -130,9 +136,9 @@ static void test_program(uint32_t blk, uint32_t blk_size) {
 
 	a = blk + 4 * BUFFER - 6;
 	tap_eq_u32("program across buffer boundaries", 0,
-	        (uint32_t)hal_cfi_program(&chip, a, pattern, 2 * BUFFER + 10));
-	tap_ok(equal(a, pattern, 2 * BUFFER + 10), "program across buffer boundaries reads back");
-	tap_ok(*w16(a - 2) == 0xFFFF && *w16(a + 2 * BUFFER + 10) == 0xFFFF,
+	        (uint32_t)hal_cfi_program(&chip, a, pattern, sizeof(pattern)));
+	tap_ok(equal(a, pattern, sizeof(pattern)), "program across buffer boundaries reads back");
+	tap_ok(*w16(a - 2) == 0xFFFF && *w16(a + sizeof(pattern)) == 0xFFFF,
 	        "program leaves its neighbours blank");
 
 	a = blk + 8 * BUFFER;
@@ -155,6 +161,107 @@ static void test_program(uint32_t blk, uint32_t blk_size) {
 
 	tap_diag("emulated times: erase %lu us, word %lu us, full buffer %lu us",
 	        (unsigned long)erase_us, (unsigned long)word_us, (unsigned long)buffer_us);
+}
+
+#define SHOT VIC_GPTU0_SRC6_IRQ
+#define FPI2_MHZ 26u
+
+static volatile uint32_t shot_us;
+
+static void shot(int irq, void *arg) {
+	(void)irq;
+	(void)arg;
+	shot_us = hal_stm_us();
+	GPTU_SRC(GPTU0, 6) = MOD_SRC_CLRR | MOD_SRC_SRE;
+	GPTU_T012RUN(GPTU0) = GPTU_T012RUN_T2ACLRR;
+}
+
+static uint32_t arm_shot(uint32_t us) {
+	GPTU_T2(GPTU0) = 0u - FPI2_MHZ * us;
+	shot_us = 0;
+	uint32_t start = hal_stm_us();
+	GPTU_T012RUN(GPTU0) = GPTU_T012RUN_T2ASETR;
+	return start;
+}
+
+static int finish_program(int r) {
+	while (r == 1) {
+		do {
+			r = hal_cfi_program_poll();
+		} while (r == 1);
+		if (!r)
+			r = hal_cfi_program_next();
+	}
+	return r;
+}
+
+/* The data region starts a partition. Read from its next block while a write to the
+ * first one is suspended. Capture the interrupt before resuming the program. */
+static void test_interrupted_read(uint32_t blk) {
+	static uint8_t reference[512];
+	uint32_t addr = blk + 80 * BUFFER, other = blk + fw89_board()->flash_block;
+	bool correct = false, served = false;
+	memcpy(reference, (const void *)other, sizeof(reference));
+	int r = hal_cfi_program_start(&chip, addr, pattern, BUFFER);
+	if (r == 1 && hal_cfi_program_access(other, sizeof(reference), true) == HAL_CFI_SUSPENDED) {
+		arm_shot(5);
+		correct = equal(other, reference, sizeof(reference));
+		served = shot_us != 0;
+		hal_cfi_program_resume();
+	}
+	r = finish_program(r);
+	tap_ok(correct, "a suspended program allows a read of another block");
+	tap_ok(served, "the interrupt ran before the reader resumed the program");
+	tap_ok(!r && equal(addr, pattern, BUFFER), "the resumed buffer reads back");
+}
+
+/* An interrupt during a buffer's load is served within it, and the data still arrives whole
+ * (nor-flash.md fact 39). Buffers of 32 words are too short to break off. */
+static void test_load_interrupted(uint32_t blk, bool stepped) {
+	uint32_t longest, before, restarts, a = blk + (stepped ? 48 : 16) * BUFFER;
+	uint32_t armed = 0, shots = 0, worst = 0, total = 0;
+
+	GPTU_CLC(GPTU0) = 1 << MOD_CLC_RMC_SHIFT;
+	GPTU_T012RUN(GPTU0) = GPTU_T012RUN_T2ACLRR | GPTU_T012RUN_T2BCLRR;
+	GPTU_T2CON(GPTU0) = 0;
+	GPTU_SRSEL(GPTU0) = GPTU_SRSEL_SSR6_OUV_T2A;
+	GPTU_SRC(GPTU0, 6) = MOD_SRC_CLRR | MOD_SRC_SRE;
+	hal_irq_attach(SHOT, shot, NULL);
+	hal_irq_enable(SHOT);
+	hal_cfi_load_stats(&longest, &before);
+	/* The verify and the command come first: shots from early to late, one of them in the load. */
+	for (uint32_t us = 5; us <= 400; us += 15) {
+		armed++;
+		uint32_t start = arm_shot(us);
+		int ret = stepped ? finish_program(hal_cfi_program_start(&chip, a, pattern, BUFFER))
+		                  : hal_cfi_program(&chip, a, pattern, BUFFER);
+		total += hal_stm_us() - start;
+		if (shot_us) {
+			uint32_t elapsed = shot_us - start;
+			if (elapsed > us + worst)
+				worst = elapsed - us;
+			shots++;
+		}
+		if (ret || !equal(a, pattern, BUFFER)) {
+			tap_ok(false, "a shot after %lu us: program %d", (unsigned long)us, ret);
+			break;
+		}
+		a += BUFFER;
+	}
+	hal_cfi_load_stats(&longest, &restarts);
+	if (stepped)
+		test_interrupted_read(blk);
+	GPTU_T012RUN(GPTU0) = GPTU_T012RUN_T2ACLRR;
+	hal_irq_disable(SHOT);
+	hal_irq_attach(SHOT, NULL, NULL);
+	tap_eq_u32("timer interrupts served while programming", armed, shots);
+	tap_ok(BUFFER == 64 ? restarts == before : restarts > before,
+	        "a waiting interrupt breaks off the load");
+	tap_diag("emulated %s: %lu us writing, %lu IRQs, longest delay %lu us",
+	        stepped ? "stepped" : "synchronous", (unsigned long)total, (unsigned long)shots,
+	        (unsigned long)worst);
+	tap_diag("emulated: longest load with IRQ off %lu us, %lu broken off", (unsigned long)longest,
+	        (unsigned long)(restarts - before));
 }
 
 static void test_errors(uint32_t blk) {
@@ -182,11 +289,39 @@ static void test_errors(uint32_t blk) {
 	tap_eq_u32("the block reads array data again", 0, *w16(blk + 8 * BUFFER));
 }
 
+static void test_nested(uint32_t blk, uint32_t size) {
+	uint32_t addr = blk + size, other = addr + size;
+	uint16_t reference = *w16(other);
+	tap_eq_u32("unlock the second block during erase suspend", 0,
+	        (uint32_t)hal_cfi_unlock(&chip, addr));
+	int r = hal_cfi_program_start(&chip, addr, pattern, BUFFER);
+	/* Serial output takes longer than the program. Collect both results before reporting. */
+	bool copied = false, excluded = false;
+	if (r == 1) {
+		excluded = hal_cfi_program_access(blk, 2, true) == HAL_CFI_WAIT &&
+		           hal_cfi_program_access(addr, 2, true) == HAL_CFI_WAIT;
+		if (hal_cfi_program_access(other, 2, true) == HAL_CFI_SUSPENDED) {
+			copied = *w16(other) == reference;
+			hal_cfi_program_resume();
+		}
+	}
+	r = finish_program(r);
+	tap_ok(excluded, "both busy blocks are excluded");
+	tap_ok(copied, "a nested program suspends for a third block");
+	tap_ok(!r && equal(addr, pattern, BUFFER), "program verified with erase still suspended");
+	tap_eq_u32("relock before resuming erase", 0, (uint32_t)hal_cfi_lock(&chip, addr));
+}
+
 static void test_suspend(uint32_t blk, uint32_t blk_size) {
+	bool nested = chip.program_in_erase && blank(blk + blk_size, blk_size);
+	if (!nested)
+		tap_diag("nested write unavailable, PRI permission %u", chip.program_in_erase);
 	tap_eq_u32("erase start", 0, (uint32_t)hal_cfi_erase_start(&chip, blk));
 	int s = hal_cfi_suspend(&chip, blk);
 	if (s == 1) {
 		tap_ok(true, "erase suspends");
+		if (nested)
+			test_nested(blk, blk_size);
 		tap_eq_u32("resume", 0, (uint32_t)hal_cfi_resume(&chip, blk));
 	} else {
 		tap_eq_u32("suspend after the erase finished reports no error", 0, (uint32_t)s);
@@ -200,6 +335,13 @@ static void test_suspend(uint32_t blk, uint32_t blk_size) {
 	}
 	tap_eq_u32("erase completes", 0, (uint32_t)r);
 	tap_ok(blank(blk, blk_size), "erased block reads 0xFF after suspend and resume");
+	if (!r && s == 1 && nested) {
+		uint32_t addr = blk + blk_size;
+		tap_ok(equal(addr, pattern, BUFFER), "resumed erase preserved the nested write");
+		tap_eq_u32("unlock for cleanup", 0, (uint32_t)hal_cfi_unlock(&chip, addr));
+		tap_eq_u32("erase the second block", 0, (uint32_t)hal_cfi_erase(&chip, addr));
+		tap_eq_u32("restore the second block lock", 0, (uint32_t)hal_cfi_lock(&chip, addr));
+	}
 }
 
 static void test_cleanup(uint32_t blk) {
@@ -207,7 +349,7 @@ static void test_cleanup(uint32_t blk) {
 	tap_eq_u32("block is locked again", 1, (uint32_t)hal_cfi_lock_state(&chip, blk));
 }
 
-#if FW89_IMAGE_HAS_S75
+#if FW89_IMAGE_HAS_S75 || FW89_IMAGE_HAS_C81
 static void test_second_chip(void) {
 	struct hal_cfi_chip c2;
 	tap_eq_u32("probe of the second chip", 0, (uint32_t)hal_cfi_probe(0xA2000000u, &c2));
@@ -236,6 +378,8 @@ static void test_second_chip(void) {
 HALTEST_SUITE(cfi) {
 	test_probe();
 	uint32_t blk = fw89_board()->data_start;
+	tap_ok(!hal_cfi_writable(blk, 2), "the data region is closed until it is opened");
+	tap_eq_u32("open the data region", 0, (uint32_t)hal_cfi_data_open(blk));
 	uint32_t before = *(volatile uint32_t *)(blk - 4);
 	if (!blank(blk, fw89_board()->flash_block)) {
 		tap_skip("cfi write tests", "the first data block is not blank");
@@ -243,11 +387,13 @@ HALTEST_SUITE(cfi) {
 	}
 	test_locks(blk);
 	test_program(blk, fw89_board()->flash_block);
+	test_load_interrupted(blk, false);
+	test_load_interrupted(blk, true);
 	test_errors(blk);
 	test_suspend(blk, fw89_board()->flash_block);
 	test_cleanup(blk);
 	tap_eq_u32("the block below is unchanged", before, *(volatile uint32_t *)(blk - 4));
-#if FW89_IMAGE_HAS_S75
+#if FW89_IMAGE_HAS_S75 || FW89_IMAGE_HAS_C81
 	test_second_chip();
 #endif
 }

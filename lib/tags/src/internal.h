@@ -134,6 +134,7 @@ void mpeg_parse(struct ctx *c, uint64_t off);
 void adif_parse(struct ctx *c, uint64_t off);
 void amr_parse(struct ctx *c, uint64_t off);
 void midi_parse(struct ctx *c, uint64_t off);
+void srt_parse(struct ctx *c, uint64_t off);
 
 /* Vorbis comments: a reader over either a contiguous range (FLAC) or an Ogg packet. */
 struct vc_reader {
@@ -150,8 +151,8 @@ struct vc_reader {
 size_t vc_read(struct vc_reader *r, void *dst, size_t n);
 bool vc_skip(struct vc_reader *r, uint64_t n);
 void vorbis_comments_parse(struct vc_reader *r);
-/* Parses a FLAC picture header from a byte reader; used for the FLAC block and base64 data. */
-bool flac_picture_header(const uint8_t *h, size_t n, uint32_t *type, char *mime, size_t mime_cap,
-        uint32_t *header_len, uint32_t *data_len);
+
+/* By ADTS sampling_frequency_index; 0 for the reserved ones (frame.c). */
+extern const uint32_t tags_adts_rates[16];
 
 #endif

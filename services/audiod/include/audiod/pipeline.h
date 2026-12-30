@@ -37,13 +37,13 @@ struct audiod_resampler {
 	unsigned int in_rate, out_rate, channels;
 	int16_t *tmp; /* mono resampler output before upmixing */
 	size_t tmp_frames;
-	struct audiod_mono_rs *fast; /* instead of st (audiod_resampler_init_mono()) */
+	struct audiod_mono_rs *fast; /* instead of st (audiod_resampler_init_mono(), _short()) */
 };
 
 int audiod_resampler_init(struct audiod_resampler *r, unsigned int in_rate, unsigned int channels,
         unsigned int out_rate);
 /*
- * For a mono output below the source rate (SGOLD's 16 kHz speaker): a polyphase table with one
+ * For mono downsampling and 8/16 kHz speech to 44.1 kHz: a polyphase table with one
  * phase per output position, where SpeexDSP interpolates between phases at four times the work
  * (doc/audiod.md "SGOLD's speaker"). limited: the source has nothing above out_rate / 2
  * (dec_set_mono()), so the filter only has to reject images and is short. Other rate pairs get
@@ -51,6 +51,12 @@ int audiod_resampler_init(struct audiod_resampler *r, unsigned int in_rate, unsi
  */
 int audiod_resampler_init_mono(
         struct audiod_resampler *r, unsigned int in_rate, unsigned int out_rate, bool limited);
+/*
+ * Mono or stereo through such a table with 32 taps, for a CPU without room for SpeexDSP: half its
+ * taps, each row read once for both channels (doc/audiod.md "Resampler").
+ */
+int audiod_resampler_init_short(struct audiod_resampler *r, unsigned int in_rate,
+        unsigned int channels, unsigned int out_rate);
 /* Each channel has 63 history samples before count new inputs. Process
  * whole groups of phases outputs with 64 taps per phase and return the
  * number of input samples consumed. The ARM handles any remainder. */
@@ -139,6 +145,8 @@ void audiod_beep_mix(struct audiod_beep_gen *b, int16_t *frames, size_t n);
 /* Total length of a beep in ms. */
 unsigned int audiod_beep_ms(unsigned int id);
 /* A beep's parts (id without its level), NULL for an unknown one. */
+/* A ringtone's id for the calls above (enum audiod_ring_tone). */
+#define AUDIOD_BEEP_RING(tone) (AUDIOD_BEEPS + (tone))
 const struct audiod_beep_part *audiod_beep_parts(unsigned int id, unsigned int *n);
 
 #ifdef __cplusplus

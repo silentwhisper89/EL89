@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 enum bt_state {
 	BT_OFF,
@@ -18,7 +19,7 @@ struct bt_device {
 };
 
 enum bt_profile {
-	BT_JOIN, BT_BROWSE, BT_WRITE, BT_LOCAL, BT_REVERSE, BT_GAMEPAD, BT_AUDIO, BT_HEADPHONES
+	BT_JOIN, BT_BROWSE, BT_WRITE, BT_LOCAL, BT_REVERSE, BT_GAMEPAD, BT_AUDIO, BT_HEADPHONES, BT_SPEAKER = 12
 };
 
 enum bt_ssh_action {
@@ -69,7 +70,18 @@ int bluetooth_connect(const char *address, const char *pin);
 int bluetooth_share(const char *address, const char *pin, unsigned mode);
 int bluetooth_disconnect(void);
 void bluetooth_restore(void);
+/* Pages the absent peers now, not at the end of their long back-off. Any thread. */
+void bluetooth_screen_on(void);
 void bluetooth_shutdown(void);
+
+/* The apps store's library lookup (sdk/src/store.c), for the SSH server in the ssh package: open maps
+ * library NAME and resolves N names into ADDRS, 0 or -errno (-ENOPKG: not installed). */
+struct bluetooth_library_ops {
+	int (*open)(const char *name, const char *const *names, unsigned n, void **addrs,
+	        const void **handle);
+	void (*close)(const void *handle);
+};
+void bluetooth_set_library_ops(const struct bluetooth_library_ops *ops);
 
 /* NULL stops the server. */
 int bluetooth_ssh(const char *password);
@@ -82,8 +94,10 @@ unsigned bluetooth_bonds(char *out, unsigned capacity);
 
 #define BT_PROFILES 9
 #define BT_PUSH 10
+/* Answers an incoming connection: it may send files this once, nothing else. */
+#define BT_RECEIVE 11
 
-/* Additional reported capabilities outside the eight selectable profiles. */
+/* Additional reported capabilities outside the selectable profiles. */
 #define BT_HAS_PUSH (1u << 8)
 #define BT_NO_PUSH (1u << 9)
 
@@ -104,6 +118,7 @@ struct bluetooth_details {
 	union {
 		unsigned seconds;       /* Listening countdown */
 		unsigned get_percent;   /* Connected file server, 0 when idle */
+		unsigned kbps;          /* Connected audio, 0 when unknown */
 	};
 	unsigned rate;
 	bool aac;
@@ -126,6 +141,26 @@ int bluetooth_local(char name[64], const char *set, int visible);
 int bluetooth_options(const char *address, int codec);
 
 bool bluetooth_paired_event(char peer[18]);
+
+/* System UI only: the files that peers send. */
+#define BT_INBOX_LOST      (-1) /* the link ended, or the peer broke off */
+#define BT_INBOX_NO_SPACE  (-2)
+#define BT_INBOX_ABORTED   (-3) /* by the peer */
+#define BT_INBOX_UNSAVED   (-4) /* the card or the phone didn't take it */
+#define BT_INBOX_CANCELLED (-5) /* by the user: not counted as failed */
+
+struct bluetooth_inbox {
+	bool active;               /* a file arrives */
+	uint32_t got, length;      /* its bytes; LENGTH 0: the peer didn't say */
+	uint32_t received, failed; /* files, since the phone started */
+	int why;                   /* of the last one that failed */
+	char name[124];            /* what arrives, or arrived last */
+	char lost[124];            /* the last one that failed */
+	char path[176];            /* the last one received */
+};
+void bluetooth_inbox(struct bluetooth_inbox *out);
+/* Refuses the file that arrives, and the others of the peer's session. */
+void bluetooth_inbox_cancel(void);
 
 int bluetooth_mode(const char *address, int mode);
 

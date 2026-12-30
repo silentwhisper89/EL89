@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
 # apps/settings: the phone's settings (doc/ui/README.md, "Settings"). About is apps/about.
-fw89_app(settings settings.c datetime.c bluetooth.c)
+set(phone phone.c network.c)
+if(FW89_SGOLD_FULL AND NOT FW89_TELEPHONY)
+	set(phone) # no GSM
+endif()
+fw89_app(settings ${phone})

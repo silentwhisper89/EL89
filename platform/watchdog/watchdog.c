@@ -4,9 +4,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include <hal/os.h>
 #include <hal/wdt.h>
+#include <platform/logs.h>
 #include <platform/watchdog.h>
 
 struct client {
@@ -17,12 +19,13 @@ struct client {
 	bool used;
 	volatile bool idle;
 	const struct watchdog_source *src;
+	int thread;
 	uint64_t pending_us; /* a check found input waiting, the beat not given since */
 	uint64_t pinged_us;  /* a ping sent, the beat not given since */
 };
 
 static struct client clients[WATCHDOG_MAX_CLIENTS];
-static volatile bool stopped;
+static volatile bool stopped, shut_down;
 static uint64_t renewed_us;
 
 int watchdog_register(const char *name, uint32_t timeout_ms) {
@@ -31,7 +34,7 @@ int watchdog_register(const char *name, uint32_t timeout_ms) {
 
 	for (int i = 0; i < WATCHDOG_MAX_CLIENTS; i++) {
 		if (!clients[i].used) {
-			clients[i] = (struct client){.name = name, .timeout_ms = timeout_ms,
+			clients[i] = (struct client){.name = name, .thread = hal_os_thread_id(), .timeout_ms = timeout_ms,
 			                             .last_us = hal_time_us(), .used = true};
 			id = i;
 			break;
@@ -100,17 +103,27 @@ void watchdog_reset_longest(void) {
 
 void watchdog_shutdown(void) {
 	hal_irqstate_t irq = hal_irq_save();
+	if (!stopped)
+		shut_down = true;
 	stopped = true;
 	hal_pmic_wdt_stop();
 	hal_irq_restore(irq);
 }
 
+bool watchdog_shut_down(void) {
+	return shut_down;
+}
+
 /* The log line names the thread and the cause: "missed its heartbeat", or for an idle client
    ": event not handled" / ": no answer to ping". */
-static bool hang(const char *name, const char *what, uint64_t ms) {
-	hal_pmic_wdt_stop();
+static bool hang(const struct client *c, const char *what, uint64_t ms) {
+	static char line[80]; /* the watchdog's stack is small */
+
 	stopped = true;
-	hal_log(HAL_LOG_ERR, "wdt: %s%s for %u ms, switching off", name, what, (unsigned int)ms);
+	snprintf(line, sizeof(line), "%s%s for %u ms", c->name, what, (unsigned int)ms);
+	platform_hang_report(PLATFORM_HANG_CLIENT, line, c->thread, NULL);
+	hal_pmic_wdt_stop();
+	hal_log(HAL_LOG_ERR, "wdt: %s, switching off", line);
 	return false;
 }
 
@@ -120,7 +133,7 @@ static bool idle_check(struct client *cl, const struct client *c, uint64_t now) 
 
 	if (c->pinged_us > c->last_us) {
 		if (now - c->pinged_us > (uint64_t)WATCHDOG_LEASE_MS * 1000u)
-			return hang(c->name, ": no answer to ping", (now - c->pinged_us) / 1000u);
+			return hang(c, ": no answer to ping", (now - c->pinged_us) / 1000u);
 	} else if (src->ping && now - c->last_us >= (uint64_t)WATCHDOG_PING_MS * 1000u) {
 		cl->pinged_us = now;
 		src->ping(src->ctx);
@@ -129,7 +142,7 @@ static bool idle_check(struct client *cl, const struct client *c, uint64_t now) 
 	if (c->pending_us > c->last_us) {
 		if (now - c->pending_us >= (uint64_t)WATCHDOG_EVENT_MS * 1000u) {
 			if (src->pending && src->pending(src->ctx))
-				return hang(c->name, ": event not handled", (now - c->pending_us) / 1000u);
+				return hang(c, ": event not handled", (now - c->pending_us) / 1000u);
 			cl->pending_us = 0;
 		}
 	} else if (src->pending && src->pending(src->ctx)) {
@@ -158,7 +171,7 @@ bool watchdog_check(void) {
 			continue;
 		}
 		if (now - c.last_us > (uint64_t)c.timeout_ms * 1000u)
-			return hang(c.name, " missed its heartbeat", (now - c.last_us) / 1000u);
+			return hang(&c, " missed its heartbeat", (now - c.last_us) / 1000u);
 	}
 	if (!hal_pmic_wdt_lease(WATCHDOG_LEASE_MS * 1000u)) {
 		stopped = true;

@@ -11,9 +11,10 @@ requires that hal_cfi_sgold_disk stores nothing: FW89's disk runs hold the
 running stock firmware.
 
 A RAM-boot image programs and erases the phone's own FFS volumes and nothing else (doc/ramboot.md,
-D38 amended 2026-12-11), but for the E71's one EEFULL field (D130 amended 2026-12-18): programs
-only, inside the window hal_cfi_eeprom_window() opens on one record, which hal_cfi_writable
-checks first. tools/fw89.py build --ram and os/bare/build.sh run this after the link.
+D38), but for two EEFULL fields, block 5436 +0x12, 2 bytes (D130), and block 5439 +0x34, 16 bytes
+(D137): programs only, inside the window hal_cfi_eeprom_window() opens on one record, which
+hal_cfi_writable checks first. tools/fw89.py build --ram and os/bare/build.sh run this after the
+link.
 
 An image with the NOR driver (hal/src/cfi) must route every flash write through hal_cfi_put,
 which checks the address against hal_cfi_writable (the board file's [[stock_ffs]]) before it
@@ -27,7 +28,7 @@ check proves:
   the boot's EBU set-up (EBU_USERS) names an EBU window register (ADDRSEL, BUSCON, BUSAP), so
   nothing else can lift a write protection. The compiler forms those addresses arithmetically,
   so this is checked in the sources FW89 builds from, not in the disassembly.
-With the AMD command set (hal/src/cfi/cfi_amd.c, the functions cfi_amd_*), also:
+With the AMD command set (cfi_amd_* and libnor), also:
 - hal_cfi_put calls cfi_amd_allowed, the check of each AMD cycle against the program, erase,
   reset and identification sequences, before its store, and cfi_amd_allowed calls
   hal_cfi_writable;
@@ -35,19 +36,18 @@ With the AMD command set (hal/src/cfi/cfi_amd.c, the functions cfi_amd_*), also:
   hal_cfi_put: the AMD sequences reach the flash through hal_cfi_put only.
 An image without the driver (the bare payload) must hold no flash writer at all.
 
-One more routine may send flash commands: hal_boot_flash_id (hal/src/boot/flash_id.S), the
-read-only ID probe that D38's amendment of 2026-12-10 allows. Its disassembly must store nothing
-but CFI Query (0x98), Read Identifier (0x90), Read Array (0xFF), and AMD's unlock cycles (0xAA,
-0x55) and Reset (0xF0): every store a strh directly after the mov of one of them into the stored
-register, the two unlock cycles only as AA, 55, 90 in a row without a branch or condition (AMD's
-autoselect), no other store, no call, no branch out of the routine and no other instruction than
-the probe needs. Any program, erase, lock or configuration command in it, or anything the check
-can't prove to be one of these, fails.
+One more routine may send flash commands: hal_boot_flash_id (hal/src/boot/flash_id.S), the read-only
+ID probe that D38 allows. Its disassembly must store nothing but CFI Query (0x98), Read Identifier
+(0x90), Read Array (0xFF), and AMD's unlock cycles (0xAA, 0x55) and Reset (0xF0): every store a strh
+directly after the mov of one of them into the stored register, the two unlock cycles only as AA,
+55, 90 in a row without a branch or condition (AMD's autoselect), no other store, no call, no branch
+out of the routine and no other instruction than the probe needs. Any program, erase, lock or
+configuration command in it, or anything the check can't prove to be one of these, fails.
 
-And one more: hal_boot_flash_otp (hal/src/boot/flash_otp.S), the IMEI's OTP read that D38's
-amendment of 2026-12-11 (the IMEI) allows, checked the same way with its own commands: CFI Query
-(0x98) and Read Array (0xFF) on an Intel/ST die; on an AMD die the unlock cycles only as AA, 55,
-88 (Secured Silicon entry) or AA, 55, 90, 00 (its exit), and 0x88, 0x90 and 0x00 nowhere else.
+And one more: hal_boot_flash_otp (hal/src/boot/flash_otp.S), the IMEI's OTP read that D38 allows,
+checked the same way with its own commands: CFI Query (0x98) and Read Array (0xFF) on an Intel/ST
+die; on an AMD die the unlock cycles only as AA, 55, 88 (Secured Silicon entry) or AA, 55, 90, 00
+(its exit), and 0x88, 0x90 and 0x00 nowhere else.
 """
 
 import re
@@ -91,9 +91,19 @@ DYB_GUARD = 'cfi_amd_dyb_allowed'
 APPS_DYB = 'hal_cfi_apps_dyb'
 APPS_DYB_SCOPE = 'cfi_amd_apps_sector'
 APPS_OPENED = 'cfi_apps_opened'
+# The storage's (flash images only): a sector of the region FW89's own disk has.
+DISK_DYB = 'hal_cfi_disk_dyb'
+DISK_DYB_SCOPE = 'cfi_amd_disk_sector'
+DISK_OPENED = 'cfi_disk_opened'
+# The crash writer's (flash images only, CRASH_WRITER): a sector of EXIT.
+EXIT_DYB = 'cfi_exit_dyb'
 AMD_PREFIX = 'cfi_amd_'
-AMD_SENDERS = ('cfi_amd_id', 'cfi_amd_protected', 'cfi_amd_program_word_start',
-               'cfi_amd_program_buffer_start', 'cfi_amd_erase_start', 'cfi_amd_fail')
+AMD_SENDERS = ('cfi_amd_id', 'cfi_amd_protected', 'amd_program_start',
+               'amd_erase_start', 'cfi_amd_fail')
+LIBNOR_SENDERS = ('intel_program_start', 'intel_program_fill', 'intel_program_abort',
+                  'intel_set_lock', 'intel_erase_start', 'intel_blank_check_start',
+                  'intel_suspend', 'intel_resume', 'amd_suspend', 'amd_resume')
+SENDERS = AMD_SENDERS + LIBNOR_SENDERS
 # What hal_cfi_writable allows in a RAM boot: the board file's [[stock_ffs]] (tools/boardgen), in
 # the descriptor fw89_board() returns.
 STOCK_FFS = 'fw89_board'
@@ -110,13 +120,13 @@ EBU_WINDOW_RE = re.compile(r'\bEBU_(?:ADDRSEL|BUSCON|BUSAP)\w*'
 # window write-protected) and the flash image's boot head, which moves the SDRAM window.
 EBU_USERS = {'hal/src/cfi/cfi_bus.c', 'hal/src/boot/ebu.c', 'hal/src/boot/head.S'}
 
-# The read-only ID probe (D38, amended 2026-12-10) and the only commands it may send.
+# The read-only ID probe (D38) and the only commands it may send.
 ID_PROBE = 'hal_boot_flash_id'
 ID_COMMANDS = {0x98: 'CFI Query', 0x90: 'Read Identifier or AMD Autoselect',
                0xFF: 'Read Array', 0xAA: 'AMD unlock', 0x55: 'AMD unlock', 0xF0: 'AMD Reset'}
 # The AMD unlock cycles, allowed only as the start of AA, 55, 90 (autoselect).
 UNLOCK_SEQUENCE = (0xAA, 0x55, 0x90)
-# The IMEI's OTP read (D38, amended 2026-12-11, the IMEI): its commands and sequences, and the
+# The IMEI's OTP read (D38, the IMEI): its commands and sequences, and the
 # commands it may send only inside one of them.
 OTP_READ = 'hal_boot_flash_otp'
 OTP_COMMANDS = {0x98: 'CFI Query', 0xFF: 'Read Array', 0xAA: 'AMD unlock', 0x55: 'AMD unlock',
@@ -300,7 +310,8 @@ def constants(lines):
             yield int(n, 0) & 0xFFFFFFFF
 
 
-LITERAL_LOAD = re.compile(r'\bldr\w*\s+\w+, \[pc, #-?\d+\]\s+@\s*(?:0x)?([0-9a-f]+)')
+# objdump omits a zero PC offset and puts Thumb literal destinations in parentheses.
+LITERAL_LOAD = re.compile(r'\bldr\w*\s+\w+, \[pc(?:, #-?\d+)?\]\s+@\s*\(?(?:0x)?([0-9a-f]+)')
 
 
 def literals(lines):
@@ -350,7 +361,7 @@ def check_guard(funcs, addresses):
     return errors
 
 
-def check_amd(funcs, addresses, *, s66=False):
+def check_amd(funcs, addresses, stock=STOCK_FFS):
     """The AMD command set: hal_cfi_put checks each cycle with cfi_amd_allowed before its store,
     which asks hal_cfi_writable; no cfi_amd_* function stores a halfword, and those that send
     commands call hal_cfi_put."""
@@ -364,31 +375,31 @@ def check_amd(funcs, addresses, *, s66=False):
         errors.append(f'{GUARD[0]}: stores before it calls {AMD_GUARD}')
     if not references(funcs.get(AMD_GUARD, []), (GUARD[1], addresses.get(GUARD[1], -1))):
         errors.append(f'{AMD_GUARD}: does not call {GUARD[1]}')
-    if s66:
-        errors += [f'S66 must not include {n}' for n in (DYB_CLEAR, APPS_DYB) if n in funcs]
-    else:
-        senders = [(DYB_CLEAR, DYB_SCOPE, STOCK_FFS)]
-        if APPS_DYB in funcs:
-            senders.append((APPS_DYB, APPS_DYB_SCOPE, APPS_OPENED))
-        calls = [(AMD_GUARD, DYB_GUARD)]
-        for sender, scope, region in senders:
-            calls += [(sender, scope), (scope, region), (scope, GUARD[1]),
-                      (sender, GUARD[0]), (sender, 'cfi_amd_protected')]
-        for caller, target in calls:
-            if not references(funcs.get(caller, []), (target, addresses.get(target, -1))):
-                errors.append(f'{caller}: does not call {target}')
-        for sender, scope, _ in senders:
-            lines = funcs.get(sender, [])
-            checks = references(lines, (scope, addresses.get(scope, -1)))
-            writes = references(lines, (GUARD[0], addresses.get(GUARD[0], -1)))
-            if checks and writes and checks[0] > writes[0]:
-                errors.append(f'{sender}: sends commands before {scope}')
+    senders = [(DYB_CLEAR, DYB_SCOPE, stock)]
+    if APPS_DYB in funcs:
+        senders.append((APPS_DYB, APPS_DYB_SCOPE, APPS_OPENED))
+    if DISK_DYB in funcs:
+        senders.append((DISK_DYB, DISK_DYB_SCOPE, DISK_OPENED))
+    calls = [(AMD_GUARD, DYB_GUARD)]
+    for sender, scope, region in senders:
+        calls += [(sender, scope), (scope, region), (scope, GUARD[1]),
+                  (sender, GUARD[0]), (sender, 'cfi_amd_protected')]
+    for caller, target in calls:
+        if not references(funcs.get(caller, []), (target, addresses.get(target, -1))):
+            errors.append(f'{caller}: does not call {target}')
+    for sender, scope, _ in senders:
+        lines = funcs.get(sender, [])
+        checks = references(lines, (scope, addresses.get(scope, -1)))
+        writes = references(lines, (GUARD[0], addresses.get(GUARD[0], -1)))
+        if checks and writes and checks[0] > writes[0]:
+            errors.append(f'{sender}: sends commands before {scope}')
     for name in sorted(n for n in funcs
-                       if n.startswith(AMD_PREFIX) or n in (DYB_CLEAR, APPS_DYB)):
+                       if n.startswith(AMD_PREFIX) or n in SENDERS
+                       or n in (DYB_CLEAR, APPS_DYB, DISK_DYB)):
         lines = funcs[name]
         for i in halfword_stores(lines):
             errors.append(f'{name}: stores a halfword ({lines[i].strip()}); only {GUARD[0]} may')
-        if name in AMD_SENDERS and not references(lines, (GUARD[0], addresses.get(GUARD[0], -1))):
+        if name in SENDERS and not references(lines, (GUARD[0], addresses.get(GUARD[0], -1))):
             errors.append(f'{name}: sends commands without {GUARD[0]}')
     missing = [n for n in AMD_SENDERS if n not in funcs]
     if missing:
@@ -419,13 +430,15 @@ def check_ebu_users(root=ROOT, *, s66_full=False, linked=()):  # s66_full: any S
 
 
 def addresses_of(elf, names):
-    out = subprocess.run(['arm-none-eabi-nm', '--defined-only', str(elf)], check=True,
+    # Interworking long calls load the function pointer, including the Thumb bit.
+    # nm strips it. Use the exact ELF value so a wrong instruction set still fails.
+    out = subprocess.run(['arm-none-eabi-readelf', '-Ws', str(elf)], check=True,
                          capture_output=True, text=True).stdout
     found = {}
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[2] in names:
-            found[parts[2]] = int(parts[0], 16)
+        if len(parts) == 8 and parts[6] != 'UND' and parts[7] in names:
+            found[parts[7]] = int(parts[1], 16)
     return found
 
 
@@ -442,7 +455,7 @@ def check(elf, *, sgold_flash=False, s66_full=False, s66_ram=False):
             if not all(g in names for g in GUARD):
                 errors.append('expected guarded S66 filesystem writer')
             entry = addresses_of(elf, ('__start', 'fw89_sgold_storage'))
-            if entry.get('__start') != 0xA0080110 or 'fw89_sgold_storage' not in entry:
+            if entry.get('__start') != 0xA0840100 or 'fw89_sgold_storage' not in entry:
                 errors.append('expected S66 stock-boot application')
         else:
             errors += [f'{name}: storage access forbidden in SGOLD diagnostic' for name in names
@@ -462,10 +475,11 @@ def check(elf, *, sgold_flash=False, s66_full=False, s66_ram=False):
         bounds = S66_FFS if s66_full or s66_ram else STOCK_FFS
         addresses = addresses_of(elf, GUARD + (bounds, AMD_GUARD, DYB_SCOPE, DYB_GUARD,
                                                  APPS_DYB_SCOPE, APPS_OPENED,
+                                                 DISK_DYB_SCOPE, DISK_OPENED,
                                                  'cfi_amd_protected', '_sramfunc', '_eramfunc'))
         errors += check_guard(funcs, {k: addresses.get(k, -1) for k in GUARD})
         if AMD_GUARD in names:
-            errors += check_amd(funcs, addresses, s66=s66_full or s66_ram)
+            errors += check_amd(funcs, addresses, bounds)
         if not references(funcs.get(GUARD[1], []), (bounds, addresses.get(bounds, -1))):
             errors.append(f'{GUARD[1]}: does not ask {bounds}() for the stock FFS volumes')
         if s66_ram:

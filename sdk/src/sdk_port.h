@@ -44,9 +44,29 @@ fw89_el sdk_ui_frame(fw89_screen *s, fw89_el parent, unsigned flags, const uint3
    it (0); -EINVAL. UI thread. */
 int sdk_ui_frame_refresh(fw89_screen *s, fw89_el el, int x, int y, int w, int h);
 
+/* An event of javad's has come off the bus, before the apps hear of it. UI thread. */
+void sdk_java_event(uint16_t type);
+/* Whether the user sees the Java app: the MIDlet's canvas hears of it. UI thread. */
+void sdk_java_front(bool front);
+
+struct fw89_birthday;
+/* Calls each for every contact with a birthday that is to be reminded of; the year is always 0. 0,
+   or the error of the store. UI thread. */
+int sdk_birthdays(void (*each)(uint32_t id, const struct fw89_birthday *b, void *ctx), void *ctx);
+
 /* Closes the running UI app whose code is module NAME (from a file or the apps area), its screens
    and all, as the switcher's close does; its code goes at the UI's next tick. UI thread. */
 void sdk_ui_close_module(const char *name);
+
+/* Takes packages in memory that nothing runs of out of it, for Java or a video, until enough()
+   says so or none is left, and tells the user. Package KEEP stays; may be NULL. UI thread. */
+void sdk_store_make_room(const char *keep, bool (*enough)(void *ctx), void *ctx);
+
+/* Erase drives with a smaller apps area (D154): starts the store job that closes what is installed
+   and runs, and packs everything installed below LIMIT. 0: follow it with fw89_store_job_get() and
+   fw89_store_job_end(), which says -ENOSPC when it doesn't fit (nothing is lost then); 1: nothing
+   to do; or a negative errno. UI thread. */
+int sdk_store_evacuate(uint32_t limit);
 
 /* Drop a pending store dialog before its screen or app code goes away. */
 void sdk_store_screen_closed(fw89_screen *s);
@@ -60,6 +80,8 @@ struct bus *sdk_port_bus(void);
 void sdk_port_set_dirs(const char *settings_dir, const char *apps_dir);
 const char *sdk_port_settings_dir(void);
 const char *sdk_port_apps_dir(void);
+/* The commit this image was built from, and the day in *DATE (ui/sdk/build.c). */
+const char *sdk_port_build(const char **date);
 
 /* mediad announced a new library: the index is opened again before its next use (media.c). */
 void sdk_media_library_changed(void);
@@ -72,12 +94,36 @@ struct audiod_status;
 struct fw89_playback;
 /* audiod's state as the SDK reports it (audio.c), for the UI's playback events. */
 void sdk_audio_from_status(const struct audiod_status *st, struct fw89_playback *out);
+/* An error event of audiod's for the file played or the output, and the error to report while its
+   status is at TRACK: 0 once a later track opened. */
+void sdk_audio_error_heard(uint32_t track, int32_t error);
+int32_t sdk_audio_error_at(uint32_t track);
+/* What the phone's player does, for the status bar: p's state while audiod's track is the queue's
+   (queue: mediad's enum fw89_play_state) or fw89_audio_open()'s, else FW89_PLAY_STOPPED: a MIDlet's
+   sound is not the user's music. */
+uint8_t sdk_audio_player_state(const struct fw89_playback *p, uint8_t queue);
+/* The player of the phone that uses this one as its Bluetooth speaker: 1 it plays, 0 it doesn't, -1 the
+   phone's own player is the one that keys go to. p and queue as for sdk_audio_player_state(). */
+int sdk_sender_state(const struct fw89_playback *p, uint8_t queue);
 /* audiod's volume level (0-20) as an SDK step. */
 unsigned sdk_audio_volume_from(unsigned level);
+/* And back. */
+unsigned sdk_audio_volume_to(unsigned step);
+/* How many of the stock's tones audiod can play (AUDIOD_STOCK_TONE). */
+unsigned sdk_audio_stock_tones(void);
+/* A request to powerd and its answer, in req (ui/sdk/sdk_ui.c). 0 or -errno. */
+struct powerd_req;
+int sdk_powerd_call(uint16_t type, struct powerd_req *req);
 /* The volume audiod reported in an event, so fw89_audio_volume() needs no call. */
 void sdk_audio_volume_heard(unsigned level);
 /* A side key must not wait for the service to save the volume. */
 unsigned sdk_audio_volume_step(int delta);
+/* The calls' own level: the new one, and in *levels how many this phone has. */
+unsigned sdk_audio_call_volume_step(int delta, unsigned *levels);
+int sdk_audio_call_volume_reset(void);
+/* Switches the call's loudspeaker and microphone, and gives them as they then are. 0, or a negative
+   errno (-ENOTCONN: audiod knows of no call). */
+int sdk_audio_call_set(bool *speaker, bool *muted);
 /* A request to audiod: 0, a negative errno, or -ENOSYS without audiod. */
 struct audiod_msg;
 int sdk_audio_call(uint16_t type, const struct audiod_msg *m, size_t len, struct audiod_status *st);
@@ -86,7 +132,11 @@ void sdk_audio_set_tones(unsigned level);
 /* A key click at that level, without waiting for audiod: audiod plays it on the phone's own key-click
  * generator where the stock firmware has one (doc/hw/pmic.md fact 42), else as the key beep. */
 void sdk_audio_click(void);
+/* The slider's tone, at the key tones' level. */
+void sdk_audio_slider(bool closed);
 
 /* A request to mediad: 0, a negative errno, or -ENOSYS without mediad. */
 struct mediad_msg;
 int sdk_media_call(uint16_t type, const struct mediad_msg *req, struct mediad_msg *reply);
+/* What fw89_media_now_cached() answers, from an event or a reply with u.now (sdk_ui.c). */
+void sdk_media_now_heard(const struct mediad_msg *m);

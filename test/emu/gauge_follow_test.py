@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """The battery level follows a discharge and agrees with the next start (doc/powerd.md, "Battery
 gauge"; the owner's EL71 on 2026-12-19 showed 52 % for 8 minutes of heavy use, then 24 % at the
-next start). One start of FW89's debug image on a copy of the fullflash; the emulator's battery is
+next start). One start of FW89's image on a copy of the fullflash; the emulator's battery is
 driven through QOM on the phone's clock (/proc/uptime), and as the emulator has no load, the
 screen's sag is set with it: the rested voltage less 10 mV while the screen is lit.
 
@@ -14,7 +14,7 @@ screen's sag is set with it: the rested voltage less 10 mV while the screen is l
 Pass: the level shown ("powerd: battery ... percent=") falls during the session and never rises,
 and the last one is within 10 points of the next start's.
 
-  test/emu/gauge_follow_test.py --board el71|s75|s68 [--name N] [--no-build]
+  test/emu/gauge_follow_test.py --board el71|s75|s68|c81 [--name N] [--no-build]
 """
 import argparse
 import os
@@ -163,7 +163,7 @@ def check(phone, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='instance name (default: gauge-follow-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -171,9 +171,9 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'gauge_follow: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     name = a.name or f'gauge-follow-{a.board}'
     work = out / name
     work.mkdir(exist_ok=True)

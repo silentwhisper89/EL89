@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Audio routing acceptance (T4.6b, D85): FW89's script requests against the stock's script.
+"""Audio routing acceptance (D85): FW89's script requests against the stock's script.
 
-FW89's debug image runs in the emulator with `--trace-io DSP,PMIC --trace-time` and plays:
+FW89's image runs in the emulator with `--trace-io DSP,PMIC --trace-time` and plays:
   - tones through the PCM player ("fw89 tone"), on the loudspeaker: every rate family (32, 44.1
     and 48 kHz) in mono and stereo, and volume changes halfway (up, down, to the mute step);
   - a MIDI file through audiod and the synth (the stock switch-on melody's request: Format
     SSE160 on the loudspeaker);
-  - EL71: the headset tone (--accessory headset-stereo, the play/pause key; the console is gone).
+  - EL71: the headset tone (the play/pause key; the console is gone) on a stereo and on a mono
+    headset, which have routes of their own (doc/hw/audio-scripts.md fact 65).
 For each one the trace's PMIC audio writes (0x40-0x5C) and pipe 1/2 DSP commands are compared
 with tools/audio_scripts.py's simulation of the same requests on the base fullflash's script
-(its Sim, which T4.6c's oracle also uses), as two ordered streams (doc/hw/audio-scripts.md
+(its Sim), as two ordered streams (doc/hw/audio-scripts.md
 fact 26). The player's own commands (DCONF_PCMA with word 2 set, the synth's waves) are left
 out of both. One simulation runs through a session, so the state the stock keeps between
 requests (the ASP rule's last result, JTAB counters 6 and 7) carries over as on the phone.
@@ -18,7 +19,7 @@ requests (the ASP rule's last result, JTAB counters 6 and 7) carries over as on 
 Without a fullflash (FW89_FULLFLASH_<BOARD>) it prints SKIP and exits 0. Nothing it reads or
 prints from the fullflash may be committed; the trace stays in build/run/<name>/.
 
-  test/emu/audio_route_test.py --board el71|s75|s68 [--name N] [--no-build] [--only tones|midi|headset]
+  test/emu/audio_route_test.py --board el71|s75|s68|c81 [--name N] [--no-build] [--only tones|midi|headset]
 """
 import argparse
 import copy
@@ -55,8 +56,8 @@ FREQ = 1000  # inside every loudspeaker graph's passband
 # (rate, channels, step, step halfway or 0)
 TONES = [(32000, 1, 10, 0), (32000, 2, 10, 0), (44100, 1, 10, 0), (44100, 2, 2, 16),
          (48000, 1, 16, 1), (48000, 2, 10, 5)]
-MIDI_CHANNELS = {"el71": 2, "s75": 1, "s68": 1}  # platform/dsp/personality.c, dsp-midi.md fact 6
-ACTION, WIRED, HSET_ST, FORMAT_PCM0, FORMAT_SSE160 = 2, 5, 8, 10, 4
+MIDI_CHANNELS = {"el71": 2, "s75": 1, "s68": 1, "c81": 1}  # platform/dsp/personality.c, dsp-midi.md fact 6
+ACTION, WIRED, HSET_MONO, HSET_ST, FORMAT_PCM0, FORMAT_SSE160 = 2, 5, 7, 8, 10, 4
 SM_VOICE = {32000: 6, 44100: 7, 48000: 8}
 # The PCM player's stop starts with its own DCONF_PCMA on pipe 2 (doc/hw/dsp-audio-el71.md
 # fact 11), which looks like the script's: expected here, before "off".
@@ -83,11 +84,12 @@ class Oracle:
         self.last_zero = False
 
     def sel(self, fmt, rate, channels, step, headset):
+        """headset: False, True (stereo) or HSET_MONO."""
         s = [0] * 15
         s[A.SEL_INDEX['format'] - 1] = fmt
         s[ACTION - 1] = 1 if headset else 0
         if headset:
-            s[WIRED - 1] = HSET_ST
+            s[WIRED - 1] = HSET_ST if headset is True else headset
         s[A.SEL_INDEX['volume'] - 1] = step - 1
         s[A.SEL_INDEX['smvoice'] - 1] = SM_VOICE[rate]
         s[A.SEL_INDEX['samplechn'] - 1] = 1 if channels == 2 else 0
@@ -223,11 +225,11 @@ def midi(board, ses, oracle, check):
     compare('midi', oracle.play(sel, 0), trace_events(ses.trace, t0, ses.mark()), check)
 
 
-def headset(board, flash, base_name, oracle, check):
-    name = base_name + '-hs'
+def headset(board, flash, base_name, kind, oracle, check):
+    name = f'{base_name}-{kind}'
     ses = Session(name)
     run(EMU + ['start', name, '--device', f'siemens-{board}', '--flash', flash, '--gsm', 'off',
-               '--accessory', 'headset-stereo', '--trace-io', 'DSP,PMIC', '--trace-time'])
+               '--accessory', f'headset-{kind}', '--trace-io', 'DSP,PMIC', '--trace-time'])
     try:
         # No console: wait for the boot's PMIC audio set-up, then a quiet second.
         end = emu.PhoneDeadline(name, 120)
@@ -238,10 +240,10 @@ def headset(board, flash, base_name, oracle, check):
         t0 = ses.mark()
         subprocess.run(EMU + ['key', name, play_pause_key(board) + ':1000'], cwd=ROOT)
         emu.phone_sleep(name, 8)
-        # The debug build's headset tone: 440 Hz, 3 s, 44.1 kHz mono at the start step.
+        # The build's headset tone: 440 Hz, 3 s, 44.1 kHz mono at the start step.
         step = 10
-        sel = oracle.sel(FORMAT_PCM0, 44100, 1, step, True)
-        compare("headset tone", oracle.play(sel, 1, 0, PCM_STOP), trace_events(ses.trace, t0, ses.mark()),
+        sel = oracle.sel(FORMAT_PCM0, 44100, 1, step, HSET_MONO if kind == 'mono' else True)
+        compare(f'{kind} headset tone', oracle.play(sel, 1, 0, PCM_STOP), trace_events(ses.trace, t0, ses.mark()),
                 check)
     finally:
         run(EMU + ['stop', name])
@@ -249,7 +251,7 @@ def headset(board, flash, base_name, oracle, check):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 's75', 'c81', 's68', 'c81'))
     p.add_argument('--name', help='emulator instance (default: route-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
     p.add_argument('--only', choices=('tones', 'midi', 'headset'))
@@ -266,15 +268,14 @@ def main():
         if not ok:
             failures.append(what)
 
-    if not a.no_build and run([PY, 'tools/fw89.py', 'build', '--board', board,
-                               '--debug']).returncode != 0:
+    if not a.no_build and run([PY, 'tools/fw89.py', 'build', '--board', board]).returncode != 0:
         sys.exit(f'FAIL {board}: audio-route: the build failed')
     flash = ROOT / 'build/check' / name / 'flash.bin'
     flash.parent.mkdir(parents=True, exist_ok=True)
     data = Path(tempfile.mkdtemp(prefix='route-data-'))
     try:
         (data / 'route_test.mid').write_bytes(test_mid())
-        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
                 '--no-samples', '--out', flash]).returncode != 0:
             sys.exit(f'FAIL {board}: audio-route: the flash failed')
     finally:
@@ -300,7 +301,8 @@ def main():
         finally:
             run(EMU + ['stop', name])
     if a.only in (None, 'headset') and board in PLAY_PAUSE_BOARDS:
-        headset(board, flash, name, oracle, check)
+        for kind in ('stereo', 'mono'):
+            headset(board, flash, name, kind, Oracle(fullflash), check)
     print('FAIL' if failures else 'PASS', f'{board}: audio-route', '; '.join(failures))
     return 1 if failures else 0
 

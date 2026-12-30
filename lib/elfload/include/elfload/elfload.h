@@ -84,6 +84,8 @@ struct elfload_link {
 	/* Calls to imports branch straight to them where BL reaches (installed code next to the
 	 * core), through their veneers elsewhere. Otherwise every call takes the veneer (RAM). */
 	int direct;
+	/* dst[ELFLOAD_DATA] has data_stored bytes only: the .bss after them isn't zeroed. */
+	int no_bss;
 };
 
 struct elfload {
@@ -101,6 +103,7 @@ struct elfload {
 	size_t manifest_len, imports_len, exports_len;
 	unsigned nimports;
 	uint32_t size[ELFLOAD_REGIONS], align[ELFLOAD_REGIONS];
+	uint32_t data_stored; /* of ELFLOAD_DATA: up to the end of the last section with contents */
 	uint32_t veneers; /* offset of the first veneer in ELFLOAD_CODE */
 	uint8_t region[ELFLOAD_MAX_SECTIONS];
 	uint32_t offset[ELFLOAD_MAX_SECTIONS];
@@ -119,8 +122,9 @@ long elfload_abi_version(const char *abi, const char *name);
 const char *elfload_manifest(const struct elfload *m, const char *key, unsigned index);
 
 /* Copies the sections, writes the veneers and applies the relocations. 0, -ENOENT for an import
- * nobody provides, -EPROTO for a structure version the firmware doesn't accept, -ENOEXEC for a
- * relocation it can't apply, -ENOMEM if out of memory; error[] says which. */
+ * nobody provides, -EPROTO for a structure version the firmware no longer accepts, -ENOSYS when the
+ * module needs a newer firmware (an import that "core" doesn't have, a newer structure), -ENOEXEC for
+ * a relocation it can't apply, -ENOMEM if out of memory; error[] says which. */
 int elfload_link(struct elfload *m, const struct elfload_link *link);
 
 /* Writes relocation R at WHERE (run address P) for the target's run address S (Thumb bit
@@ -136,7 +140,7 @@ uint32_t elfload_lookup(
 
 /* Checks the module's "requires=provider>=version" records: VERSION_OF gives a provider's version
  * ("core" too), NULL if there is no such provider. 0, -ENOENT for a missing provider, -EPROTO for
- * one older than required; error[] says which. */
+ * one older than required, -ENOSYS if that is "core"; error[] says which. */
 int elfload_requires(struct elfload *m, const char *(*version_of)(void *ctx, const char *provider),
         void *ctx);
 

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * SGOLD charging supervision (doc/powerd.md, "Charging supervision"; doc/hw/sgold-s66-charging.md):
- * the S66 stock's battery process on charge.c's machine in the S66 form, with powerd.c's sampler on
- * the charging tick (D107). sgold_powerd.c's thread calls it; the sampler is its own thread.
+ * the SGOLD stocks' battery process on charge.c's machine in the board's form, with the shared
+ * sampler on the charging tick (D107). sgold_powerd.c's thread calls it; the sampler is its own
+ * thread.
  */
 #include <errno.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,45 +16,31 @@
 #include <platform/logs.h>
 #include <platform/power.h>
 #include <powerd/powerd.h>
+#include <storaged/storaged.h>
 
 #include "core.h"
+#include "sampler.h"
+#include "fakes.h"
 #include "io.h"
 #include "sgold_charge.h"
+#include "sgold_gauge.h"
 
-#define SAMPLER_STACK  4096
 #define CHARGE_LOG_MAX 65536L
 
 static struct {
+	const struct fakes *fakes;
+	bool busy;      /* a call */
 	bool supported; /* the board charges (power_charge_supported) */
 	enum power_charger charger;
 	struct charger_settle settle;
 	struct charge chg;
+	struct charge_end end;
 	uint32_t next_charge;
 	struct charge_report report;
 	int charge_ret;
 	unsigned charge_code;
 	uint8_t hist_state, hist_reason;
 } S = {.hist_state = 0xFF};
-
-/* The battery sampler, as powerd.c's (D107). */
-static struct {
-	pthread_mutex_t lock;
-	pthread_cond_t cv;
-	bool want;
-	uint32_t period_ms;
-	struct amc amc;
-	bool have;
-	unsigned q;
-} A = {.lock = PTHREAD_MUTEX_INITIALIZER,
-        .cv = PTHREAD_COND_INITIALIZER,
-        .q = CHARGE_Q_MAX,
-        .period_ms = AMC_FAST_MS};
-
-static uint32_t now_ms(void) {
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint32_t)ts.tv_sec * 1000u + (uint32_t)(ts.tv_nsec / 1000000);
-}
 
 __attribute__((format(printf, 1, 2))) static void charge_log(const char *fmt, ...) {
 	struct timespec ts;
@@ -74,7 +60,7 @@ __attribute__((format(printf, 1, 2))) static void charge_log(const char *fmt, ..
 static void charge_say(int mv, bool check) {
 	static uint8_t file_state;
 	static uint32_t file_last;
-	uint32_t now = now_ms();
+	uint32_t now = powerd_now_ms();
 	unsigned what = charge_report(&S.report, &S.chg, S.charge_ret, check, now);
 	char temp[12] = "-";
 	if (S.chg.last_dk >= 0)
@@ -125,103 +111,61 @@ static void output_apply(void) {
 		S.charge_code = 0;
 	} else if (req != 0) {
 		charge_pulse_ticks(&S.chg, &on, &off);
-		power_charge_pulse(on, off);
+		if (S.chg.keep)
+			power_charge_hold();
+		else
+			power_charge_pulse(on, off);
 	}
-	pthread_mutex_lock(&A.lock);
-	A.period_ms = charge_amc_period(&S.chg);
-	pthread_mutex_unlock(&A.lock);
+	sampler_period(charge_amc_period(&S.chg));
 }
 
-static void *sampler(void *arg) {
-	(void)arg;
-	uint32_t mask[(AMC_LAP + 31) / 32];
-	bool said = false;
-	amc_mask(mask);
-	for (;;) {
-		pthread_mutex_lock(&A.lock);
-		while (!A.want)
-			pthread_cond_wait(&A.cv, &A.lock);
-		amc_init(&A.amc, A.period_ms, now_ms());
-		A.have = false;
-		pthread_mutex_unlock(&A.lock);
-		int ret = power_tick_start();
-		if (ret < 0) {
-			if (!said)
-				printf("powerd: charge tick failed %d\n", ret);
-			said = true;
-			usleep(CHARGE_TICK_MS * 1000u);
-			continue;
-		}
-		bool on = false;
-		power_tick_sampling(mask, AMC_LAP, false);
-		for (;;) {
-			power_tick_wait(on ? 50 : 20);
-			uint32_t now = now_ms();
-			struct power_tick_sample smp[16];
-			unsigned lost = 0, n = power_tick_samples(smp, 16, &lost);
-			pthread_mutex_lock(&A.lock);
-			bool want = A.want;
-			amc_rate(&A.amc, A.period_ms);
-			for (unsigned k = 0; k < n; k++)
-				amc_sample(&A.amc, smp[k].mv, smp[k].pulse,
-				        smp[k].since_off == UINT32_MAX
-				                ? CHARGE_REST_NONE
-				                : smp[k].since_off * CHARGE_OS_TICK_US / 1000u);
-			int end = amc_end(&A.amc, now);
-			if (end >= 0) {
-				A.q = charge_q(A.q, end > 0);
-				if (end > 0)
-					A.have = true;
-			}
-			bool sampling = want && amc_sampling(&A.amc, now);
-			pthread_mutex_unlock(&A.lock);
-			if (sampling != on) {
-				on = sampling;
-				power_tick_sampling(mask, AMC_LAP, on);
-			}
-			if (!want)
-				break;
-		}
-		power_tick_sampling(mask, AMC_LAP, false);
-		power_tick_stop();
-	}
-	return NULL;
+void sampler_failed(int error) {
+	printf("powerd: charge tick failed %d\n", error);
 }
 
-static void sampler_want(bool want) {
-	pthread_mutex_lock(&A.lock);
-	A.want = want;
-	if (want)
-		A.q = CHARGE_Q_MAX;
-	pthread_cond_broadcast(&A.cv);
-	pthread_mutex_unlock(&A.lock);
+static void usb_supply(enum power_charger c) {
+#ifndef FW89_RAMBOOT
+	storaged_usb(c == POWER_CHARGER_USB);
+#else
+	(void)c;
+#endif
 }
 
-int sgold_charge_init(void) {
-	charge_init_form(&S.chg, CHARGE_FORM_S66, power_charge_pulse_ms());
+int sgold_charge_init(const struct fakes *fakes) {
+	S.fakes = fakes;
+	charge_init_form(&S.chg, power_charge_s65() ? CHARGE_FORM_S65 : CHARGE_FORM_S66,
+	        power_charge_pulse_ms());
 	S.supported = power_charge_supported() && power_charge_pulse_ms() != 0;
-	S.charger = power_charger();
+	/* The PMIC can queue removal then insertion while SieFFS mounts. Start from
+	 * the current level, without replaying pre-start removals in charge-only mode. */
+	struct power_charger_event ev;
+	uint32_t events = 0;
+	while (power_charger_wait(&ev, 0))
+		events |= ev.events;
+	S.charger = fakes_charger(fakes);
 	charger_settle_init(&S.settle, S.charger);
 	S.charge_ret = power_charge_request(0, NULL);
-	if (!power_charger_known()) {
-		/* No charger detection: nothing to supervise, and power_charger() stays "none". */
-		if (S.supported)
-			printf("powerd: charger unknown, no charging\n");
-		return 0;
+	if (!power_charger_known() && !fakes->charger) {
+		if (!S.supported) /* no charger detection: nothing to supervise */
+			return 0;
+		printf("powerd: charger unknown\n"); /* until the charger thread has read it */
 	}
 	struct power_temperature t;
 	int tr = power_temperature_read(&t);
 	printf("powerd: charging %s, charger %s, temperature %d (%s, code %d)\n",
 	        S.supported ? "on" : "off", power_charger_name(S.charger), tr == 0 ? t.dk : tr,
 	        power_temperature_status_name(power_temperature_status()), t.code);
-	int ret = powerd_thread("battery", POWERD_PRIORITY, SAMPLER_STACK, sampler);
+	int ret = sampler_start();
 	if (ret != 0)
 		return -ret;
+	usb_supply(S.charger);
 	sampler_want(S.charger != POWER_CHARGER_NONE);
 	if (charge_present(&S.chg, S.charger, S.supported)) {
-		S.next_charge = now_ms() + CHARGE_TICK_MS;
+		S.next_charge = powerd_now_ms() + CHARGE_TICK_MS;
 		output_apply();
 	}
+	if (!fakes->charger)
+		sgold_charge_events(events);
 	return 0;
 }
 
@@ -233,7 +177,7 @@ static void changed(int mv) {
 	charge_say(mv, false);
 }
 
-static void events_in(uint32_t events) {
+void sgold_charge_events(uint32_t events) {
 	uint32_t bad = events & (POWER_CHARGER_EVT_OVERVOLTAGE | POWER_CHARGER_EVT_SHORT |
 	                                POWER_CHARGER_EVT_UNEXPECTED);
 	if (!bad || !S.chg.present)
@@ -246,20 +190,32 @@ static void events_in(uint32_t events) {
 	        S.chg.last_low);
 }
 
+enum power_charger sgold_charge_charger(void) {
+	return S.charger;
+}
+
+void sgold_charge_call(bool busy) {
+	S.busy = busy;
+}
+
 bool sgold_charge_poll(uint32_t now, int mv) {
 	bool publish = false;
 	struct power_charger_event ev;
 	bool removed = false;
 	while (power_charger_wait(&ev, 0)) {
 		removed |= (ev.events & POWER_CHARGER_EVT_REMOVED) != 0;
-		events_in(ev.events);
+		if (!S.fakes->charger)
+			sgold_charge_events(ev.events);
 	}
-	enum power_charger c = (enum power_charger)charger_settle_events(&S.settle, removed, power_charger(), now);
+	enum power_charger c = (enum power_charger)charger_settle_events(
+	        &S.settle, removed && !S.fakes->charger, fakes_charger(S.fakes), now);
 	if (c != S.charger) {
 		S.charger = c;
 		publish = true;
+		usb_supply(c);
 		sampler_want(c != POWER_CHARGER_NONE);
 		charge_log("charger %s", power_charger_name(c));
+		S.end = (struct charge_end){0};
 		if (charge_present(&S.chg, c, S.supported)) {
 			S.next_charge = now + CHARGE_TICK_MS;
 			output_apply();
@@ -270,19 +226,19 @@ bool sgold_charge_poll(uint32_t now, int mv) {
 	if (!S.chg.present || (int32_t)(now - S.next_charge) < 0)
 		return publish;
 	S.next_charge = now + CHARGE_TICK_MS;
-	struct charge_in in = {.dk = -1};
-	pthread_mutex_lock(&A.lock);
-	in.q = A.q;
-	in.cycle = A.amc.last;
-	if (!A.have)
-		in.cycle.low = in.cycle.high = -1;
-	pthread_mutex_unlock(&A.lock);
-	struct power_temperature t;
-	in.temp_ok = power_temperature_read(&t) == 0;
+	struct charge_in in = {.dk = -1, .busy = S.busy};
+	sampler_read(&in, now);
+	int dk;
+	in.temp_ok = fakes_temperature(S.fakes, &dk);
 	if (in.temp_ok)
-		in.dk = t.dk;
-	uint8_t state = S.chg.state, reason = S.chg.reason;
+		in.dk = dk;
+	uint8_t state = charge_end_state(&S.end, &S.chg), reason = S.chg.reason;
 	charge_tick(&S.chg, &in, now);
+	if (charge_end_tick(&S.end, &S.chg, &in.cycle)) {
+		printf("powerd: charge ended %s rest=%d\n", S.end.full ? "full" : "early", S.end.rest_mv);
+		charge_log("ended %s rest=%d", S.end.full ? "full" : "early", S.end.rest_mv);
+		publish = true;
+	}
 	output_apply();
 	if (S.chg.step.peak) {
 		charge_log("peak limit=%s high=%d duty %d>%d", charge_peak_name(S.chg.step.peak),
@@ -291,7 +247,7 @@ bool sgold_charge_poll(uint32_t now, int mv) {
 	charge_say(in.cycle.low >= 0 ? in.cycle.low : mv, true);
 	S.hist_state = S.chg.state;
 	S.hist_reason = S.chg.reason;
-	return publish || state != S.chg.state || reason != S.chg.reason;
+	return publish || state != charge_end_state(&S.end, &S.chg) || reason != S.chg.reason;
 }
 
 uint32_t sgold_charge_wait_ms(uint32_t now) {
@@ -303,26 +259,26 @@ uint32_t sgold_charge_wait_ms(uint32_t now) {
 }
 
 bool sgold_charge_low(int *mv) {
-	if (S.charger == POWER_CHARGER_NONE)
+	if (!policy_reads_cycle(S.charger, S.chg.state, S.chg.reason))
 		return false;
-	pthread_mutex_lock(&A.lock);
-	bool have = A.have;
-	int low = A.amc.last.low;
-	pthread_mutex_unlock(&A.lock);
+	int low;
+	bool have = sampler_low(&low);
 	if (have && low > 0)
 		*mv = low;
 	return have && low > 0;
 }
 
 void sgold_charge_display(struct display_in *in) {
-	in->state = S.chg.state;
+	in->state = charge_end_state(&S.end, &S.chg);
 	in->path = S.chg.path;
 	in->duty = S.chg.duty;
+	in->ended = charge_end_rounds(&S.end);
+	in->rest_pct = S.end.rest_mv ? sgold_percent(S.end.rest_mv) : -1;
 }
 
 void sgold_charge_status(struct powerd_battery *b) {
 	b->charger = (uint8_t)S.charger;
-	b->charge = S.chg.state;
+	b->charge = charge_end_state(&S.end, &S.chg);
 	b->charge_reason = S.chg.reason;
 	/* Owner decision S3: a supply that charges nothing shows it (policy_sample). */
 	b->charging = S.charger != POWER_CHARGER_NONE && charge_supplies(S.chg.state, S.chg.reason);

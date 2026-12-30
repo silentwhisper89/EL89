@@ -44,7 +44,7 @@ enum hal_boot_flash_basis {
 	HAL_FLASH_BY_ID,        /* the dies' CFI sizes */
 	HAL_FLASH_BY_READS,     /* the IDs gave no answer: samples of the two halves compared */
 };
-/* One die's answer to the read-only ID probe (D38 amended 2026-12-10). */
+/* One die's answer to the read-only ID probe (D38). */
 struct hal_boot_flash_id {
 	uint16_t vendor, device; /* Read Identifier, or AMD's autoselect; 0 for other command sets */
 	uint16_t device2;        /* AMD: autoselect word 0x0E (0x2230 on the S29WS256N); else 0 */
@@ -78,9 +78,6 @@ const struct hal_boot_otp *hal_boot_otp(void);
  * "Hardware ID", facts 22-25), and 400 + those bits: the SGOLD2's numbering. */
 uint32_t hal_boot_straps(void);
 uint32_t hal_boot_hwid(void);
-
-/* The mixed-signal domain's clock: the PLL (104 MHz) or the oscillator (26 MHz). */
-void hal_clock_ms_pll(bool on);
 
 /* Current clock frequencies in Hz, computed from the CGU registers. */
 uint32_t hal_clock_cpu_hz(void);

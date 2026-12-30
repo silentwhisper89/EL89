@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The SVC dispatch test (T4.4) in the emulator: NuttX's own SVC handler, no foreign-SWI hook (D17).
+"""The SVC dispatch test in the emulator: NuttX's own SVC handler, no foreign-SWI hook (D17).
 
-Builds FW89's debug image, makes a flash from the user's fullflash, boots it with the serial
+Builds FW89's image, makes a flash from the user's fullflash, boots it with the serial
 console and runs services/init/src/svc_test.c:
   - switch: "fw89 svc-test switch", 1000 semaphore round trips between two threads; each block
     is NuttX's own svc (SYS_switch_context). Must print "svc-test: switch ... OK";
@@ -49,9 +49,9 @@ def serial(name, cmd, expect, timeout=60):
 
 def check(a, base):
     failures = []
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     flash = out / 'flash-test-svc.bin'
     run([FW89IMG, 'build-flash', '--flashmap', out / 'gen/flashmap.json', '--base', base,
          '--image', out / f'fw89-{a.board}.img', '--out', flash] +
@@ -98,7 +98,7 @@ def check(a, base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: svc-test-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')

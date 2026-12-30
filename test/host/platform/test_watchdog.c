@@ -6,6 +6,7 @@
 
 #include <hal/os.h>
 #include <hal/wdt.h>
+#include <platform/logs.h>
 #include <platform/watchdog.h>
 
 static uint64_t now;
@@ -38,6 +39,20 @@ bool hal_pmic_wdt_lease(uint32_t us) {
 
 void hal_pmic_wdt_stop(void) {
 	stops++;
+}
+
+int hal_os_thread_id(void) {
+	return 42;
+}
+
+static int reports, report_stops, report_tid;
+static char reported[80];
+
+void platform_hang_report(enum platform_hang how, const char *what, int tid, const uint32_t *regs) {
+	reports += how == PLATFORM_HANG_CLIENT && !regs;
+	report_stops = stops;
+	report_tid = tid;
+	snprintf(reported, sizeof(reported), "%s", what);
 }
 
 bool hal_pmic_wdt_serve(void) {
@@ -110,6 +125,10 @@ static int test_event(void) {
 	input = true;
 	if (run_for(WATCHDOG_EVENT_MS + 2 * WATCHDOG_CHECK_MS) || stops != 1)
 		return 1;
+	/* The report comes first, while the phone is still kept on. */
+	if (reports != 1 || report_stops != 0 || report_tid != 42 ||
+	    !strstr(reported, "waiter: event not handled"))
+		return 1;
 	return strstr(logged, "waiter: event not handled") ? 0 : 1;
 }
 
@@ -174,7 +193,8 @@ int main(int argc, char **argv) {
 	}
 	if (strcmp(argv[1], "shutdown") == 0) {
 		watchdog_shutdown();
-		return watchdog_check() || stops != 1 || renewals != 1;
+		watchdog_shutdown();
+		return watchdog_check() || !watchdog_shut_down() || stops != 2 || renewals != 1;
 	}
 	now = (race ? now : 0) + (uint64_t)ms * 1000;
 	if (!watchdog_check() || renewals != 2 || serves != 2 || stops != 0)
@@ -182,5 +202,6 @@ int main(int argc, char **argv) {
 	now++;
 	if (watchdog_check() || watchdog_check() || renewals != 2 || stops != 1)
 		return 1;
-	return 0;
+	watchdog_shutdown();
+	return watchdog_shut_down();
 }

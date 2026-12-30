@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The video player (apps/video, D77) in the emulator: the debug image, a 128 MiB FAT32 card with
+"""The video player (apps/video, D77) in the emulator: the image, a 128 MiB FAT32 card with
 clips made here by the system's ffmpeg in Videos/, the sound recorded as WAV (EL71: on a stereo
 headset; S75: the loudspeaker, D11). The player is driven by its console command ("fw89 video
 open PATH", as Files opens it; "state" prints its position, frames and A/V offset).
@@ -19,7 +19,7 @@ open PATH", as Files opens it; "state" prints its position, frames and A/V offse
     the global display setting on EL71 and S75.
   - --only aac: stereo AAC at 44.1 kHz plays to its end with the tones in the capture, its
     frames synthesized by aac-dsp's DSP jobs.
-  - --only fir: default stereo AAC at 22.05 kHz uses the DSP for interpolation.
+  - --only fir: stereo AAC at 22.05 kHz uses the DSP for interpolation (audio.dsp_decoders = 2).
     Both tests check both tones in the output.
   - --only opus: stereo Opus at 48 kHz with MPEG-4 video. Checks the PCM
     output, the duration and the number of pictures reaching the screen.
@@ -27,17 +27,16 @@ open PATH", as Files opens it; "state" prints its position, frames and A/V offse
   - --only cardloss: a 60 s clip from /card plays 20 s without a card error line; then the card
     stops answering ("fw89 card fault 4"): platform/sd and storaged log the loss and storaged
     mounts /card again. Every other run fails on any card error line (sd:, storaged: removed).
-  - large: large.mp4 (H.264 Baseline with one reference, 640 x 480, which the estimate before
-    D77's amendment refused with the S75's 7.6 MB free) opens and plays: frames are shown and
-    the position advances.
-  - wide: the same for wide.mp4 (1024 x 576), which that estimate refused with the 12.4-12.6 MB
+  - large: large.mp4 (H.264 Baseline with one reference, 640 x 480) plays on the S75
+    with 7.6 MB free (D77). Frames are shown and the position advances.
+  - wide: the same for wide.mp4 (1024 x 576) with the 12.4-12.6 MB
     the emulated phones have free.
   - huge: huge.mp4 (H.264 High, 1920 x 1080, four references and B-frames: some 40 MB by the
     estimate, within the 2048 x 2048 limit) is refused with -EFBIG, "Video too large".
   - codecs: each of these opens, shows pictures, its position advances, and its 440 Hz tone is
     in the capture (or, for mp2.mkv, it plays without sound, "sound 0"): opus.mkv (H.264,
-    Opus), aac51.mkv (H.264 and a second H.264 stream, a 5.1 AAC track first and a stereo one:
-    the stereo one plays), flv.flv (H.264 High, AAC), hevc.mp4 (HEVC, AAC), mp2.mkv (H.264,
+    Opus), vorbis.mkv (H.264, Vorbis), aac51.mkv (two H.264 streams, a 5.1 AAC track first and
+    a stereo one that plays), flv.flv (H.264 High, AAC), hevc.mp4 (HEVC, AAC), mp2.mkv (H.264,
     MP2, which has no decoder here).
   - fullscreen: in full screen ("video rotate", as #) the time over the picture is hidden while
     playing, shown after a seek, and hidden again 2 s later.
@@ -45,7 +44,7 @@ open PATH", as Files opens it; "state" prints its position, frames and A/V offse
     paused: the screenshot's left half is white and its right half black, the picture turned
     counter-clockwise as the stock player does (doc/hw/stock-video-rotation.md).
   - overlay: sync.mp4 playing, * turns the technical overlay on ("fw89 video overlay" prints
-    its four lines): the frames shown in the last second within the file's 15 a second and its
+    its lines): the file's name, the frames shown in the last second within the file's 15 a second and its
     counts within what "state" says, 240x180 drawn at the view's size, the H.264 profile
     abbreviated to fit, "AAC LC 16k mono". Paused, a screenshot with it and one without differ
     only in a box at the picture's top left holding white text; * again turns it off. The same
@@ -61,8 +60,8 @@ open PATH", as Files opens it; "state" prints its position, frames and A/V offse
   and DIF conversion of VUY words with --yuv. Check the actual display path in the trace.
 
   test/emu/video_test.py --board el71|s75 [--base FLASH] [--name N] [--no-build] [--yuv]
-                         [--only drops|aac|large|codecs|overlay|cardloss] [--files DIR [--seconds N]]
-                         [--icount]
+                         [--only drops|aac|fir|opus|large|codecs|overlay|summary|cardloss|modes]
+                         [--files DIR [--seconds N]]
 """
 import argparse
 import os
@@ -94,7 +93,7 @@ CARD_MIB = 128
 STATE = re.compile(r'video: (.+?) (\w+) pos (\d+) dur (\d+) shown (\d+) dropped (\d+) av (-?\d+) '
                    r'view (\d+)x(\d+) turns (\d) err (-?\d+)'
                    r'(?: decoded (\d+) sound (\d) osd (\d))?')
-OVERLAY = re.compile(r'video overlay: (on|off)(?: \| (.*?) \| (.*?) \| (.*?) \| ([^\r\n]*))?\r?\n')
+OVERLAY = re.compile(r'video overlay: (on|off)(?: \| (.*?) \| (.*?) \| (.*?) \| (.*?) \| ([^\r\n]*))?\r?\n')
 OV_FPS = re.compile(r'(\d+|-)/(\d+)fps drop (\d+)(k?)/(\d+)(k?)')
 SYNC_MS = 100
 BEEP_TOL_MS = 30
@@ -162,6 +161,7 @@ def make_clips(d):
 
 # name, video options, sound options: 8 s at 10 frames/s with a 440 Hz tone (codecs)
 CODEC_CLIPS = (
+    ('vorbis.mkv', ['-c:v', 'libx264'], ['-c:a', 'libvorbis']),
     ('opus.mkv', ['-c:v', 'libx264'], ['-c:a', 'libopus', '-b:a', '48k']),
     ('flv.flv', ['-c:v', 'libx264', '-profile:v', 'high'], ['-c:a', 'aac', '-ar', '44100']),
     ('hevc.mp4', ['-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params', 'log-level=error'],
@@ -203,7 +203,7 @@ def tone_windows(x, rate, freq, win):
     t = np.arange(n) / rate
     ref = np.exp(-2j * np.pi * freq * t)
     level = np.abs(w @ ref) / n
-    return level, max(level.max() * 0.25, 1e-4)
+    return level, max(level.max(initial=0.0) * 0.25, 1e-4)
 
 
 def stereo_span(levels, fade, *, opus=False):
@@ -333,7 +333,7 @@ class Video:
             return
         if not mode(' smooth on', 1, 0, 1):
             return
-        if self.a.board == 's75':
+        if self.a.board in ('s75', 'c81'):
             if not mode(' direct on', 1, 1, 1) or not settled(1):
                 return
             if not self.run.cmd('gfx-proto', r'gfx-proto: [^\n]*\byuv=off\b', 10):
@@ -348,7 +348,7 @@ class Video:
         print(f'mode: {summary}', flush=True)
         if not re.search(r'\bvuy=[1-9]', summary):
             return self.fail('mode: no direct VUY transfer')
-        if self.a.board == 's75':
+        if self.a.board in ('s75', 'c81'):
             mode(' direct off', 1, 0, 1)
         if not mode(' smooth off', 0, 0, 0):
             return
@@ -368,7 +368,7 @@ class Video:
             if not self.run.cmd('video mode full off', r'video mode: .*full=0', 30):
                 return self.fail('mode: could not restore normal startup')
             return
-        if self.a.board != 's75':
+        if self.a.board not in ('s75', 'c81'):
             return
 
         # The clock covers some compact frames at first. Once it hides, use
@@ -436,6 +436,13 @@ class Video:
         byte_rate = struct.unpack('<I', head[fmt + 16:fmt + 20])[0]
         return max(p.stat().st_size - (data + 8), 0) / byte_rate
 
+    def capture(self, label):
+        path = ROOT / 'build/run' / self.name / 'audio.wav'
+        capture = audio.read_capture(path, self.failures, label)
+        if capture is None:
+            print(f'FAIL {self.failures[-1]}', flush=True)
+        return capture
+
     def sync(self):
         st = self.open('/card/Videos/sync.mp4')
         if not st:
@@ -459,16 +466,18 @@ class Video:
         ran, heard = st['pos'] - p0, (self.wav_seconds() - w0) * 1000
         print(f'sync: pos {p0} -> {st["pos"]} with {heard:.0f} ms captured, shown {st["shown"]}, '
               f'dropped {st["dropped"]}, av {avs}', flush=True)
+        # The pause and seek checks can still use the player's state if capture failed.
         if ran < 2000 or abs(ran - heard) > 500:
-            ok = self.fail(f'sync: the position ran {ran} ms while {heard:.0f} ms were captured')
+            self.fail(f'sync: the position ran {ran} ms while {heard:.0f} ms were captured')
         if st['shown'] < 15:
             ok = self.fail(f'sync: {st["shown"]} frames shown')
         if not avs or max(abs(v) for v in avs) > SYNC_MS:
             ok = self.fail(f'sync: av {avs} beyond {SYNC_MS} ms')
-        return ok
+        return ran >= 2000 and ok
 
     def pause(self):
-        self.send('video pause')
+        # The key is the video's while it is in front, not the music queue's.
+        uidemo.emu_ok('key', self.name, uidemo.Phone(self.name, self.a.board).keys['play_pause'])
         # Paused by the phone's account, however long the command took to land on a busy host.
         deadline = emu.PhoneDeadline(self.name, 10)
         a = self.state()
@@ -544,8 +553,8 @@ class Video:
         switches = 2 if 'gprs pdch tn' in clip or 'gprs pdch off' in clip else 0
         if switches:
             print('aac: a packet channel ran during the clip', flush=True)
-        rate, x = audio.read_wav(run / 'audio.wav')
-        return self.stereo_audio(rate, x, dips=switches)
+        capture = self.capture(self.a.only)
+        return capture is not None and self.stereo_audio(*capture, dips=switches)
 
     def opus(self):
         # A slow video thread can starve the PCM writer even with no DSP underrun.
@@ -572,8 +581,10 @@ class Video:
         frames = 9 * opus_fps(self.a)
         if int(counts.get('ui', 0)) * 10 < frames * 3 or abs(int(counts.get('ms', 0)) - 9000) > 500:
             return self.fail('opus: too few pictures or incorrect playback duration')
-        rate, x = audio.read_wav(run / 'audio.wav')
-        return self.stereo_audio(rate, x, name='opus', tones=(440, 660), duration_ms=9000)
+        capture = self.capture('opus')
+        if capture is None:
+            return False
+        return self.stereo_audio(*capture, name='opus', tones=(440, 660), duration_ms=9000)
 
     def stereo_audio(self, rate, x, *, name='aac', tones=(440, 880), duration_ms=10000, dips=0):
         # The S75 speaker mixes both channels. On the EL71 headset also check channel order.
@@ -592,10 +603,10 @@ class Video:
         return True
 
     def drops(self):
+        self.marks['heavy'] = self.wav_seconds()
         st = self.open('/card/Videos/heavy.mp4')
         if not st:
             return self.fail('drops: heavy.mp4 did not start playing')
-        self.marks['heavy'] = self.wav_seconds()
         deadline = emu.PhoneDeadline(self.name, 30)
         while not deadline.expired():
             emu.phone_sleep(self.name, 1)
@@ -699,8 +710,8 @@ class Video:
 
     def codecs(self):
         ok = True
-        for name, want_sound in (('opus.mkv', True), ('aac51.mkv', True), ('flv.flv', True),
-                                 ('hevc.mp4', True), ('mp2.mkv', False)):
+        for name, want_sound in (('opus.mkv', True), ('vorbis.mkv', True), ('aac51.mkv', True),
+                                 ('flv.flv', True), ('hevc.mp4', True), ('mp2.mkv', False)):
             w0 = self.wav_seconds()
             st = self.open(f'/card/Videos/{name}', wait=60)
             if not st:
@@ -795,7 +806,7 @@ class Video:
         return True
 
     def overlay_lines(self):
-        """The overlay's four lines, [] when it is off, None without an answer."""
+        """The overlay's name and four lines, [] when it is off, None without an answer."""
         out = self.run.cmd('video overlay', r'video overlay: [^\n]*\n', 20) or ''
         m = OVERLAY.search(out)
         if not m:
@@ -855,6 +866,9 @@ class Video:
 
     def overlay_check(self, lines, st, turned):
         ok = True
+        if lines[0] != 'sync.mp4':
+            ok = self.fail(f'overlay: name {lines[0]!r}')
+        lines = lines[1:]
         m = OV_FPS.fullmatch(lines[0])
         if not m:
             return self.fail(f'overlay: line 1 {lines[0]!r}')
@@ -886,6 +900,7 @@ class Video:
             what = 'full screen' if turned else 'view'
             if turned:
                 self.send('video rotate')
+                self.send('video seek 0')
             self.star(True)
             emu.phone_sleep(self.name, 2)
             lines, st = self.overlay_lines(), self.state()
@@ -904,7 +919,8 @@ class Video:
             box = self.overlay_box(on, off, what) if off_ok else None
             if not box:
                 ok = False
-            elif turned and (box[0] > 4 or box[3] < on.shape[0] - 5):
+            # The name's letters start below their line's top.
+            elif turned and (box[0] > 10 or box[3] < on.shape[0] - 5):
                 ok = self.fail(f'overlay: full screen: {box} not at the bottom left')
             elif not turned and (box[0] > 4 or box[1] > on.shape[0] // 2):
                 ok = self.fail(f'overlay: view: {box} not at the top left')
@@ -983,16 +999,21 @@ class Video:
 
     def audio(self):
         uidemo.emu_ok('stop', self.name)
-        rate, x = audio.read_wav(ROOT / 'build/run' / self.name / 'audio.wav')
+        capture = self.capture('audio')
+        if capture is None:
+            return False
+        rate, x = capture
         x = audio.mono(x)
-        ok = self.a.only == 'drops' or self.sync_audio(rate, x)
-        return self.drops_audio(rate, x) and ok
+        ok = 'resume' not in self.marks or self.sync_audio(rate, x)
+        return ('heavy_end' not in self.marks or self.drops_audio(rate, x)) and ok
 
     def sync_audio(self, rate, x):
         ok = True
         # The beeps of sync.mp4 before the pause: onsets 1000 ms apart.
         lo, hi = (int(self.marks.get(k, 0) * rate) for k in ('sync', 'pause'))
         level, thr = tone_windows(x[lo:hi], rate, 1000, 0.005)
+        if not level.size:
+            return self.fail('audio: no capture for sync.mp4 before pause')
         on = np.flatnonzero((level[1:] > thr) & (level[:-1] <= thr)) * 5 + lo * 1000 // rate
         gaps = np.diff(on)
         print(f'audio: beeps at {on.tolist()} ms, gaps {gaps.tolist()}', flush=True)
@@ -1019,21 +1040,66 @@ class Video:
         holes = int(np.sum(span <= thr))
         print(f'audio: heavy tone {span.size * 20} ms, {holes} windows of 20 ms without it',
               flush=True)
-        least = TONE_MIN_MS - (S75_FADE_MS if self.a.board == 's75' else 0)
+        least = TONE_MIN_MS - (S75_FADE_MS if self.a.board in ('s75', 'c81') else 0)
         if span.size * 20 < least or holes:
             return self.fail(f'audio: the tone lasts {span.size * 20} ms with {holes} holes')
         return True
 
+    def exercise(self, survey):
+        if survey:
+            self.survey(survey, self.a.seconds)
+        elif self.a.only == 'modes':
+            self.modes()
+        elif self.a.only in ('aac', 'fir'):
+            self.aac()
+        elif self.a.only == 'opus':
+            self.opus()
+        elif self.a.only == 'drops':
+            if self.drops():
+                self.audio()
+        elif self.a.only == 'large':
+            self.large()
+            self.wide()
+            self.huge()
+        elif self.a.only == 'summary':
+            self.summary()
+        elif self.a.only == 'cardloss':
+            self.cardloss()
+        elif self.a.only == 'overlay':
+            self.overlay()
+            self.hide()
+        elif self.a.only == 'codecs':
+            self.codecs()
+            self.deep()
+            self.fullscreen()
+            self.orient()
+        else:
+            if self.sync() and self.pause():
+                self.seek()
+            self.drops()
+            self.large()
+            self.wide()
+            self.huge()
+            self.codecs()
+            self.deep()
+            self.fullscreen()
+            self.orient()
+            self.overlay()
+            self.hide()
+            self.audio()
 
-def start(name, board, flash, card, icount=False, extra=()):
+
+def start(name, board, flash, card, extra=()):
     uidemo.emu_ok('stop', name)
     if not uidemo.emu_ok('start', name, '--device', f'siemens-{board}', '--flash', flash,
-                         '--serial', '--sdcard', card, '--wav',
-                         *(('--icount', 'shift=3,sleep=off') if icount else ()), *extra):
+                         '--serial', '--sdcard', card, '--wav', *extra):
         return False
     if not uidemo.emu_ok('wait', name, '--serial', r'fw89_main: ui -?\d+', '--timeout', 240):
         return False
     if board == 'el71':
+        # Or the headset takes the console's lines (doc/hw/accessory.md fact 14).
+        uidemo.emu_ok('serial', name, '--send', r'fw89 audio keep-uart\r', '--expect',
+                      'audio: keep-uart', '--timeout', 60)
         if not uidemo.emu_ok('mon', name, 'qom-set', '/machine/peripheral/IO_CONNECTOR',
                              'accessory', 'headset-stereo'):
             return False
@@ -1047,7 +1113,7 @@ def start(name, board, flash, card, icount=False, extra=()):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: video-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -1058,21 +1124,18 @@ def main():
                    help='instead of the test: play each video in this folder (never committed) '
                         'and print what it did')
     p.add_argument('--seconds', type=int, default=20, help='--files: seconds for each')
-    p.add_argument('--icount', action='store_true',
-                   help='the emulator clocked by instructions (8 ns each), for repeatable speed')
     p.add_argument('--yuv', action='store_true', help='test DIF YUV conversion (default: RGB565)')
     a = p.parse_args()
     name = a.name or f'video-{a.board}'
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'video_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     work = out / ('video-test-yuv' if a.yuv else 'video-test')
     if a.only in ('aac', 'fir', 'opus', 'modes'):
         work = out / f'video-test-{a.only}-{Path(name).name}'
     if not a.no_build:
-        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board,
-                    '--debug'])
+        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
     shutil.rmtree(work, ignore_errors=True)
     (work / 'clips').mkdir(parents=True)
     survey = []
@@ -1119,69 +1182,46 @@ def main():
     else:
         make_clips(work / 'clips')
     flash = work / 'flash.bin'
-    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
                 '--base', Path(base).resolve(), '--out', flash])
     card = work / 'card.img'
     make_card(card, work / 'clips')
+    if a.only in ('aac', 'fir'):  # by default the ARM decodes and interpolates
+        cfg = work / 'fw89-test.cfg'
+        cfg.write_text('audio.dsp_decoders = 2\n')
+        files_test.mtools(['mcopy', '-i', gen.part_spec(card), str(cfg), '::'])
     v = Video(a, name)
     default = 'on' if a.board == 'el71' else 'off'
     wanted = default if a.only == 'modes' else 'on' if a.yuv else 'off'
+    ready = False
     try:
-        if not start(name, a.board, flash, card, a.icount):
+        if not start(name, a.board, flash, card):
             v.fail('start: no "fw89_main: ui" or no card at boot')
         elif not v.run.cmd('gfx-proto', rf'gfx-proto: [^\n]*\byuv={default}\b', 10):
             v.fail(f'yuv: expected {a.board} to boot with yuv={default}')
         elif wanted != default and not v.run.cmd(f'gfx-proto yuv {wanted}',
                                                  rf'gfx-proto: [^\n]*\byuv={wanted}\b', 10):
             v.fail(f'yuv: failed to switch to yuv={wanted}')
-        elif survey:
-            v.survey(survey, a.seconds)
-        elif a.only == 'modes':
-            v.modes()
-        elif a.only in ('aac', 'fir'):
-            v.aac()
-        elif a.only == 'opus':
-            v.opus()
-        elif a.only == 'drops':
-            if v.drops():
-                v.audio()
-        elif a.only == 'large':
-            v.large()
-            v.wide()
-            v.huge()
-        elif a.only == 'summary':
-            v.summary()
-        elif a.only == 'cardloss':
-            v.cardloss()
-        elif a.only == 'overlay':
-            v.overlay()
-            v.hide()
-        elif a.only == 'codecs':
-            v.codecs()
-            v.deep()
-            v.fullscreen()
-            v.orient()
-        elif v.sync() and v.pause():
-            v.seek()
-            v.drops()
-            v.large()
-            v.wide()
-            v.huge()
-            v.codecs()
-            v.deep()
-            v.fullscreen()
-            v.orient()
-            v.overlay()
-            v.hide()
-            v.audio()
+        else:
+            ready = True
+            v.exercise(survey)
     finally:
         uidemo.emu_ok('stop', name)
-    if not v.failures:
+    if ready:
         log = (ROOT / 'build/run' / name / 'serial.log').read_bytes().decode(errors='replace')
         said = re.findall(r'gfx-yuv: ([a-z ]+)', log)
         print(f'yuv: the direct path said {sorted(set(said))}, "on" {said.count("on")} times',
               flush=True)
         lost = re.findall(r'^(?:sd: |storaged: (?:removed|card stopped))[^\n]*', log, re.M)
+        # A read that a busy host makes overrun the emulated FIFO succeeds at its first retry
+        # (doc/emu-gaps/2026-12-19-sd-read-overrun.md): no error of the phone's.
+        overruns = [x for x in lost if re.match(r'sd: (clock \d+ -> \d+ Hz after an error|'
+                                                r'read \d+\+[12] failed \(-5\), retrying)', x)]
+        retried = [x.split()[2] for x in overruns if ' read ' in x]
+        if len(set(retried)) == len(retried) <= 5:
+            lost = [x for x in lost if x not in overruns]
+            if retried:
+                print(f'card: {len(retried)} reads overran the emulated FIFO, each read at the first retry')
         if lost and a.only != 'cardloss':
             v.fail(f'card: errors during playback: {lost[:3]}')
         if a.yuv and 'on' not in said:

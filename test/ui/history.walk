@@ -4,10 +4,9 @@ status card=1 play=none locked=0
 cpu 25 52
 powerd battery 88 none
 key center
-key hash
-key 9
+key star
+key 1
 expect about/about
-key up
 key up
 key up
 key center
@@ -43,6 +42,20 @@ expect about/power-statistics
 shot details
 key up
 shot drain
+key soft_right
+sleep 1500 300 90 12 0 0
+key soft_left
+key up
+shot sleep
+cfg lang=ru
+shot sleep-russian
+cfg lang=en
+sleep 1500 300 90 0 4 1
+key soft_left
+key up
+key up
+key up
+shot sleep-off
 key soft_right
 powerd battery 48 none charging
 elapse 300000

@@ -7,6 +7,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@
 #include <fw89/canvas.h>
 #include <fw89/fs.h>
 #include <fw89/media.h>
+#include <fw89/runtime.h>
 #include <fw89/ui.h>
 #include <fw89/settings.h>
 #include <fw89/sms.h>
@@ -26,12 +28,29 @@
 #include <fw89/version.h>
 
 #include <audiod/audiod.h>
+#include <audiod/feed.h>
+#include "client_claim.h"
 #include <bus/bus.h>
 #include <platform/paths.h>
 #include <time.h>
 
 #include "check.h"
+#include "internal.h"
+#include "jar_icons.h"
 #include "sdk_port.h"
+
+/* The icons have a test of their own (test/host/apps/test_jar_icons.c). */
+void jar_icons_load(void) {
+}
+
+void jar_icons_prune(uint32_t card, const char *(*path)(const void *ctx, unsigned i), const void *ctx,
+        unsigned n) {
+	(void)card, (void)path, (void)ctx, (void)n;
+}
+
+void jar_icons_dir(const char *dir) {
+	(void)dir;
+}
 
 static char settings_dir[512], apps_dir[512];
 
@@ -139,6 +158,15 @@ static void test_files(void) {
 	/* D113: the apps see the firmware's own root. */
 	CHECK_STR(FW89_DIR_VAR, FW89_VAR);
 	CHECK_STR(FW89_DIR_APPS, FW89_VAR_APPS);
+	/* One order of the drives for the apps and the firmware. */
+	CHECK_INT(FW89_DRIVE_PHONE, 0);
+	CHECK_INT(FW89_DRIVE_PHONE, PLATFORM_DRIVE_DATA);
+	CHECK_INT(FW89_DRIVE_CACHE, PLATFORM_DRIVE_CACHE);
+	CHECK_INT(FW89_DRIVE_CONFIG, PLATFORM_DRIVE_CONFIG);
+	CHECK_INT(FW89_DRIVE_APPS, PLATFORM_DRIVE_APPS);
+	CHECK_INT(FW89_DRIVE_CARD, PLATFORM_DRIVE_CARD);
+	CHECK_INT(FW89_DRIVE_CARD, FW89_DRIVES - 1);
+	CHECK_INT(FW89_DRIVES, PLATFORM_DRIVES);
 	CHECK_INT(fw89_fs_app_path("music", "queue.m3u8", path, sizeof(path)), 0);
 	snprintf(buf, sizeof(buf), "%s", path + strlen(apps_dir));
 	CHECK_STR(buf, "/music.queue.m3u8");
@@ -273,11 +301,17 @@ static void test_audio(void) {
 	CHECK_INT(pb.volume, 4);
 	CHECK_INT(fw89_audio_open("/card/a.mp3", 0, true), -ENOSYS);
 	CHECK_INT(fw89_audio_set_eq(FW89_EQ_COUNT), -ERANGE);
-	CHECK_INT(fw89_api_version(), 0x0045);
-	CHECK_INT(FW89_API_VERSION, (0 << 8) | 69);
+	CHECK_INT(fw89_api_version(), 0x0068);
+	CHECK_INT(FW89_API_VERSION, (0 << 8) | 104);
 	fw89_capture *cap = NULL;
 	CHECK_INT(fw89_audio_capture_start(FW89_CAPTURE_RATE, 1000, &cap), -ENOSYS);
-	CHECK_INT(fw89_audio_capture_start(16000, 1000, &cap), -ENOTSUP);
+	CHECK_INT(fw89_audio_capture_start(FW89_CAPTURE_RATE_WIDE, 1000, &cap), -ENOSYS);
+	CHECK_INT(fw89_audio_capture_start(44100, 1000, &cap), -ENOTSUP);
+}
+
+static struct fw89_now heard;
+void sdk_media_now_heard(const struct mediad_msg *m) {
+	heard.song = m->u.now.track;
 }
 
 /* No mediad and no index: everything is empty or -ENOSYS, nothing crashes. */
@@ -296,7 +330,90 @@ static void test_media(const char *dir) {
 	CHECK_INT(fw89_media_cover(1, FW89_SIZE_COVER_THUMB, px, 4) < 0, 1);
 	CHECK_INT(fw89_media_play(FW89_MV_COUNT, 0, 0), -EINVAL);
 	CHECK_INT(fw89_media_next(), -ENOSYS);
+	CHECK_INT(fw89_media_play_file("/card/a.mp3"), -ENOSYS);
+	CHECK_INT(fw89_media_play_file(""), -ENAMETOOLONG);
+	CHECK_INT(heard.song, 0);
+	CHECK_INT(fw89_media_song(MEDIAD_FILE | 1, &song), -ENOENT);
 	CHECK_STR(fw89_media_format_name(FW89_FMT_MP3), "MP3");
+}
+
+/* A folder's name is its path's last part also when the path is longer than the group's text. */
+static void test_media_folders(const char *dir) {
+	static const char *const folders[] = {"/card/Music",
+	        "/card/Музыка/Русский рок/Гражданская оборона/1989 - Русское поле экспериментов/Диск 2 - Бонусы"};
+	static const char *const names[] = {"Music", "Диск 2 - Бонусы"};
+	char path[600];
+	snprintf(path, sizeof(path), "%s/library.idx", dir);
+	struct mdxb *b = mdxb_new(2);
+	CHECK(b != NULL);
+	if (!b)
+		return;
+	for (unsigned i = 0; i < 2; i++) {
+		struct mdxb_entry e = {.folder = folders[i], .name = "a.mp3", .title = "", .artist = "",
+		        .album_artist = "", .album = "", .genre = ""};
+		CHECK_INT(mdxb_add(b, &e), 0);
+	}
+	CHECK_INT(mdxb_write(b, path, 1, NULL), 0);
+	mdxb_free(b);
+	sdk_media_set_dir(dir);
+	CHECK_INT(fw89_media_count(FW89_MV_FOLDERS, FW89_MEDIA_NONE), 2);
+	for (unsigned i = 0; i < 2; i++) {
+		struct fw89_media_group g;
+		uint32_t id;
+		CHECK_INT(fw89_media_ids(FW89_MV_FOLDERS, FW89_MEDIA_NONE, i, &id, 1), 1);
+		CHECK_INT(fw89_media_group(FW89_MV_FOLDERS, id, &g), 0);
+		CHECK_STR(g.name, names[i]);
+		CHECK(!strncmp(g.sub, folders[i], strlen(g.sub)));
+	}
+	sdk_media_close_index();
+}
+
+/* The ids of a folder's files: with the library's entry, and with only a name. */
+static void test_media_files(const char *dir) {
+	struct mediad_config cfg;
+	char music[500], path[600], got[600];
+	snprintf(music, sizeof(music), "%s/folder", dir);
+	mkdir(music, 0755);
+	static const char *const names[] = {"a.mp3", "b.mid"};
+	for (unsigned i = 0; i < 2; i++) {
+		snprintf(path, sizeof(path), "%s/%s", music, names[i]);
+		FILE *f = fopen(path, "w");
+		CHECK(f != NULL);
+		if (f)
+			fclose(f);
+	}
+	snprintf(path, sizeof(path), "%s/library.idx", dir);
+	struct mdxb *b = mdxb_new(1);
+	struct mdxb_entry e = {.folder = music, .name = "a.mp3", .title = "Title", .artist = "Artist",
+	        .album_artist = "", .album = "Album", .genre = ""};
+	CHECK_INT(mdxb_add(b, &e), 0);
+	CHECK_INT(mdxb_write(b, path, 1, NULL), 0);
+	mdxb_free(b);
+	sdk_media_set_dir(dir);
+	mediad_config_default(&cfg);
+	cfg.cache_dir = dir;
+	struct mediad *md = mediad_create(&cfg);
+	CHECK(md != NULL);
+	snprintf(path, sizeof(path), "%s/b.mid", music);
+	CHECK_INT(mediad_play_file(md, path), MEDIAD_EOK);
+	while (mediad_step_wait(md) == 0)
+		mediad_step(md);
+	uint32_t ids[3];
+	CHECK_INT(mediad_view_page(md, MEDIAD_V_QUEUE, MDX_NONE, 0, 3, ids), 2);
+	struct fw89_song song;
+	CHECK_INT(fw89_media_song(ids[0], &song), 0);
+	CHECK_STR(song.title, "Title");
+	CHECK_STR(song.album, "Album");
+	CHECK(song.id == ids[0] && song.album_id != FW89_MEDIA_NONE);
+	CHECK_INT(fw89_media_song(ids[1], &song), 0);
+	CHECK_STR(song.title, "b");
+	CHECK(song.id == ids[1] && song.album_id == FW89_MEDIA_NONE && song.title_from_name);
+	CHECK_INT(fw89_media_path(ids[1], got, sizeof(got)), strlen(path));
+	CHECK_STR(got, path);
+	mediad_destroy(md);
+	CHECK_INT(fw89_media_song(ids[0], &song), -ENOENT);
+	CHECK_INT(fw89_media_path(ids[0], got, sizeof(got)), -ENOENT);
+	sdk_media_close_index();
 }
 
 /* Names as Files sorts them: numbers by value, case and accents ignored, then bytes. */
@@ -316,8 +433,91 @@ static void test_names(void) {
 	CHECK(fw89_same_name("", ""));
 }
 
+/* Claim the service reference before replying, just as audiod does.
+ * The reader can then consume a short sound after the writer has closed. */
+static void *accept_pcm(void *arg) {
+	struct bus *b = arg;
+	struct bus_msg msg;
+	struct audiod_msg request = {0};
+	if (bus_recv(b, &msg, 5000) != (int)sizeof(request.u.feed) || msg.h.type != AUDIOD_REQ_FEED)
+		return NULL;
+	memcpy(&request, msg.data, sizeof(request.u.feed));
+	struct audiod_feed *feed = audiod_claim_feed(request.u.feed.feed);
+	bus_reply(b, &msg, feed ? 0 : -EINVAL, NULL, 0);
+	return feed;
+}
+
+static void test_pcm(struct bus *b) {
+	fw89_pcm *stream = NULL;
+	int16_t samples[16384] = {-32768, 32767, 0, -1};
+	CHECK_INT(fw89_pcm_open(0, 1, &stream), -EINVAL);
+	CHECK_INT(fw89_pcm_open(8000, 3, &stream), -EINVAL);
+	CHECK_INT(fw89_pcm_open(8000, 1, &stream), 0);
+	if (!stream)
+		return;
+	size_t room = fw89_pcm_room(stream);
+	CHECK_INT(fw89_pcm_write(stream, NULL, 1), -EINVAL);
+	CHECK_INT(fw89_pcm_write(stream, samples, 4), 4);
+	CHECK_INT(fw89_pcm_room(stream), room - 4);
+	CHECK_INT(fw89_pcm_queued(stream), 0);
+	pthread_t thread;
+	CHECK_INT(pthread_create(&thread, NULL, accept_pcm, b), 0);
+	CHECK_INT(fw89_pcm_close(stream, true), 0);
+	void *feed = NULL;
+	CHECK_INT(pthread_join(thread, &feed), 0);
+	CHECK(feed != NULL);
+	if (feed) {
+		struct dec_reader reader;
+		uint8_t header[44], expected[44];
+		int16_t received[4];
+		audiod_feed_reader(feed, &reader);
+		audiod_feed_pcm_header(expected, 8000, 1);
+		CHECK_INT(reader.read(reader.ctx, header, sizeof(header)), sizeof(header));
+		CHECK_INT(memcmp(header, expected, sizeof(header)), 0);
+		CHECK_INT(reader.read(reader.ctx, received, sizeof(received)), sizeof(received));
+		CHECK_INT(memcmp(received, samples, sizeof(received)), 0);
+		CHECK_INT(reader.read(reader.ctx, received, sizeof(received)), 0);
+		audiod_feed_unref(feed);
+	}
+
+	CHECK_INT(fw89_pcm_open(44100, 2, &stream), 0);
+	if (!stream)
+		return;
+	room = fw89_pcm_room(stream);
+	CHECK(room > 0 && room <= 8192);
+	CHECK_INT(pthread_create(&thread, NULL, accept_pcm, b), 0);
+	CHECK_INT(fw89_pcm_write(stream, samples, 8192), room);
+	CHECK_INT(pthread_join(thread, &feed), 0);
+	CHECK_INT(fw89_pcm_room(stream), 0);
+	CHECK_INT(fw89_pcm_write(stream, samples, 1), 0);
+	CHECK(feed != NULL);
+	if (feed) {
+		struct dec_reader reader;
+		uint8_t bytes[44];
+		audiod_feed_reader(feed, &reader);
+		CHECK_INT(fw89_pcm_queued(stream), room);
+		CHECK_INT(reader.read(reader.ctx, bytes, 4), 4);
+		CHECK_INT(fw89_pcm_queued(stream), room);
+		CHECK_INT(reader.read(reader.ctx, bytes, 44), 44);
+		CHECK_INT(fw89_pcm_queued(stream), room - 1);
+		CHECK_INT(fw89_pcm_write(stream, samples, 12), 12);
+		CHECK_INT(fw89_pcm_room(stream), 0);
+		audiod_feed_abort(feed);
+		CHECK_INT(fw89_pcm_room(stream), 0);
+		CHECK_INT(fw89_pcm_write(stream, NULL, 0), -EPIPE);
+		CHECK_INT(fw89_pcm_write(stream, samples, 1), -EPIPE);
+		CHECK_INT(fw89_pcm_queued(stream), 0);
+	}
+	CHECK_INT(fw89_pcm_close(stream, false), 0);
+	if (feed)
+		audiod_feed_unref(feed);
+}
+
 /* A beep goes to audiod without waiting for an answer: here audiod never gives one. */
 static void test_beep(void) {
+	fw89_pcm *stream = NULL;
+	CHECK_INT(fw89_pcm_open(44100, 2, &stream), -ENOSYS);
+	CHECK_INT(fw89_audio_tone(440, 100, 4), -ENOSYS);
 	char prefix[24];
 	struct bus_msg msg;
 	struct timespec t0, t1;
@@ -337,6 +537,71 @@ static void test_beep(void) {
 	CHECK_INT(msg.h.type, AUDIOD_REQ_BEEP);
 	CHECK_INT(msg.h.kind, BUS_K_SEND);
 	CHECK_INT(bus_recv(audiod, &msg, 0), -EAGAIN);
+	CHECK_INT(fw89_audio_tone(16384, 100, 4), -ERANGE);
+	CHECK_INT(fw89_audio_tone(440, 100, 4), 0);
+	CHECK_INT(bus_recv(audiod, &msg, 0), (int)sizeof(uint32_t));
+	CHECK_INT(msg.h.type, AUDIOD_REQ_TONE);
+	uint32_t tone;
+	memcpy(&tone, msg.data, sizeof(tone));
+	CHECK_INT(AUDIOD_TONE_FREQ(tone), 440);
+	CHECK_INT(AUDIOD_TONE_MS(tone), 100);
+	CHECK_INT(AUDIOD_TONE_LEVEL(tone), 4);
+	test_pcm(audiod);
+	sdk_port_init(NULL);
+	bus_close(audiod);
+	bus_close(ui);
+}
+
+/* audiod for test_audio_error: answers each status call with the next of TRACKS. */
+struct status_server {
+	struct bus *bus;
+	const uint32_t *tracks;
+	unsigned n;
+};
+
+static void *serve_status(void *arg) {
+	struct status_server *s = arg;
+	for (unsigned i = 0; i < s->n; i++) {
+		struct bus_msg msg;
+		struct audiod_status st = {.track = s->tracks[i]};
+		if (bus_recv(s->bus, &msg, 5000) < 0)
+			break;
+		CHECK_INT(msg.h.type, AUDIOD_REQ_STATUS);
+		CHECK_INT(bus_reply(s->bus, &msg, 0, &st, sizeof(st)), 0);
+	}
+	return NULL;
+}
+
+/* The state has the last error until a later track opens: also a failed open's, which leaves
+ * audiod at the track before or at none (0). A stop of the later one doesn't bring it back. */
+static void test_audio_error(void) {
+	static const uint32_t tracks[] = {5, 5, 6, 0, 7, 0};
+	static const int32_t errors[] = {0, -ENOENT, -ENOENT, -ENOENT, 0, 0};
+	struct fw89_playback pb;
+	struct bus *ui = bus_open(BUS_EP_UI, 0), *audiod = bus_open(BUS_EP_AUDIOD, 0);
+	CHECK(ui && audiod);
+	if (!ui || !audiod)
+		return;
+	struct status_server s = {.bus = audiod, .tracks = tracks, .n = 6};
+	pthread_t thread;
+	CHECK_INT(pthread_create(&thread, NULL, serve_status, &s), 0);
+	sdk_port_init(ui);
+	for (unsigned i = 0; i < 6; i++) {
+		CHECK_INT(fw89_audio_state(&pb), 0);
+		CHECK_INT(pb.track, tracks[i]);
+		CHECK_INT(pb.error, errors[i]);
+		if (i == 0)
+			sdk_audio_error_heard(6, -ENOENT);
+	}
+	pthread_join(thread, NULL);
+	/* A later track that only an event told of. */
+	sdk_audio_error_heard(8, -EIO);
+	sdk_audio_from_status(&(struct audiod_status){.track = 9}, &pb);
+	CHECK_INT(sdk_audio_error_at(0), 0);
+	/* Another client's sound (a MIDlet's) while the queue is stopped is not the player's. */
+	pb.state = FW89_PLAY_PLAYING;
+	CHECK_INT(sdk_audio_player_state(&pb, FW89_PLAY_PLAYING), FW89_PLAY_PLAYING);
+	CHECK_INT(sdk_audio_player_state(&pb, FW89_PLAY_STOPPED), FW89_PLAY_STOPPED);
 	sdk_port_init(NULL);
 	bus_close(audiod);
 	bus_close(ui);
@@ -402,6 +667,9 @@ int main(int argc, char *argv[]) {
 		fprintf(stderr, "usage: test_sdk WORKDIR\n");
 		return 2;
 	}
+	fw89_code_sync(NULL, 0);
+	uint32_t code = 0;
+	fw89_code_sync(&code, sizeof(code));
 	rm_tree(argv[1]);
 	mkdir(argv[1], 0755);
 	snprintf(settings_dir, sizeof(settings_dir), "%s/settings", argv[1]);
@@ -414,8 +682,11 @@ int main(int argc, char *argv[]) {
 	test_audio();
 	test_sms_without_service();
 	test_media(argv[1]);
+	test_media_folders(argv[1]);
+	test_media_files(argv[1]);
 	test_names();
 	test_beep();
+	test_audio_error();
 	test_inflate();
 	return check_result("test_sdk");
 }

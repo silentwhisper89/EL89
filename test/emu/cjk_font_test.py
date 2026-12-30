@@ -2,16 +2,16 @@
 # SPDX-License-Identifier: MIT
 """The CJK font as the cjkfont package (D131), in the emulator.
 
-Boots build/<board>-debug/ with its default packages (cjkfont among them) and a kanji, Hangul
+Boots build/<board>/ with its default packages (cjkfont among them) and a kanji, Hangul
 and arrow label on the top layer (fw89 ui-cjk show), then checks:
   font:      the store keeps the package open: "ui-cjk: font", a kanji as wide as the font has it;
   write:     with the emulator's NOR times (the chip's), the terminal uninstalls and installs
-             documents.pkg89 again: during the job the label shows boxes ("ui-cjk: boxes", a
+             archives.pkg89 again: during the job the label shows boxes ("ui-cjk: boxes", a
              kanji as wide as LVGL's placeholder), the UI keeps answering, and afterwards the
              font is back;
   missing:   the terminal uninstalls cjkfont: boxes, the arrows still the image's own, and the
              UI stays usable (the menu opens and closes, the label is drawn: cjk-missing.png);
-  restore:   installing cjkfont.elf again brings the font back.
+  restore:   installing cjkfont.so again brings the font back.
 No assertion or unclaimed fault on the console. Screenshots go to build/check/cjk-font-<board>/.
 
   test/emu/cjk_font_test.py --board el71|s75 [--name NAME] [--no-build]
@@ -92,18 +92,18 @@ def main():
         emu('serial', name, '--send', f'fw89 terminal type {line}' + r'\n', '--timeout', '3')
         return wait(expect, start, timeout)
 
-    if not a.no_build and not run([PY, 'tools/fw89.py', 'build', '--board', board, '--debug']):
+    if not a.no_build and not run([PY, 'tools/fw89.py', 'build', '--board', board]):
         sys.exit(f'FAIL {board}: cjk-font: the build failed')
-    packages = ROOT / f'build/{GEN[board]}-debug/packages'
+    packages = ROOT / f'build/{GEN[board]}/packages'
     data = Path(tempfile.mkdtemp(prefix='cjk-data-', dir=ROOT / 'tmp'))
     (data / 'pkg').mkdir()
-    for f in ('cjkfont.elf', 'documents.pkg89'):
+    for f in ('cjkfont.so', 'archives.pkg89'):
         shutil.copy(packages / f, data / 'pkg' / f)
     roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
     keys = {role: QEMU_KEYS[roles[role]] for role in ('center', 'soft_right')}
     flash = out / 'flash.bin'
     try:
-        if not run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+        if not run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
                     '--no-samples', '--out', flash]):
             sys.exit(f'FAIL {board}: cjk-font: the flash failed')
         emu('start', name, '--device', f'siemens-{board}', '--flash', flash, '--serial', '--rw',
@@ -121,13 +121,13 @@ def main():
 
             # A store write closes the package: boxes meanwhile, the font back after it.
             emu('serial', name, '--send', r'fw89 terminal mirror\n', '--timeout', '15')
-            check(bool(term('uninstall documents', r'terminal\| documents uninstalled', 60)),
-                  'write: documents uninstalled')
+            check(bool(term('uninstall archives', r'terminal\| archives uninstalled', 60)),
+                  'write: archives uninstalled')
             start = mark()
-            term('install /data/pkg/documents.pkg89', r'terminal: OK', 5)
+            term('install /data/pkg/archives.pkg89', r'terminal: OK', 5)
             during = None
             end = PhoneDeadline(name, 60)
-            while not end.expired() and not wait(r'documents installed', start, 0.1):
+            while not end.expired() and not wait(r'archives installed', start, 0.1):
                 s = state()
                 check(s is not None, 'write: the UI answers during the install')
                 if s and s[0] == 'boxes':
@@ -138,7 +138,7 @@ def main():
                 time.sleep(0.5)
             check(during is not None and font is not None and during[1] != font[1] and
                   during[3] == font[3], f'write: boxes during the install ({during})')
-            check(bool(wait(r'documents installed', start, 120)), 'write: the install ends')
+            check(bool(wait(r'terminal\| archives installed', start, 120)), 'write: the install ends')
             check(bool(wait(r'ui: CJK font open', start, 10)), 'write: the package opens again')
             after = state()
             check(after == font, f'write: the font is back ({after})')
@@ -159,7 +159,7 @@ def main():
             emu('shot', name, out / 'cjk-missing.png')
 
             emu('serial', name, '--send', r'fw89 terminal mirror\n', '--timeout', '15')
-            check(bool(term('install /data/pkg/cjkfont.elf', r'terminal\| cjkfont installed',
+            check(bool(term('install /data/pkg/cjkfont.so', r'terminal\| cjkfont installed',
                             120)), 'restore: cjkfont installed')
             restored = state('hide')
             check(restored == font, f'restore: the font is back ({restored})')

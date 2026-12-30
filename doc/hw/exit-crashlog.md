@@ -3,11 +3,12 @@
 ## Summary
 
 The flash region the stock calls **EXIT** (EL71, E71, S68: A3FC0000–A3FFFFFF, 256 KiB; S75:
-A3FE0000–A3FFFFFF, 128 KiB) is a log-structured record store: the stock's exit (crash) history
-and the reasons of past power-offs. FW89's flash map calls it "EXIT" too (architecture.md §4) and keeps its crash reports there
-(decisions.md D101). The format with every rule a writer must keep is written up in siesexit's
-[doc/stock-exit.md](../../third_party/siesexit/doc/stock-exit.md); this file keeps the facts with
-their addresses.
+A3FE0000–A3FFFFFF, 128 KiB; SGOLD: one
+128 KiB sector, fact 29) is a log-structured record store: the stock's exit (crash) history and
+the reasons of past power-offs. FW89's flash map calls it "EXIT" too (architecture.md §4) and keeps
+its crash reports there (decisions.md D101). The format with every rule a writer must keep is
+written up in siesexit's [doc/stock-exit.md](../../third_party/siesexit/doc/stock-exit.md); this
+file keeps the facts with their addresses.
 
 - **At a crash** the stock's fatal-exit path fills a 0xF4-byte exit record in SRAM and, through a
   callback registered at start-up, appends it to EXIT **from inside the fatal handler**, polling
@@ -17,13 +18,12 @@ their addresses.
 - Records are appended behind each other; a record's last header byte is a status byte whose
   bits are only cleared (FF → FE → FC → F8 → F0 → E0 → C0). Nothing is overwritten in place.
 - When the block fills up the stock keeps about the newest 10 KiB, erases the block and writes
-  them back.
+  them back. The SGOLD's erases it and starts again.
 - The stock can show the log in its developer menu ("Exits" → "Exit Info") and export records as
   HTML files to `0:\Debug`. No AT/BFC reader was found.
 
 The same format is in all seven fullflashes checked (EL71v45 ×2, E71v45, S68v31, S68v52, S75v40,
-S75v47): FW89 could write records the stock tools would read, but nothing outside the stock
-firmware reads them today.
+S75v47), and with small differences in 107 SGOLD ones (facts 29–33). FW89 writes its own records in it ("What FW89 does").
 
 ## Layout
 
@@ -72,7 +72,6 @@ offset table at +4 and from +0xC five NUL-terminated strings: the build id with 
 the build time (`"20061124T142710+0100"`), the hardware id (`"mch_x75idbi18"`) and the project
 (`"M_swiftemea_TH"` EL71, `"M_polaremea_TH"` S68, `"M_minosemea_TH"` S75). Written only when the
 strings differ from the last such record, so a firmware update adds one (S75v47: four, v32 → v47).
-This is the "model string" decisions.md D8 noted.
 
 **Kind-4 record** (L = 0x30): a named data blob (for example "Exit_CepName", the name of the
 crashed process) stored from the block's end downwards; the record holds its location and size.
@@ -96,7 +95,7 @@ crashed process) stored from the block's end downwards; the record holds its loc
 | 13 | No AT command, BFC service or OBEX path reading EXIT was found. Outside the phone the only way is a fullflash read (the bytes at the offsets above). | el71 | string and xref search | not found (negative search) |
 | 14 | The S68 (v31, v52), E71v45 and S75 (v40, v47) dumps have the same block header, record header and exit-record layout; on the EL71 family the stream is in A halves, on the S75 contiguous. The S68/S75 firmware addresses of the writer weren't looked up. | s68, s75, e71 | dumps | verified (dumps) |
 | 15 | **The record iterator** (shared by the mount scan, the compactor and the readers) walks forward from offset 0; the block header is itself a record (kind 1, L 0). Per header: status FF with the other three bytes FF is the end (5); status FF with any other byte not FF is corrupt (8); status FE (only the status programmed) steps 4 bytes without using L; any other status steps 4 + L. A step reaching the region's limit returns 7. The **length field is one byte**: a record is at most 4 + 255 bytes. | el71 | A055F754 (classify), A055F6C8 (step), A055F640 (init), A055F668 (body read, bound-checked against the limit) | from stock code |
-| 16 | **Classification by kind**: 1 block header, 2 firmware info, 3 exit record, **4, 5 and 6 all "record with a blob"**; each only when the status lies in a per-mode window (tables A0820992/A082099D for kinds 3–6, A08209A8/A08209B3 for 1–2; mode 3: kinds 1–2 E0…F8, **kind 3 F8 only**, kinds 4–6 use mode 0's window C0…FC; corrected 2026-12-15 from the tables, earlier "F8…E0 for kinds 1–3" was wrong). Records with status FE or FD are skipped inside the classifier. **Any other kind (0, 7–255), or a status outside the window, classifies as 0 and is stepped over by L**: no error. | el71 | A055F754, tables A0820990–A08209BF | from stock code |
+| 16 | **Classification by kind**: 1 block header, 2 firmware info, 3 exit record, **4, 5 and 6 all "record with a blob"**; each only when the status lies in a per-mode window (tables A0820992/A082099D for kinds 3–6, A08209A8/A08209B3 for 1–2; mode 3: kinds 1–2 E0…F8, **kind 3 F8 only**, kinds 4–6 use mode 0's window C0…FC). Records with status FE or FD are skipped inside the classifier. **Any other kind (0, 7–255), or a status outside the window, classifies as 0 and is stepped over by L**: no error. | el71 | A055F754, tables A0820990–A08209BF | from stock code |
 | 17 | **Compactor** (A055E2A8): skips the oldest records, summing 4 + L (and the blob size at record +0xC for kinds 4–6) until the rest is under 0x2800 bytes, remembering the newest kind-2 record; a second kind-1 record aborts (3, nothing erased). It then skips leading kind-4–6 records, copies the block header, the newest firmware info, and every later kind-2 and kind-3 record into a RAM buffer, and for kinds 4–6 the blob too (blob address at record +4, size u32 at +0xC; blobs packed down from buffer +0x2800, the record's address rewritten). **Kind-0 and unknown-kind records count toward the 10 KiB but are not copied** (dropped). A step error (7, 8, 9) aborts with 3 before anything is erased. The buffer is malloc(0x281C) (0x1C bytes bookkeeping); erase and the two programs follow (fact 9). | el71 | A055E2A8; A055E770 states 4–8 | from stock code |
 | 18 | **Mount scan** (A055E770, run before every append): kind 0 or status outside E0…F8 count as "other", an unknown kind with status E0…F8 counts as "unknown" (counter A8E2E028): neither is an error. A status byte not in {FE, FC, F8, F0, E0, C0, 80, 00} counts as bad; a second kind-1, a kind 3 without a kind 2 before it, a kind 4–6 without a kind 3 before it, a sequence not above the last, or a blob read failing are each handled by a byte of the scan's configuration. Kinds 4–6 set the region's limit to their blob address (A8F593C4). After the walk the scan checks that the next N bytes are blank (A055FED4, 128-byte reads); too few left (7) or a non-blank byte (6) sets an error flag. | el71 | A055E770 state 3, A055FED4, A055E044 (free = limit − write pointer) | from stock code |
 | 19 | **Scan configurations**: at a crash the writer (A04E43FC → A055F1AC) uses the ROM block A080ABD8: N = 0x1FC + 0x820 = 0xA1C, and byte +0xF = 2, +9 = 2, +0xC = 2. With 2, a flagged error (free area not blank, **less than 0xA1C bytes free**, a corrupt header, a second kind-1 record) **erases the whole EXIT block** (A04E3D74 "Reg-Erase", via A055F384). The boot path (A04E5678, set 1 from A055E150: EELITE block 0x153 if it is 80 bytes with version 1, else ROM A0820934) uses N = 0x5DC + 0xA00 = 0xFDC and byte +0xF = 1: a flagged error only requests the compaction (A8E2DFFC = 1). Bad status bytes (+0xD) and unknown kinds are only counted in both. | el71 | A080ABD8, A0820934–A0820983, A04E43FC (call at A04E4480), A04E5678, A055E150, A04E3D74 | from stock code; EELITE 0x153: fact 21 |
@@ -106,25 +105,50 @@ crashed process) stored from the block's end downwards; the record holds its loc
 | 23 | **Kinds 4–6**: body +0 is the blob's flash address, +8 its size (u32); the lowest blob address is the region's limit for records. E71v45 holds 74 such records, EL71v45 one. | el71, e71 | A055E770, dumps | verified (dumps) |
 | 24 | **Type-7 codes and texts**: 0x203 undefined instruction (FILE "Undefined_Instruction!"), 0x205 data abort ("Data_Abort!"), 0x206 prefetch abort ("Prefetch_Abort!"); ExitString "Address: 0x%08X". **Turn-off texts** by PMIC reason 1–9: No_Reason_Stored, Undervoltage_VBATT, Undervoltage_REG_3, Undervoltage_REG_2a, Undervoltage_REG_1, Shutdown_By_Register, WatchDog_min_Time, WatchDog_max_Time, Overvoltage_VBATT; FILE "TurnOff!" or "TurnOff_PAsic!". | all | strings and dumps | verified (dumps) |
 | 25 | **The stock accepts FW89's EXIT** (emulator, EL71v45 on a copy with the EXIT of an FW89 run: header, FW89 firmware info, turn-off records, unchecked type-7 exits with kind-0x89 report parts): it boots to the idle screen, lists the records, leaves the unchecked ones (F8) as they are within 90 s and appends its own firmware info; FW89's kind-0x89 parts are left as they are and nothing is erased. | el71 | emulator, siesexit-dump before and after | verified (emulator) |
+| 26 | **The crash callbacks.** The fatal-exit handler A0560A34 runs up to 8 callbacks registered with A0560984 (function, priority), in the order of their priorities 1 to 5, before it fills the rest of its record and stops. Known: 2 the TPU (fact 27), 3 the SIM (fact 28), 4 the charge gate and 5 the click sound ([pmic.md](pmic.md) fact 38). | el71 | A0560A34, A0560984; registrations A0984780, SIMDD_Init A05795B0, A04FA58C, A04FA598 | from stock code |
+| 27 | **The transmitter in a crash** (A098471A, priority 2): TPU_TGER = the word at 0x3184 without the extra groups of 0x3188 ([gsm-l1.md](gsm-l1.md) fact 31), then TPU_PARAM = 1 (TINI, with FDIS clear, so the fade-out unit is on; it runs at 3), then TPU_FADE = 0. The counter keeps running. | el71 | A098471A–A0984730; literals A09849FC (0x3184), A0984A00 (F6400040) | from stock code; that the fade-out unit ends a transmission: inference from its name |
+| 28 | **The SIM in a crash** (A0579548, priority 3): the SIM module's clock on (SIM_CLC bit 0 clear), then SIM_CON bit by bit: UARTON off, SIMRST low, CLKHIGH clear, SIMON off (the card's clock), SIMIOL off (the I/O line). SIMEN stays, and the supply isn't switched: that needs the PMIC's I2C. | el71 | A0579548–A05795AC, A08071AC, A0807170 | from stock code |
+| 29 | **EXIT on the SGOLD** is one 128 KiB sector, the only one of its table entry, with a contiguous stream: 200000–220000 on layout A, 1FA0000–1FC0000 on layouts B, in every one of 107 distinct dumps. In both it shares its 2 MiB partition with EEFULL and stock volumes. 100 dumps have the header 01 00 01 F8; 7 factory-new ones (C65v12, S65v12, SK65v34, SL65v12 and v49, a clean ME75v22) have 00 00 01 F8. | s66, s65, sp65, cx65, cx70, m65, c65, c6v, c72, sl65, c75, me75, cf75, cx75, m75, sk65 | dumps; `tools/re/stock_volumes.py --check` | verified (dumps) |
+| 30 | **SGOLD records.** Only kinds 1, 2 (firmware info, L 60–7C) and 3 (exit, L F8) occur. An exit record's version byte is **3** in all of 15,125 (SGOLD2: 4), its type 1 (10,158), 2 (4,902), 8 (57) or 3 (8), **never 7**: an abort is type 2 with ExitCode 0x203, 0x205 or 0x206, FILE "Data_Abort!" and the like, ExitString "Address: 0x%08X" and the address at body +0C. A turn-off has 1 at body +0A and the texts of fact 24. | as 29 | dumps | verified (dumps) |
+| 31 | **The SGOLD's walker, statuses, order of writing and classes are the EL71's** (facts 3, 15, 16), and unknown kinds are only counted. **It never compacts.** Before a crash record it scans with the settings at A0B88590: 0x1FC bytes free and blank, else, or with a corrupt header, a second kind-1 record or one past the limit, **"Reg-Erase" of the whole region**; the sequence goes on (dumps restart at 519, 1038, 6229 …). At boot (EELITE block 0x153, else ROM A147C5D8) it wants 0x100 bytes, erases nothing for want of them, and then writes no turn-off record. A first record that isn't a kind-1 header, or one with a flag above 1, is erased at any scan. FW89's reserve of 0xFDC bytes (fact 19) is above both. | s66 | S66v34: scan step A142727C, start A1427A48, header A12F957C, next record A12F94F0, blank check A12F9A14, find A12F98D0, settings A1427078, space A1426FE0, known kinds A142719C, write step A0C5AC90, header write A0C5AF28, status A0C5B14C, exit record A14096A8, turn-off A12549E0, erase A137A6F0 | from stock code |
+| 32 | **A block header's flag** 1 stands for the whole region, 0 for its first 0x200 bytes, and any other is damage. The EL71 has the same rule in its mount scan. | s66, el71 | S66v34 A142727C; EL71v45 A055E770 | from stock code |
+| 33 | **The code of fact 31 is the same** in C65 v12, v54, v56; C6V v25; C72 v16, v22; C75 v22, v24, v47; CF75 v07, v10, v22, v23; CX65 v50; CX70 v25, v50, v56; CX75 v05, v12, v13, v25; M65 v58; M75 v12, v25; ME75 v22; S65 v12, v16, v25, v50, v58; S66 v54; SK65 v34, v50; SL65 v12, v43, v50, v53; SP65 v50, but for the order of some instructions and, on the 75 series, four structure offsets; the settings are equal. The prototype S66 v00 is compiled differently and has the same logic and crash settings (A1102E1C). | as 29 | functions compared with addresses masked | from stock code |
+| 34 | **The SGOLD's stock accepts an EXIT written by FW89** (kept stock records, FW89's exits, kind-0x89 parts, a compacted log): it starts, erases nothing, sets the newest exit record from F8 to F0 and appends its own kind-2 record. | s66, s65, c75, sk65 | S66v34, S65v58, C75v24, SK65v50 started on the flash `logs_test.py` leaves | verified (emulator) |
 
 ## What FW89 does
 
-FW89 writes its crash reports and turn-off records here in the stock's format (decisions.md D101,
-library siesexit, kind 0x89 for the report's parts). The S68/S75 addresses of the stock's writer
-are still not looked up (fact 14); the dumps show the same format.
+FW89 writes its crash reports, and turn-off records for faults only ([logs.md](../logs.md)), here in the stock's format (decisions.md D101,
+library siesexit). The report goes into records of kind 0x89 behind its exit record; their layout,
+the write order and the free-space rules are in siesexit's
+[doc/stock-exit.md](../../third_party/siesexit/doc/stock-exit.md). The stock-visible exit record is
+written first, so a cut in the middle of a report still leaves it. A report is several payloads of that
+kind, numbered from 0, each whole with its own CRC-32, so what was written before a fault or the end
+of the power is readable; number 0xFFFE is the line that says what was cut. A hang's exit record is
+type 2 with the thread's name as FILE and the watchdog's reason as ExitString.
 
-SGOLD flash images (D117) write the same records into a crash log sector of their own, not the
-stock's EXIT: [sgold-flash.md](sgold-flash.md#crash-log).
+On the SGOLD everything goes into the stock's EXIT too, with that stock's record version and types
+(`exitlog_as_stock()`, `exit_version` in the board table). The storage arms the sector
+(`fw89_sgold_storage.c`, `crashlog_arm()`) once the phone's map is known, if the flash is writable and
+the stock's table has EXIT where boardgen's `SGOLD_EXIT` does. Neither the drives nor the apps area
+have it.
 
 ### Consequences for FW89's own records
 
-- One record carries at most 255 bytes: FW89's ~8.9 KiB report must be split into records.
+- One record carries at most 255 bytes, so FW89's ~8.9 KiB report is split into records (about 40,
+  ~9.9 KiB of EXIT per crash).
 - A kind the stock doesn't know (7–255) is skipped by every stock walk, never makes the scan erase
   or stop, and is dropped at the stock's next compaction (it still counts toward the 10 KiB kept,
-  so fewer stock records survive). Kinds 4–6 carry blob semantics (limit, blob copy): not usable.
+  so fewer stock records survive). FW89's own compaction keeps more, unread crashes first and the checked
+  ones too, each with its report, and leaves out a kind 4–6 record cut before its blob's size was written,
+  which the stock would copy unchecked. Kinds 4–6 carry blob semantics (limit, blob copy): not usable.
 - Never write a second kind-1 record, never a status byte outside {FE, FC, F8, F0, E0, C0, 80, 00},
   never leave non-0xFF bytes after the last record, and leave at least 0xFDC bytes free: a stock
   firmware that crashes with less than 0xA1C free erases the block (fact 19).
+- A start of the stock leaves a damaged block as it is, and its next crash erases it. FW89's start
+  rewrites it from the records in front of the damage
+  ([logs.md](../logs.md#where-a-panic-writes)).
+- Never program body bytes before the header: status FF with other bytes written is corrupt, and a
+  stock crash then erases the block (facts 15, 19).
 
 ## Open questions
 

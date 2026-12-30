@@ -27,6 +27,7 @@ static int width, height;
 static unsigned number, shown;
 static unsigned viewers;
 static bool held, ended;
+static volatile bool announced; /* set by the VM's thread, cleared by the UI's */
 /* The window: the MIDlet's win_w x win_h pixels shown at dst_x, dst_y, dst_w x dst_h of the
    screen; win_w 0 is the whole screen, unscaled. */
 static int win_w, win_h, dst_x, dst_y, dst_w, dst_h;
@@ -345,7 +346,19 @@ int java_frame_prepare(void) {
 	return ret;
 }
 
+bool java_frame_due(void) {
+	if (announced)
+		return false;
+	announced = true;
+	return true;
+}
+
+void java_frame_announced(void) {
+	announced = false;
+}
+
 void java_frame_reset(void) {
+	announced = false;
 	pthread_mutex_lock(&lock);
 	wait_unheld();
 	if (viewers && frame) {
@@ -471,6 +484,23 @@ bool java_frame_game(const int *src, int *screen, int count, int capacity, int s
 	return ok;
 }
 
+/* When a panel transfer already holds the pixels still, a game repainting the
+   identical frame can finish without waiting for the transfer or writing anything. */
+static bool same_pixels(const uint32_t *dst, const int *src, int n) {
+	while (n >= 4) {
+		if (((dst[0] ^ (uint32_t)src[0]) | (dst[1] ^ (uint32_t)src[1]) |
+		        (dst[2] ^ (uint32_t)src[2]) | (dst[3] ^ (uint32_t)src[3])) != 0)
+			return false;
+		src += 4;
+		dst += 4;
+		n -= 4;
+	}
+	while (n-- > 0)
+		if (*dst++ != (uint32_t)*src++)
+			return false;
+	return true;
+}
+
 unsigned java_frame_write(const int *rgb, int count, int offset, int scanlength, int x, int y,
         int w, int h) {
 	unsigned ret = 0;
@@ -493,8 +523,23 @@ unsigned java_frame_write(const int *rgb, int count, int offset, int scanlength,
 			pthread_mutex_unlock(&lock);
 			return 0;
 		}
+		/* Spend only an existing wait on comparisons, at most one compact screen.
+		   Count the time as part of the write, even if we end up waiting too. */
+		uint32_t compare = 0;
+		if (held && number && !win_w && x1 - x0 == width && scanlength == width &&
+		        width * (y1 - y0) <= 132 * 176) {
+			compare = GFX_NOW();
+			if (same_pixels(frame + y0 * width, rgb + (origin + y0 * width),
+			        width * (y1 - y0))) {
+				GFX_ADD(GFX_JAVA_WRITE, compare, 0);
+				ret = ++number;
+				pthread_mutex_unlock(&lock);
+				return ret;
+			}
+			compare = GFX_NOW() - compare;
+		}
 		wait_unheld();
-		uint32_t t0 = GFX_NOW();
+		uint32_t t0 = GFX_NOW() - compare;
 		if (scaled()) {
 			int area[4];
 			put_scaled(rgb + origin, scanlength, x0, y0, x1, y1, area);

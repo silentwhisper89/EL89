@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
-import { copyFileSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { type Board, DEFAULT_BOARDS, IMAGE_KINDS, loadBoard, loadFlashmap, offsetOf, regionOf } from './board.ts';
-import { findSidecar } from './esn.ts';
 import { buildFlash, mismatchText, verifyKept } from './flash.ts';
 import { readHeader, versionText } from './header.ts';
 import { headerFields, makeImage, readElf } from './image.ts';
@@ -14,7 +13,7 @@ export const USAGE = `usage:
   fw89img inspect FULLFLASH [--board B] [--json]
   fw89img build-flash --board B --base FULLFLASH --image IMG [--out OUT] [--data-image LFS.bin]
                      [--also BOARD=FULLFLASH ...] [--install-out FILE]
-  fw89img mkimage --board B --elf ELF --out IMG [--version X.Y.Z] [--git-id HEX] [--dirty] [--debug]
+  fw89img mkimage --board B --elf ELF --out IMG [--version X.Y.Z] [--git-id HEX] [--dirty]
   fw89img verify --board B --base FULLFLASH --flash FLASH
 
 Every command takes --boards DIR (default: the repository's boards/), or
@@ -48,7 +47,6 @@ const OPTIONS = {
 	version: { type: 'string' },
 	'git-id': { type: 'string' },
 	dirty: { type: 'boolean' },
-	debug: { type: 'boolean' },
 	json: { type: 'boolean' },
 	help: { type: 'boolean', short: 'h' },
 } as const;
@@ -58,7 +56,7 @@ type Values = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositi
 const ALLOWED: Record<string, (keyof Values)[]> = {
 	'inspect': ['board', 'boards', 'flashmap', 'json'],
 	'build-flash': ['board', 'boards', 'flashmap', 'base', 'image', 'out', 'data-image', 'also', 'install-out'],
-	'mkimage': ['board', 'boards', 'flashmap', 'elf', 'out', 'version', 'git-id', 'dirty', 'debug'],
+	'mkimage': ['board', 'boards', 'flashmap', 'elf', 'out', 'version', 'git-id', 'dirty'],
 	'verify': ['board', 'boards', 'flashmap', 'base', 'flash'],
 };
 
@@ -160,7 +158,7 @@ function cmdBuildFlash(values: Values, io: Io, board: Board): void {
 
 	const installOut = values['install-out'];
 	const inputs: Record<string, string | undefined> = {
-		base: basePath, image: imagePath, 'data image': dataPath, 'base sidecar': `${basePath}.esn`,
+		base: basePath, image: imagePath, 'data image': dataPath,
 	};
 	const also = (values.also ?? []).map((arg, i) => {
 		const eq = arg.indexOf('=');
@@ -174,7 +172,6 @@ function cmdBuildFlash(values: Values, io: Io, board: Board): void {
 		guardOut(installOut, inputs);
 	if (out !== undefined) {
 		guardOut(out, inputs);
-		guardOut(`${out}.esn`, { ...inputs, 'flash output': out, 'install output': installOut });
 		if (installOut !== undefined && sameFile(out, installOut))
 			fail('--out and --install-out must be different files');
 	}
@@ -208,17 +205,6 @@ function cmdBuildFlash(values: Values, io: Io, board: Board): void {
 			fail(`after writing: ${mismatchText(mismatches)}; the output was deleted`);
 	});
 
-	const esnOut = `${out}.esn`;
-	const sidecar = findSidecar(basePath, sha256(base));
-	if (sidecar) {
-		copyFileSync(sidecar, esnOut);
-		lines.push(`esn      ${esnOut} (from ${sidecar})`);
-	} else {
-		rmSync(esnOut, { force: true });
-		io.err(`fw89img: warning: no ESN sidecar for the base (neither ${basePath}.esn nor emu.py's cache); `
-			+ `FW89 boots without one, but to keep the phone's identity run:\n`
-			+ `  python3 tools/emu/emu.py esn ${basePath} --device siemens-${board.name} --out ${esnOut}\n`);
-	}
 	io.out(`${lines.join('\n')}\nwrote ${out}\n`);
 }
 
@@ -226,7 +212,7 @@ function cmdMkimage(values: Values, io: Io, board: Board): void {
 	const elfPath = need(values, 'elf');
 	const out = need(values, 'out');
 	guardOut(out, { ELF: elfPath });
-	const fields = headerFields({ version: values.version, gitId: values['git-id'], dirty: values.dirty, debug: values.debug });
+	const fields = headerFields({ version: values.version, gitId: values['git-id'], dirty: values.dirty });
 	const image = makeImage(board, readElf(read(elfPath, 'ELF'), elfPath), fields);
 	writeOut(out, image);
 	const header = readHeader(image)!;

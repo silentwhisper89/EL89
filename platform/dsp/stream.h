@@ -37,6 +37,7 @@ struct dsp_record {
 #define DSP_STOCK_NTC_TABLE 3u /* doc/hw/battery.md fact 33 */
 #define DSP_STOCK_AUDIO_SCRIPT 4u /* doc/hw/audio-scripts.md, D85 */
 #define DSP_STOCK_SRT_TONES    5u /* doc/hw/srt.md fact S2: the stock's table of SRT tones */
+#define DSP_STOCK_DRUM_PANS    6u /* doc/hw/dsp-midi.md fact 11 */
 
 struct dsp_stock_entry {
 	const uint8_t *data;
@@ -70,6 +71,13 @@ int dsp_stream_find(const uint8_t *region, size_t size, struct dsp_stream *s);
  * record isn't PLOAD, DLOAD or BRANCH or the BRANCH isn't within size; dsp_stream_check() follows.
  */
 int dsp_stream_at(const uint8_t *data, size_t size, uint16_t mask, struct dsp_stream *s);
+
+/*
+ * The first of the streams that lie one behind the other in size bytes at data whose hash is accepted,
+ * checked as by dsp_stream_check(): 0, -ENOENT when none is, -EBADMSG at a malformed one.
+ */
+int dsp_stream_pick(const uint8_t *data, size_t size, uint16_t mask, size_t max_words,
+        const uint8_t (*accepted)[SHA256_BYTES], size_t count, struct dsp_stream *s);
 
 /*
  * Walks the records (PLOAD/DLOAD of at most max_words words each, closed by exactly one

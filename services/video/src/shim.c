@@ -31,9 +31,12 @@ enum {
 	F_SET_VUY,
 	F_VIEW_SIZE,
 	F_FRAME_DIRECT,
-#ifdef FW89_DEBUG
-	F_BENCH_READ, /* debug images only */
+#ifdef FW89_DIAGNOSTICS
+	F_BENCH_READ, /* application images only */
 #endif
+	/* A package made before one of these has all that come before it. */
+	F_OVER,
+	F_SOUND_ERROR,
 	F_COUNT
 };
 
@@ -41,9 +44,10 @@ static const char *const names[F_COUNT] = {"video_set_library_ops", "video_ffmpe
         "video_open", "video_close", "video_get_info", "video_set_view", "video_play",
         "video_pause", "video_seek", "video_state", "video_position", "video_frame",
         "video_get_stats", "video_set_vuy", "video_view_size", "video_frame_direct",
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
         "video_bench_read",
 #endif
+        "video_over", "video_sound_error",
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -69,7 +73,7 @@ int video_ffmpeg_use(const char *package) {
 	return ret;
 }
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 /* The engine's last record, its seq counted on across loads: a new load starts the library's at 0. */
 static struct video_bench bench_last;
 static unsigned bench_base;
@@ -90,14 +94,20 @@ void video_bench_read(struct video_bench *out) {
 }
 #endif
 
-/* The library for one more video: 0, or -ENOPKG when it isn't installed (or the store is busy). */
+/* The library for one more video: 0 or video_library_ops.open's error, with -EAGAIN for a store
+   that is busy: video_open's -EBUSY is another video. */
 static int hold(void) {
 	pthread_mutex_lock(&lock);
 	int ret = 0;
 	if (!users) {
-		ret = ops ? ops->open(ENGINE, names, F_COUNT, fn, &handle) : -ENOPKG;
+		ret = -ENOPKG;
+		for (unsigned n = F_COUNT; ret && ops && n >= F_OVER; n--) {
+			ret = ops->open(ENGINE, names, n, fn, &handle);
+			for (unsigned i = n; i < F_COUNT; i++)
+				fn[i] = NULL;
+		}
 		if (ret)
-			ret = ret == -EBUSY ? -EBUSY : -ENOPKG;
+			ret = ret == -EBUSY ? -EAGAIN : ret;
 		else {
 			((void (*)(const struct video_library_ops *))fn[F_SET_OPS])(ops);
 			((int (*)(const char *))fn[F_FFMPEG_USE])(ffmpeg_set ? ffmpeg : NULL);
@@ -112,7 +122,7 @@ static int hold(void) {
 static void release(void) {
 	pthread_mutex_lock(&lock);
 	if (users && !--users) {
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 		bench_update();
 		bench_base = bench_last.seq;
 #endif
@@ -183,6 +193,17 @@ void video_set_vuy(struct video *v, bool on) {
 
 void video_view_size(struct video *v, int *w, int *h) {
 	((void (*)(struct video *, int *, int *))fn[F_VIEW_SIZE])(v, w, h);
+}
+
+int video_over(struct video *v, const uint16_t *mask, int x, int y, int w, int h) {
+	if (!fn[F_OVER])
+		return -ENOSYS;
+	return ((int (*)(struct video *, const uint16_t *, int, int, int, int))fn[F_OVER])(
+	        v, mask, x, y, w, h);
+}
+
+int video_sound_error(struct video *v) {
+	return fn[F_SOUND_ERROR] ? ((int (*)(struct video *))fn[F_SOUND_ERROR])(v) : 0;
 }
 
 int video_frame_direct(struct video *v, uint32_t *seq,

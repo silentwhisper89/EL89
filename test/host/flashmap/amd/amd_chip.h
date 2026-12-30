@@ -4,10 +4,10 @@
  * 32 MiB each, at 0xA0000000 (CS0, written through CS4) and 0xA2000000 (CS2). Geometry, banks,
  * CFI and the command sequences as the datasheet has them (doc/hw/nor-flash.md, "The AMD command
  * set"): autoselect, CFI query, word and write-buffer program, sector erase, the DQ7/DQ6/DQ5/DQ1
- * status of the bank that is busy while the other banks read array data, the DYB of each sector.
+ * status of the bank that is busy, program suspend and resume, the DYB of each sector.
  * Every cycle that is not part of those sequences (protection, lock register, configuration,
- * Secured Silicon, chip erase, unlock bypass, suspend) counts in amd_bad, as does a cycle that
- * reaches a window whose write protection is not lifted.
+ * Secured Silicon, chip erase, unlock bypass, erase suspend) counts in amd_bad, as does
+ * a cycle that reaches a window whose write protection is not lifted.
  */
 #pragma once
 
@@ -36,9 +36,26 @@ extern unsigned amd_bad;       /* cycles the model refused or that came with the
 extern char amd_bad_what[160]; /* the first of them */
 extern unsigned amd_word_programs, amd_buffer_programs, amd_erases;
 
-/* The next operation started fails: DQ5 (exceeded timing), a write-buffer abort, or never ends. */
-enum amd_inject { AMD_OK, AMD_DQ5, AMD_ABORT, AMD_STUCK };
+/* Force an error or race in the next operation, or a missing or unsupported query reply. */
+enum amd_inject {
+	AMD_OK, AMD_DQ5, AMD_ABORT, AMD_STUCK, AMD_FINISH_ON_SUSPEND, AMD_LATE_SUSPEND,
+	AMD_NO_QUERY, AMD_UNKNOWN_CMDSET
+};
 extern enum amd_inject amd_inject_next;
+
+/* The cycle after this many is a data abort (longjmp 2 to amd_panic_jmp), before it reaches the chip
+ * or, with amd_fault_after, once it has. */
+extern unsigned amd_fault_in;
+extern bool amd_fault_after;
+/* The chip takes any cycle, as the datasheet says: a wrong one in a write-buffer load aborts it,
+ * others end the sequence or, while busy, do nothing. */
+extern bool amd_any_cycle;
+
+/* The status of a buffer program or an erase shows this long after its last cycle (the stock waits
+ * 4 us before it looks); a read before that gives array data and counts in amd_early. */
+#define AMD_STATUS_US 4u
+extern uint32_t (*amd_clock_us)(void); /* unset: at once */
+extern unsigned amd_early;
 
 extern jmp_buf amd_panic_jmp;
 extern char amd_panic_msg[256];

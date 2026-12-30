@@ -30,7 +30,7 @@
 #include "../../../platform/display/panel.h"
 #include "../tap.h"
 
-#if FW89_IMAGE_HAS_S75
+#if FW89_IMAGE_HAS_W2182
 #define W         132
 #define H         176
 #define HOLD_MS   10000u
@@ -68,10 +68,6 @@ void panel_reset(unsigned int settle_ms) {
 	hal_msleep(10);
 	hal_dif_panel_reset(false);
 	hal_msleep(settle_ms);
-}
-
-int panel_write_pixels(const uint16_t *px, size_t n, hal_dif_done_fn done, void *arg) {
-	return hal_dif_write_pixels_async(px, n, done, arg);
 }
 
 static uint16_t pattern(char which, unsigned int x, unsigned int y) {
@@ -255,7 +251,7 @@ static void clock_tests(void) {
 #endif
 
 HALTEST_SUITE(w2182_panel) {
-#if !FW89_IMAGE_HAS_S75
+#if !FW89_IMAGE_HAS_W2182
 	tap_skip("w2182_panel", "S75 only");
 #else
 	const int dif = hal_dif_init();

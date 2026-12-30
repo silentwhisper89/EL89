@@ -23,6 +23,7 @@ static void outs(struct obex_link *l, const char *s) {
 /* --- speed (doc/hw/usart-speed.md) ------------------------------------------------------------ */
 
 static void info(struct obex_link *l, const char *text);
+static void send_frame(struct obex_link *l, uint8_t ch, const uint8_t *p, size_t n);
 
 static int offered(const struct obex_link *l, uint32_t baud) {
 	for (size_t i = 0; i < l->cfg.nspeeds; i++)
@@ -108,6 +109,16 @@ static int ipr(struct obex_link *l, const char *arg) {
 /* --- AT ----------------------------------------------------------------------------------------- */
 
 static void info(struct obex_link *l, const char *text) {
+	if (l->mode == OBEX_LINK_BFB) {
+		char line[OBEX_LINE_MAX + 4];
+		size_t len = (size_t)snprintf(line, sizeof(line), "\r\n%s\r\n", text);
+		if (len >= sizeof(line))
+			len = sizeof(line) - 1;
+		for (size_t at = 0; at < len; at += BFB_FRAME_MAX)
+			send_frame(l, BFB_CH_AT, (const uint8_t *)line + at,
+			        len - at < BFB_FRAME_MAX ? len - at : BFB_FRAME_MAX);
+		return;
+	}
 	if (l->verbose)
 		outs(l, "\r\n");
 	outs(l, text);
@@ -488,8 +499,23 @@ static void respond(struct obex_link *l, const uint8_t *req, size_t n) {
 	l->tx_seq++;
 	out(l, l->tx, l->tx_len);
 	l->tx_pending = l->tx_len > 0;
-	l->tx_tries = 1;
-	l->tx_sent = l->last_rx;
+	l->tx_tries = 0; /* the next poll starts the acknowledgement's time: the request may have taken long */
+}
+
+/* A request's first byte: the final bit, or a PUT or GET with more to come. A line that was cut or
+   held low reads as 00. */
+static int starts_request(uint8_t c) {
+	return c == OBEX_OP_ABORT || (c & 0x7F) == OBEX_OP_PUT || (c & 0x7F) == OBEX_OP_GET ||
+	       (c >= 0x80 && c <= 0x87);
+}
+
+/* A client opens a session after a pause, and with all of its request at once: what the link holds
+   from before the pause was noise, or a client that left. */
+#define REOPEN_MS 200
+
+static int reopens(const struct obex_link *l, uint8_t c, uint32_t quiet) {
+	return l->got && !l->cfg.server->connected && quiet >= REOPEN_MS &&
+	       (c == OBEX_OP_CONNECT || c == OBEX_OP_DISCONNECT || c == OBEX_OP_ABORT);
 }
 
 static void raw_byte(struct obex_link *l, uint8_t c) {
@@ -503,7 +529,7 @@ static void raw_byte(struct obex_link *l, uint8_t c) {
 		return;
 	}
 	/* Bytes that start no request are skipped: an AT command sent into OBEX mode, a stray echo. */
-	if (l->got == 0 && c != OBEX_OP_ABORT && (c & 0x7F) > 0x07)
+	if (l->got == 0 && !starts_request(c))
 		return;
 	l->rx[l->got++] = c;
 	if (l->got < 3)
@@ -552,7 +578,8 @@ static void bfb_at(struct obex_link *l, const uint8_t *p, size_t n) {
 		return;
 	}
 	l->pending = 0;
-	if (at_start(cmd) && at_commands(l, cmd + 2) == AT_OK) {
+	const char *at = at_start(cmd);
+	if (at && at_commands(l, at + 2) == AT_OK) {
 		send_frame(l, BFB_CH_AT, ok, sizeof(ok) - 1);
 		if (l->pending)
 			switch_speed(l, l->pending);
@@ -716,6 +743,10 @@ size_t obex_link_input(struct obex_link *l, const uint8_t *p, size_t n, uint32_t
 				l->esc_count--;
 				raw_byte(l, '+');
 			}
+			if (reopens(l, c, quiet)) {
+				l->got = l->need = 0;
+				l->dropping = 0;
+			}
 			raw_byte(l, c);
 			break;
 		case OBEX_LINK_BFB: {
@@ -732,17 +763,27 @@ size_t obex_link_input(struct obex_link *l, const uint8_t *p, size_t n, uint32_t
 
 static int mode_poll(struct obex_link *l, uint32_t now_ms);
 
+/* How long input may take to make sense: longer while a request arrives, by the time its length
+   takes at this speed. A length over the link's limit gets none: at a wrong speed it is noise. */
+static uint32_t confirm_time(const struct obex_link *l) {
+	uint32_t ms = l->cfg.confirm_ms;
+
+	if (l->mode == OBEX_LINK_RAW && l->need && !l->dropping)
+		ms += (uint32_t)l->need * 10000u / l->speed;
+	return ms;
+}
+
 int obex_link_poll(struct obex_link *l, uint32_t now_ms) {
 	int wait = mode_poll(l, now_ms);
 
 	if (l->unconfirmed) {
-		uint32_t since = now_ms - l->switched_at;
-		if (since >= l->cfg.confirm_ms) {
+		uint32_t since = now_ms - l->switched_at, limit = confirm_time(l);
+		if (since >= limit) {
 			fall_back(l);
 			return wait;
 		}
-		if (wait < 0 || l->cfg.confirm_ms - since < (uint32_t)wait)
-			wait = (int)(l->cfg.confirm_ms - since);
+		if (wait < 0 || limit - since < (uint32_t)wait)
+			wait = (int)(limit - since);
 	}
 	return wait;
 }
@@ -787,6 +828,10 @@ static int mode_poll(struct obex_link *l, uint32_t now_ms) {
 	case OBEX_LINK_BFB:
 		if (!l->tx_pending)
 			return -1;
+		if (!l->tx_tries) {
+			l->tx_tries = 1;
+			l->tx_sent = now_ms;
+		}
 		if (now_ms - l->tx_sent >= l->cfg.ack_ms) {
 			if (l->tx_tries >= BFB_RESENDS) {
 				l->tx_pending = 0;

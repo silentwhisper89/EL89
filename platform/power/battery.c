@@ -3,9 +3,12 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <board.h>
 #include <platform/power.h>
+
+#include "adc_offset.h"
 
 #define BLOCK_HEADER   0x1Cu
 #define ENTRY_HEADER   4u
@@ -15,8 +18,11 @@
 /* The pre-amplifier's nominal gain on M_1, in percent. */
 #define PREAMP_GAIN 44
 
-#define ADC_MID          0x800
-#define ADC_OFFSET_LIMIT 30
+/* EEFULL block 0x13E5 (fact 51): an idle and a loaded cut-off for each band, and the last band. */
+#define CUTOFFS_LEN   0x4Cu
+#define CUTOFFS_AT    0x38u
+#define CUTOFFS_BAND  0x4Au
+#define CUTOFFS_BANDS 4u
 
 /*
  * The two conversions are mirror images around the middle code; their mean less the middle is
@@ -24,12 +30,7 @@
  * code, the battery's included (doc/hw/battery.md facts 11, 30).
  */
 static int effective(uint16_t normal, uint16_t inverted) {
-	int offset = (normal + inverted) / 2 - ADC_MID;
-	if (offset > ADC_OFFSET_LIMIT)
-		offset = ADC_OFFSET_LIMIT;
-	if (offset < -ADC_OFFSET_LIMIT)
-		offset = -ADC_OFFSET_LIMIT;
-	return normal - offset;
+	return normal - adc_offset_clamp(adc_offset(normal, inverted));
 }
 
 int power_battery_mv(uint16_t normal, uint16_t inverted, const struct power_calibration *cal) {
@@ -61,6 +62,7 @@ void power_calibration_parse(
 	if (version != 1 || size < BLOCK_HEADER)
 		return;
 
+	/* The last valid record of the type counts; the stock takes the last (EL71 A01AE568). */
 	unsigned int count = data[6];
 	uint32_t at = BLOCK_HEADER + data[9] * 4u;
 	for (unsigned int i = 0; i < count; i++) {
@@ -71,22 +73,35 @@ void power_calibration_parse(
 		if (len > size - at - ENTRY_HEADER)
 			return;
 		if (type == TYPE_BATTERY && len >= 4) {
-			cal->gain = u16(data + at + ENTRY_HEADER);
-			cal->offset = u16(data + at + ENTRY_HEADER + 2);
-			cal->found = cal->gain != 0 && cal->gain != 0xFFFF;
-			return;
+			uint16_t gain = u16(data + at + ENTRY_HEADER);
+			if (gain != 0 && gain != 0xFFFF) {
+				cal->gain = gain;
+				cal->offset = u16(data + at + ENTRY_HEADER + 2);
+				cal->found = true;
+			}
 		}
 		at += ENTRY_HEADER + len;
 	}
 }
 
-static_assert(sizeof(struct power_battery_point) == sizeof(struct fw89_board_battery_point),
-        "battery point layout");
-
 void power_battery_profile(struct power_battery_profile *out) {
-	out->curve = (const struct power_battery_point *)fw89_board()->battery_curve;
+	out->curve = fw89_board()->battery_curve;
 	out->points = fw89_board()->battery_points;
 	out->cutoff_mv = fw89_board()->battery_cutoff_mv;
 	out->cutoff_floor_mv = fw89_board()->battery_cutoff_floor_mv;
 	out->start_min_mv = fw89_board()->battery_start_min_mv;
+	static_assert(sizeof(out->adapt) == sizeof(fw89_board()->battery_adapt), "battery adapt layout");
+	memcpy(&out->adapt, &fw89_board()->battery_adapt, sizeof(out->adapt));
+}
+
+void power_battery_cutoffs_parse(
+        const uint8_t *data, uint32_t len, struct power_battery_cutoffs *out) {
+	*out = (struct power_battery_cutoffs){0};
+	if (len < CUTOFFS_LEN)
+		return;
+	unsigned int band = u16(data + CUTOFFS_BAND);
+	if (band >= CUTOFFS_BANDS)
+		return;
+	out->idle = u16(data + CUTOFFS_AT + 4u * band);
+	out->loaded = u16(data + CUTOFFS_AT + 4u * band + 2u);
 }

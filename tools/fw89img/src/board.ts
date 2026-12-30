@@ -15,7 +15,7 @@ export const KEPT_NAMES = ['BCORE', 'EELITE', 'EEFULL'] as const;
 const SINGLE_KINDS: RegionKind[] = ['fw', 'data'];
 // The bootcore jumps through the word at 0xA0080038 (doc/hw/boot-handover.md).
 export const FW_SLOT_OFFSET = 0x80000;
-// Installed packages call the firmware and are called by it with ARM BL (D43, D111, S9.2).
+// Installed packages call the firmware and are called by it with ARM BL (D43, D111).
 export const BL_REACH = 32 * 0x100000;
 // The image header has room for this many regions (header.ts): all of a one-board image's, only
 // IMAGE_KINDS of a shared image's. A board itself may have a few more.
@@ -33,11 +33,12 @@ export interface Board {
 	name: string;
 	file: string;
 	// imageIntoApps: the image may run past the fw region into the apps region right after it,
-	// whose apps area then starts after the image's end (D111: the EL71/E71 until FFmpeg is a package).
-	flash: { base: number; size: number; block: number; mapVersion: number; imageIntoApps: boolean };
+	// whose apps area then starts after the image's end (D111: the EL71/E71).
+	// appsMin, appsMax: where the phone may end its apps area and start /data (D154).
+	flash: { base: number; size: number; block: number; mapVersion: number; appsMin: number; appsMax: number; imageIntoApps: boolean };
 	regions: Region[];
 	bootcore: { name: string; version: number };
-	// 0 when the board file doesn't give one (T1.3 settles the EL71's).
+	// 0 when the board file doesn't give one.
 	hardwareId: number;
 	// The id of the image the board shares with other phones (boards/images.toml, D84): the
 	// firmware finds the phone at start, so the image header names the image, not the board.
@@ -152,6 +153,8 @@ export function checkBoard(name: string, file: string, doc: Table): Board {
 		size: int(flashTable, 'size', `${file} [flash]`, 1),
 		block: int(flashTable, 'block', `${file} [flash]`, 0x1000),
 		mapVersion: int(flashTable, 'map_version', `${file} [flash]`, 1, 0xFFFF),
+		appsMin: int(flashTable, 'apps_min', `${file} [flash]`),
+		appsMax: int(flashTable, 'apps_max', `${file} [flash]`),
 		imageIntoApps: false,
 	};
 	if (flashTable.image_into_apps !== undefined) {
@@ -239,6 +242,12 @@ function checkMap(file: string, flash: Board['flash'], regions: Region[]): void 
 	}
 	if (flash.imageIntoApps && !regions.some((r) => r.kind === 'apps' && r.start === fw.start + fw.size))
 		fail(`${file}: image_into_apps needs an apps region right after the fw region`);
+	const data = regions.find((r) => r.kind === 'data')!;
+	if ((flash.appsMin - flash.base) % flash.block || (flash.appsMax - flash.base) % flash.block)
+		fail(`${file}: apps_min and apps_max must be erase block addresses`);
+	if (!(fw.start + fw.size < flash.appsMin && flash.appsMin <= data.start &&
+			data.start <= flash.appsMax && flash.appsMax < data.start + data.size))
+		fail(`${file}: apps_min and apps_max must lie around the start of the data region, ${hex(data.start)}`);
 }
 
 // The apps regions in address order (D111: together, the apps area).
@@ -258,16 +267,16 @@ export function imageRoomText(board: Board): string {
 	return `${board.flash.imageIntoApps ? 'the fw region and the apps region after it hold' : 'the fw region holds'} ${room} (0x${room.toString(16).toUpperCase()})`;
 }
 
-// The apps area's spans for an image of LENGTH bytes: the apps regions, the one after fw starting at
-// the erase block after the image's end when the image runs into it (D111).
+// The apps area up to the default border, which PC files may cover, for an image of LENGTH bytes: the
+// apps regions, the one after fw starting at the erase block after the image's end when the image runs
+// into it (D111).
 export function appsSpans(board: Board, length: number): Region[] {
 	const fw = regionOf(board, 'fw');
-	const end = fw.start + Math.ceil(length / board.flash.block) * board.flash.block;
+	const imageEnd = fw.start + Math.ceil(length / board.flash.block) * board.flash.block;
 	return appsRegions(board).flatMap((r) => {
-		if (end <= r.start || r.start + r.size <= fw.start)
-			return [r];
-		const start = Math.max(r.start, end);
-		return start < r.start + r.size ? [{ ...r, start, size: r.start + r.size - start }] : [];
+		const start = r.start + r.size <= fw.start ? r.start : Math.max(r.start, imageEnd);
+		const end = r.start + r.size;
+		return start < end ? [{ ...r, start, size: end - start }] : [];
 	});
 }
 

@@ -14,7 +14,7 @@ add_subdirectory("${FW89_ROOT}/third_party/ffmpeg" "${CMAKE_CURRENT_BINARY_DIR}/
 target_compile_options(fw89_ffmpeg PRIVATE -g ${FW89_ASAN})
 add_subdirectory("${FW89_ROOT}/services/video" "${CMAKE_CURRENT_BINARY_DIR}/video")
 target_compile_options(fw89_video PRIVATE -g ${FW89_SANITIZE} ${FW89_VIDEO_WARNINGS})
-target_compile_definitions(fw89_video PRIVATE FW89_VIDEO_TEST_TIMING=1)
+target_compile_definitions(fw89_video PRIVATE FW89_VIDEO_TEST_TIMING=1 FW89_VIDEO_VORBIS_PACKAGE=1)
 
 add_executable(vidtool vidtool.c "${FW89_ROOT}/test/host/audio/fakeout.c"
 	"${FW89_ROOT}/test/host/audio/flacmodel.c")
@@ -26,13 +26,50 @@ target_compile_options(vidtool PRIVATE -g -O1 ${FW89_VIDEO_WARNINGS} ${FW89_SANI
 target_link_options(vidtool PRIVATE ${FW89_SANITIZE}
 	-Wl,--wrap=avcodec_send_packet,--wrap=avcodec_receive_frame,--wrap=avcodec_open2
 	-Wl,--wrap=avcodec_alloc_context3,--wrap=avcodec_parameters_to_context
-	-Wl,--wrap=avcodec_flush_buffers -Wl,--wrap=fsync)
+	-Wl,--wrap=avcodec_flush_buffers -Wl,--wrap=av_read_frame -Wl,--wrap=fsync)
 target_include_directories(vidtool PRIVATE "${FW89_ROOT}/test/host/audio"
 	"${FW89_ROOT}/services/audiod/src" "${FW89_ROOT}/services/video/src")
-target_link_libraries(vidtool PRIVATE fw89_video fw89_ffmpeg fw89_audiod fw89_bus m)
+target_link_libraries(vidtool PRIVATE fw89_video fw89_ffmpeg fw89_audiod fw89_bus m ${CMAKE_DL_LIBS})
+
+# FFmpeg as the phone's two packages (third_party/ffmpeg/package): libraries that vidtool opens with
+# FW89_FFMPEG_LIB and FW89_FFMPEG_EXTRA_LIB. ffextra_old was made for other sources than ffmain.
+set(_ff "${FW89_ROOT}/third_party/ffmpeg")
+include("${_ff}/sources.cmake")
+set_target_properties(fw89_ffmpeg PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# libavutil/attributes_internal.h then hides no name from the other library.
+target_compile_options(fw89_ffmpeg PRIVATE -U__ELF__)
+set(_objects "$<TARGET_OBJECTS:fw89_ffmpeg>")
+list(TRANSFORM FFMPEG_EXTRA_SOURCES_HOST REPLACE "\\." "[.]" OUTPUT_VARIABLE _extra)
+list(JOIN _extra "|" _extra)
+set(_shared "src/libavcodec/aom_film_grain[.]c")
+set(_lists "src/libavcodec/(allcodecs|parsers)[.]c")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ffbuild.c"
+	"#include \"ffmpeg_build.h\"\nconst char FW89_FFMPEG_BUILD[] = \"\";\n")
+add_library(ffmain MODULE "${CMAKE_CURRENT_BINARY_DIR}/ffbuild.c" "${_ff}/src/libavcodec/allcodecs.c"
+	"${_ff}/src/libavcodec/parsers.c"
+	"$<FILTER:${_objects},EXCLUDE,${_extra}|${_lists}>"
+	"$<FILTER:${_objects},INCLUDE,${_shared}>")
+foreach(_lib ffextra ffextra_old)
+	add_library(${_lib} MODULE "${_ff}/package/extra.c" "$<FILTER:${_objects},INCLUDE,${_extra}>")
+endforeach()
+target_compile_definitions(ffextra_old PRIVATE FW89_FFMPEG_BUILD=fw89_ffmpeg_build_other)
+foreach(_lib ffmain ffextra ffextra_old)
+	add_dependencies(${_lib} fw89_ffmpeg_build)
+	set_target_properties(${_lib} PROPERTIES C_STANDARD 17 C_EXTENSIONS ON PREFIX "")
+	target_include_directories(${_lib} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg"
+		$<TARGET_PROPERTY:fw89_ffmpeg,INCLUDE_DIRECTORIES>)
+	target_compile_definitions(${_lib} PRIVATE $<TARGET_PROPERTY:fw89_ffmpeg,COMPILE_DEFINITIONS>
+		FW89_LAVC_SPLIT=1)
+	target_compile_options(${_lib} PRIVATE -g -w ${FW89_ASAN})
+	target_link_options(${_lib} PRIVATE ${FW89_ASAN} -Wl,-Bsymbolic)
+	target_link_libraries(${_lib} PRIVATE m)
+endforeach()
 
 set(FW89_VIDEO_ENV
 	"VIDTOOL=$<TARGET_FILE:vidtool>"
+	"FFMAIN=$<TARGET_FILE:ffmain>"
+	"FFEXTRA=$<TARGET_FILE:ffextra>"
+	"FFEXTRA_OLD=$<TARGET_FILE:ffextra_old>"
 	"FW89_VIDEO_WORK=${CMAKE_BINARY_DIR}/video-work"
 	"FW89_ROOT=${FW89_ROOT}"
 	"ASAN_OPTIONS=detect_leaks=1:exitcode=99"
@@ -64,6 +101,13 @@ foreach(_line ${_video_tests})
 	list(APPEND _env "FW89_VIDEO_WORK=${CMAKE_BINARY_DIR}/video-work/${_t}")
 	set_tests_properties(video.engine.${_t} PROPERTIES ENVIRONMENT "${_env}" TIMEOUT 1200)
 endforeach()
+
+# Host scheduling stalls add to injected decode and presentation delays and can
+# cause extra frame skips or audio underruns during real-time playback.
+set_tests_properties(video.engine.test_h264_pacing video.engine.test_sound_format_changes
+	video.engine.test_times_start_again video.engine.test_sync_each_sound
+	video.engine.test_late_h263_stays_in_motion video.engine.test_h263_pcm_due_key
+	PROPERTIES RUN_SERIAL TRUE)
 
 add_test(NAME video.memory
 	COMMAND "${FW89_PYTHON}" -B -m unittest -v test_memory
@@ -153,3 +197,12 @@ if(FW89_ARM_GCC AND FW89_QEMU_ARM)
 	add_custom_target(video_arm_vscale ALL DEPENDS "${_vscale}")
 	add_test(NAME video.arm_vscale COMMAND "${FW89_QEMU_ARM}" -cpu arm926 "${_vscale}")
 endif()
+
+add_executable(test_video_shim test_shim.c "${FW89_ROOT}/services/video/src/shim.c")
+set_target_properties(test_video_shim PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON)
+target_compile_definitions(test_video_shim PRIVATE _POSIX_C_SOURCE=200809L)
+target_compile_options(test_video_shim PRIVATE -g -O1 ${FW89_VIDEO_WARNINGS} ${FW89_SANITIZE})
+target_link_options(test_video_shim PRIVATE ${FW89_SANITIZE})
+target_include_directories(test_video_shim PRIVATE "${FW89_ROOT}/services/video/include")
+target_link_libraries(test_video_shim PRIVATE fw89_bus pthread)
+add_test(NAME video.shim COMMAND test_video_shim)

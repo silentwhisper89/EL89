@@ -17,7 +17,6 @@ enum {
 	DSP_CMD_IDLE = 14,
 	DSP_CMD_DCONF_AUX = 25,
 	DSP_CMD_MIDI_WAVES = 28, /* a chunk of the synth's wave data (doc/hw/dsp-midi.md fact 4) */
-	DSP_CMD_PW_DOWN = 31,
 	DSP_CMD_WRITE_DSP = 32,
 	DSP_CMD_READ_DSP = 33,
 	DSP_CMD_WRITE_PROG = 34,
@@ -50,6 +49,8 @@ int dsp_audio_command(enum dsp_pipe pipe, uint16_t id, const uint16_t *params, s
 
 /* midi.c: the request interrupt is the synth's while MIDI plays (true: handled). */
 bool dsp_midi_request(void);
+/* mic.c: INT_TOMCU3 is the PCM recorder's while the microphone runs (true: handled). */
+bool dsp_mic_request(void);
 int dsp_midi_init(void);
 /* Stops MIDI for good (switch-off, with dsp_pcm_shutdown()). */
 int dsp_midi_shutdown(void);
@@ -67,10 +68,6 @@ void dsp_power_release(void);
 /* Hang recovery (D123): restarts so far. Users that keep state on the DSP compare it with the
  * count they set it up at. */
 uint32_t dsp_restart_count(void);
-/* For a writer the DSP stopped asking: pings it on the reserved pipe, and a hung one is restarted.
- * 0 when it answers (again), else a negative errno. Thread, no DSP lock held. */
-int dsp_check(void);
-
 /*
  * A command without the power hold, which the caller has. done: see pipe_send_ex() in
  * manager.c.
@@ -79,7 +76,6 @@ int dsp_pipe_command(enum dsp_pipe pipe, uint16_t id, const uint16_t *params, si
         uint16_t *out, size_t n_out, hal_sem_t *done);
 
 /* The number of dsp_xram_claim() calls since boot; *claimed: one is held now. */
-bool dsp_sbc_resident(unsigned offset, int16_t *bands, unsigned *cookie);
 uint32_t dsp_xram_epoch(bool *claimed);
 
 /* Around each command of FW89's DSP code that uses the staging words, from writing them to
@@ -117,8 +113,15 @@ bool dsp_synth_direct_ready(enum dsp_synth c);
 bool dsp_staging_claimed(void);
 int dsp_synth_flac_append(unsigned from, unsigned count);
 int dsp_synth_direct_begin(unsigned channels, uint16_t gain);
-/* A command, so the DSP's idle loop runs the worker. */
+/* A command, so the DSP's idle loop runs the worker. The second one is for dsp_sbc_block()'s
+ * request, which has the codec lock, power and staging words. */
 int dsp_synth_direct_poke(void);
+int dsp_synth_direct_poke_held(void);
+/* The subbands of one block request (fir.c, dsp/sbc/block.asm): the worker analyzes one or two
+ * frames of 128 stereo samples before it answers. request makes the block request and waits for its
+ * answer. bands: 256 words a frame. cookie: 0 at the start of a stream. */
+int dsp_sbc_block(unsigned frames, int (*request)(void *), void *arg, int16_t *bands,
+        unsigned *cookie);
 int dsp_synth_direct_job(enum dsp_synth c, uint16_t *job, size_t words, unsigned from,
         unsigned count, bool again, unsigned *cookie);
 /* FLAC's XRAM holds part of the FIFO: its jobs wait for the ARM meanwhile. */

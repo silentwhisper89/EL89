@@ -7,8 +7,7 @@
 #                       <dir>; RAMBOOT leaves the fonts' flash_only ranges out (kana, kanji,
 #                       Hangul: tools/fonts/fonts.toml):
 #       t9en.inc, t9ru.inc  assets/t9/build.py packs the predictive dictionaries (D139)
-#       ui_tokens.h     tools/ui/gen_theme.py, from doc/ui/tokens.json and
-#                        doc/ui/themes/tokens.json
+#       ui_tokens.h     tools/ui/gen_theme.py, from doc/ui/tokens.json and doc/ui/themes
 #       ui_fonts.h, ui_font_*.c  the fonts and icon fonts, by the density's fontSource in
 #                       doc/ui/tokens.json (--list names the files at configure time):
 #         noto (regular, EL71): tools/ui/gen_icons.py makes icons.ttf from
@@ -17,6 +16,8 @@
 #         pixel (compact, S75, D35): tools/fonts/build_pixel_fonts.py converts the bitmap fonts
 #                       of tools/fonts/pixel.toml (assets/fonts/pixel), tools/ui/gen_pixel_icons.py
 #                       the pixel-art icons of assets/icons/pixel, both at 1 bpp
+#       large_icons.txt tools/ui/large_icons.py: the icons that ui/ and apps/ draw at the hero
+#                       size, the only ones in ui_font_icon_hero.c
 #       ui_strings.[ch] tools/i18n/gen_strings.py, from assets/strings
 #       ui_images.[ch]  tools/ui/gen_images.py: wallpaper and boot image, from doc/ui/tokens.json
 #                       and assets/images/boot
@@ -24,12 +25,16 @@
 #                       target fw89_build_info_<board>, which runs on every build (the git commit)
 #     and sets FW89_UI_ASSETS (the fonts, strings and images, C files compiled without warnings)
 #     in the caller.
+#   fw89_ui_large_icons(<file> <dir> <board>)  the other icons at the hero size, for the package.
+#   fw89_icon_packs()       the icon packs the image carries (ui/icon_packs.cmake).
 #   fw89_ui_lvgl(<target>)  LVGL as a static library with ui/port/lv_conf.h.
 #   FW89_UI_SOURCES         ui/'s portable sources (not the port).
 #   fw89_ui_apps_table(<file> <app>...)  writes the app table for the named apps.
 #
 # The generators run with the project's venv (tools/requirements.txt: fontTools) and node
 # (tools/fonts/node_modules: lv_font_conv); scripts/setup-toolchain.sh installs both.
+
+include("${CMAKE_CURRENT_LIST_DIR}/icon_packs.cmake")
 
 set(FW89_UI_DIR "${CMAKE_CURRENT_LIST_DIR}")
 get_filename_component(FW89_UI_ROOT "${FW89_UI_DIR}/.." ABSOLUTE)
@@ -53,13 +58,32 @@ endif()
 
 set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/appmgr/appmgr.c
-	${FW89_UI_DIR}/appmgr/launcher.c
-	${FW89_UI_DIR}/appmgr/launcher_model.c
-	${FW89_UI_DIR}/appmgr/launcher_store.c
-	${FW89_UI_DIR}/appmgr/launcher_art.c
 	${FW89_UI_DIR}/appmgr/call.c
+	${FW89_UI_DIR}/appmgr/lock.c
+	${FW89_UI_DIR}/sdk/call_log.c
 	${FW89_UI_DIR}/appmgr/screenshot.c
+	${FW89_UI_DIR}/appmgr/target.c
+	${FW89_UI_DIR}/appmgr/keys.c
+	${FW89_UI_DIR}/appmgr/switcher.c
 	${FW89_UI_DIR}/sdk/speed.c
+	${FW89_UI_DIR}/sdk/sim_info.c
+	${FW89_UI_DIR}/sdk/menu_store.c
+	${FW89_UI_DIR}/sdk/target_file.c
+	${FW89_UI_DIR}/sdk/sounds.c
+	${FW89_UI_DIR}/sdk/alarm.c
+	${FW89_UI_DIR}/sdk/reminder.c
+	${FW89_UI_DIR}/sdk/missed.c
+	${FW89_UI_DIR}/sdk/stock_clock.c
+	${FW89_UI_DIR}/sdk/file_zone.c
+	${FW89_UI_DIR}/sdk/ringtone_pick.c
+	${FW89_UI_DIR}/sdk/vibration_pick.c
+	${FW89_UI_DIR}/sdk/build.c
+	${FW89_UI_DIR}/sdk/clock.c
+	${FW89_UI_DIR}/sdk/card.c
+	${FW89_UI_DIR}/sdk/space.c
+	${FW89_UI_DIR}/sdk/sntp.c
+	${FW89_UI_DIR}/appmgr/simcode.c
+	${FW89_UI_DIR}/appmgr/network.c
 	${FW89_UI_DIR}/appmgr/ussd.c
 	${FW89_UI_DIR}/appmgr/core.c
 	${FW89_UI_DIR}/appmgr/packaged.c
@@ -71,51 +95,34 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/i18n/i18n.c
 	${FW89_UI_DIR}/textinput/multitap.c
 	${FW89_UI_DIR}/textinput/t9.c
-	${FW89_UI_DIR}/theme/theme.c
-	${FW89_UI_DIR}/theme/animations.c
-	${FW89_UI_DIR}/theme/typeface.c
-	${FW89_UI_DIR}/theme/font_pack.c
-	${FW89_UI_DIR}/theme/font_lvgl.c
-	${FW89_UI_DIR}/theme/font_render.c
-	${FW89_UI_DIR}/theme/user_theme.c
-	${FW89_UI_DIR}/theme/json.c
-	${FW89_UI_DIR}/theme/theme_pack.c
-	${FW89_UI_DIR}/theme/icon_theme.c
+	${FW89_UI_DIR}/textinput/t9word.c
 	${FW89_UI_DIR}/theme/icon_pack.c
-	${FW89_UI_DIR}/theme/icon7.c
-	${FW89_UI_DIR}/theme/icon7_pack.c
-	${FW89_UI_DIR}/theme/icon7_builtin.c
-	${FW89_UI_DIR}/theme/icon_preview.c
-	${FW89_UI_DIR}/theme/icon_package.c
-	${FW89_UI_DIR}/theme/launcher_icons.c
-	${FW89_UI_DIR}/theme/launcher_packs.c
-	${FW89_UI_DIR}/theme/status_icons.c
+	${FW89_UI_DIR}/theme/icons.c
+	${FW89_UI_DIR}/theme/java_icons.c
+	${FW89_UI_DIR}/theme/marquee.c
+	${FW89_UI_DIR}/theme/scheme.c
+	${FW89_UI_DIR}/theme/schemes.c
+	${FW89_UI_DIR}/theme/store.c
+	${FW89_UI_DIR}/theme/theme.c
+	${FW89_UI_DIR}/theme/fonts.c
 	${FW89_UI_DIR}/theme/surface_text.c
 	${FW89_UI_DIR}/widgets/editor.c
 	${FW89_UI_DIR}/widgets/list.c
 	${FW89_UI_DIR}/widgets/mtline.c
 	${FW89_UI_DIR}/widgets/terminal.c
+	${FW89_UI_DIR}/sdk/contact_pick.c
 	${FW89_UI_DIR}/sdk/folder_pick.c
 	${FW89_UI_DIR}/sdk/open_file.c
 	${FW89_UI_DIR}/sdk/sdk_ui.c
 	${FW89_UI_DIR}/sdk/history.c
 	${FW89_UI_DIR}/sdk/update.c
 	${FW89_UI_DIR}/sdk/catalog.c
+	${FW89_UI_DIR}/sdk/usb.c
 	${FW89_UI_DIR}/widgets/overlay.c
 	${FW89_UI_DIR}/widgets/panel.c
 	${FW89_UI_DIR}/widgets/row.c
 	${FW89_UI_DIR}/widgets/text.c
 )
-
-set_source_files_properties("${FW89_UI_DIR}/theme/launcher_icons.c"
-	"${FW89_UI_DIR}/theme/launcher_packs.c"
-	"${FW89_UI_DIR}/theme/status_icons.c" PROPERTIES COMPILE_OPTIONS "-w")
-
-file(GLOB FW89_UI_TTF CONFIGURE_DEPENDS "${FW89_UI_ROOT}/assets/fonts/ui/*.ttf")
-set_source_files_properties("${FW89_UI_DIR}/theme/typeface.c" PROPERTIES
-	COMPILE_DEFINITIONS "FACE_DIR=\"${FW89_UI_ROOT}/assets/fonts/ui\""
-	COMPILE_OPTIONS "-fno-lto"
-	OBJECT_DEPENDS "${FW89_UI_TTF}")
 
 function(fw89_ui_generate dir board)
 	set(root "${FW89_UI_ROOT}")
@@ -130,21 +137,26 @@ function(fw89_ui_generate dir board)
 	if("CJK_PACKAGE" IN_LIST ARGN)
 		set(cjk_base --cjk-base)
 	endif()
-	# The 132x176 phones and their shared image (boards/images.toml, D84) are compact.
-	if(board MATCHES "^(s66|s75|s68|sgold-132x176|sgold2-132x176)$")
-		set(density compact)
-	else()
-		set(density regular)
-	endif()
+	fw89_board_density(density ${board})
 	file(GLOB strings CONFIGURE_DEPENDS "${root}/assets/strings/*.toml")
+	# Ninja leaves what depends on the file alone when it stays the same.
+	fw89_large_icon_sources(large_sources)
+	add_custom_command(OUTPUT "${dir}/large_icons.txt"
+		COMMAND "${py}" "${root}/tools/ui/large_icons.py" --out "${dir}/large_icons.txt"
+		DEPENDS ${large_sources}
+		COMMENT "UI hero icons (${board})" VERBATIM)
 	add_custom_command(OUTPUT "${dir}/ui_tokens.h"
 		COMMAND "${py}" "${root}/tools/ui/gen_theme.py" --density ${density} --out "${dir}"
-		DEPENDS "${root}/tools/ui/gen_theme.py" "${root}/doc/ui/tokens.json" "${root}/doc/ui/themes/tokens.json"
+		DEPENDS "${root}/tools/ui/gen_theme.py" "${root}/tools/ui/theme_model.py"
+			"${root}/doc/ui/tokens.json" "${root}/tools/ui/icon_names.py"
+			"${root}/assets/icons/phosphor/ICONS"
+			"${root}/doc/ui/themes/tokens.json"
+			"${root}/doc/ui/themes/palettes.json" "${root}/doc/ui/themes/mint.json"
 		COMMENT "UI theme (${board})" VERBATIM)
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 		"${root}/tools/fonts/build_fonts.py" "${root}/tools/fonts/build_pixel_fonts.py"
 		"${root}/tools/fonts/fontcfg.py"
-		"${root}/tools/fonts/fonts.toml" "${root}/tools/fonts/pixel.toml" "${root}/doc/ui/tokens.json" "${root}/doc/ui/themes/tokens.json")
+		"${root}/tools/fonts/fonts.toml" "${root}/tools/fonts/pixel.toml" "${root}/doc/ui/tokens.json")
 	execute_process(COMMAND "${py}" "${root}/tools/fonts/build_fonts.py" --density ${density} --source
 		OUTPUT_VARIABLE font_source OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 	if(font_source STREQUAL "pixel")
@@ -170,7 +182,8 @@ function(fw89_ui_generate dir board)
 			COMMENT "UI pixel fonts (${density})" VERBATIM)
 		add_custom_command(OUTPUT ${icon_files}
 			COMMAND "${py}" "${root}/tools/ui/gen_pixel_icons.py" --out "${dir}"
-			DEPENDS ${grids} "${root}/tools/ui/gen_pixel_icons.py" "${root}/tools/fonts/bdf.py"
+				--large "${dir}/large_icons.txt"
+			DEPENDS ${grids} "${dir}/large_icons.txt" "${root}/tools/ui/gen_pixel_icons.py" "${root}/tools/fonts/bdf.py"
 				"${root}/tools/fonts/lvgl_bitmap_font.py" "${root}/assets/icons/phosphor/ICONS"
 				"${root}/doc/ui/tokens.json"
 			COMMENT "UI pixel icons (${density})" VERBATIM)
@@ -180,7 +193,8 @@ function(fw89_ui_generate dir board)
 		file(GLOB ttfs CONFIGURE_DEPENDS "${root}/assets/fonts/*.ttf")
 		add_custom_command(OUTPUT "${dir}/icons.ttf"
 			COMMAND "${py}" "${root}/tools/ui/gen_icons.py" --out "${dir}"
-			DEPENDS "${root}/tools/ui/gen_icons.py" "${root}/assets/icons/phosphor/ICONS" ${svgs}
+			DEPENDS "${root}/tools/ui/gen_icons.py" "${root}/tools/ui/icon_names.py"
+				"${root}/assets/icons/phosphor/ICONS" ${svgs}
 			COMMENT "UI icon font" VERBATIM)
 		execute_process(COMMAND "${py}" "${root}/tools/fonts/build_fonts.py" --density ${density} --list
 			OUTPUT_VARIABLE font_files OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
@@ -188,16 +202,25 @@ function(fw89_ui_generate dir board)
 		fw89_ui_cjk_outputs(cjk_extra)
 		add_custom_command(OUTPUT ${font_files} "${dir}/ui_fonts.h" ${cjk_extra}
 			COMMAND "${py}" "${root}/tools/fonts/build_fonts.py" --density ${density}
-				--icons "${dir}/icons.ttf" --out "${dir}" ${ram_boot} ${cjk_base}
+				--icons "${dir}/icons.ttf" --large "${dir}/large_icons.txt" --out "${dir}"
+				${ram_boot} ${cjk_base}
 			${cjk_proxy}
-			DEPENDS "${dir}/icons.ttf" ${ttfs} "${root}/tools/fonts/build_fonts.py"
+			DEPENDS "${dir}/icons.ttf" "${dir}/large_icons.txt" ${ttfs} "${root}/tools/fonts/build_fonts.py"
 				"${root}/tools/fonts/cjk_proxy.py"
 				"${root}/tools/fonts/fontcfg.py" "${root}/tools/fonts/fonts.toml"
 				"${root}/tools/fonts/sources.toml" "${root}/doc/ui/tokens.json"
 			COMMENT "UI fonts (${density})" VERBATIM)
 	endif()
+	# The S66's RAM image has no GSM and no room for the texts of screens it lacks.
+	# Only SGOLD phones have a Start piece (doc/sgold-start.md).
+	set(no_strings --without start)
+	if(FW89_SGOLD_FULL AND NOT FW89_TELEPHONY)
+		set(no_strings --without calls,phone)
+	elseif(FW89_SGOLD_FULL)
+		set(no_strings)
+	endif()
 	add_custom_command(OUTPUT "${dir}/ui_strings.c" "${dir}/ui_strings.h"
-		COMMAND "${py}" "${root}/tools/i18n/gen_strings.py" --out "${dir}"
+		COMMAND "${py}" "${root}/tools/i18n/gen_strings.py" --out "${dir}" ${no_strings}
 		DEPENDS "${root}/tools/i18n/gen_strings.py" ${strings}
 		COMMENT "UI strings" VERBATIM)
 	add_custom_command(OUTPUT "${dir}/ui_images.c" "${dir}/ui_images.h"
@@ -236,8 +259,30 @@ function(fw89_t9_generate dir lang)
 	add_custom_command(OUTPUT "${dir}/t9${lang}.inc"
 		COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
 		COMMAND "${FW89_UI_PYTHON}" "${t9}/build.py" ${lang} "${dir}/t9${lang}.inc"
-		DEPENDS "${t9}/build.py" "${t9}/${lang}.txt" "${t9}/chat.txt" "${t9}/next.txt" ${forms}
+		DEPENDS "${t9}/build.py" "${t9}/${lang}.txt" "${t9}/chat.txt" "${t9}/next.txt"
+			"${t9}/${lang}.pairs" ${forms}
 		COMMENT "T9 dictionary (${lang})" VERBATIM)
+endfunction()
+
+# The icons package's file of the hero icons that the image lacks, made into <file>, after
+# fw89_ui_generate(<dir> <board>) in the same directory.
+function(fw89_ui_large_icons file dir board)
+	set(root "${FW89_UI_ROOT}")
+	fw89_board_density(density ${board})
+	set(icons)
+	if(density STREQUAL "regular")
+		set(icons "${dir}/icons.ttf")
+		set(icons_arg --icons "${icons}")
+	endif()
+	file(GLOB grids CONFIGURE_DEPENDS "${root}/assets/icons/pixel/*.txt")
+	add_custom_command(OUTPUT "${file}"
+		COMMAND "${FW89_UI_PYTHON}" "${root}/tools/ui/gen_large_icons.py" --density ${density}
+			--large "${dir}/large_icons.txt" ${icons_arg} --out "${file}"
+		DEPENDS "${dir}/large_icons.txt" ${icons} ${grids} "${root}/tools/ui/gen_large_icons.py"
+			"${root}/tools/ui/large_icons.py" "${root}/tools/ui/icon_names.py"
+			"${root}/tools/ui/gen_pixel_icons.py" "${root}/tools/fonts/build_fonts.py"
+			"${root}/assets/icons/phosphor/ICONS" "${root}/doc/ui/tokens.json"
+		COMMENT "Hero icons for the icons package (${density})" VERBATIM)
 endfunction()
 
 # Inside fw89_ui_generate: the base fonts and the proxy file CJK_PACKAGE adds (none without it),
@@ -318,7 +363,7 @@ endfunction()
 # The apps of FILE's table; those after PACKAGED are packages (D131): their stubs fw89_pkg_<name>.
 function(fw89_ui_apps_table file)
 	cmake_parse_arguments(T "" "" "PACKAGED" ${ARGN})
-	set(text "/* Generated by ui/ui.cmake: the apps of this build. */\n#include <fw89/app.h>\n\n")
+	set(text "/* Generated by ui/ui.cmake: the apps of this build. */\n#include <fw89/app.h>\n#include <ui/core.h>\n\n")
 	set(entries)
 	foreach(app IN LISTS T_UNPARSED_ARGUMENTS)
 		if(app IN_LIST T_PACKAGED)
@@ -329,6 +374,17 @@ function(fw89_ui_apps_table file)
 		string(APPEND text "extern const struct fw89_app_def ${sym};\n")
 		string(APPEND entries "\t&${sym},\n")
 	endforeach()
-	string(APPEND text "\nconst struct fw89_app_def *const fw89_app_table[] = {\n${entries}\tNULL,\n};\n")
+	string(APPEND text "\nconst struct fw89_app_def *const fw89_app_table[] = {\n${entries}\tNULL,\n};\nUI_APP_TABLE_FITS;\n")
 	file(CONFIGURE OUTPUT "${file}" CONTENT "${text}" @ONLY)
 endfunction()
+
+if(NOT TARGET fw89_freetype)
+	set(ft "${FW89_UI_ROOT}/third_party/freetype")
+	add_library(fw89_freetype STATIC
+		${ft}/src/base/ftbase.c ${ft}/src/base/ftinit.c ${ft}/src/base/ftsystem.c
+		${ft}/src/base/ftdebug.c ${ft}/src/base/ftsynth.c ${ft}/src/base/ftbitmap.c
+		${ft}/src/sfnt/sfnt.c ${ft}/src/truetype/truetype.c ${ft}/src/smooth/smooth.c)
+	target_compile_definitions(fw89_freetype PRIVATE FT2_BUILD_LIBRARY)
+	target_include_directories(fw89_freetype SYSTEM PUBLIC "${ft}/include")
+	target_compile_options(fw89_freetype PRIVATE -w -Os -ffunction-sections -fdata-sections)
+endif()

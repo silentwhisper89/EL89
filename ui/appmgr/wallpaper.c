@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The wallpaper (the idle screen and screens with FW89_SCREEN_WALLPAPER): the theme's, generated
- * at build time (ui_images), or a picture of the user's from /card or /data. Only one theme's is
- * stored; another theme's is tinted from it into the heap when first shown (tint()). The picture is
- * fitted to the screen once, when it is set (mediad's JPEG and PNG decoders, mediad/image.h),
- * and stored in UI_WALLPAPER_FILE, so that a start only reads the pixels back.
+ * at build time (ui_images), or a picture of the user's from /card or /data. The theme's is stored
+ * compressed and in one scheme's colours: it is unpacked into the heap when first shown, and
+ * tinted there to another scheme's (theme_wall()). The user's picture is fitted to the screen once, when it is set (mediad's JPEG and PNG decoders,
+ * mediad/image.h), and stored in UI_WALLPAPER_FILE, so that a start only reads the pixels back.
  *
  * The file: struct wall_head, then the screen's pixels, RGB565 little endian. It is replaced
  * through lib/safefile (D28); a file of another size or with a wrong checksum is ignored.
@@ -16,12 +16,12 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <fw89/app.h>
 #include <mediad/image.h>
 #include <mediad/thumbs.h>
 #include <safefile/safefile.h>
 
 #include "ui/core.h"
-#include "ui/theme_pack.h"
 #include "ui_images.h"
 
 #define WALL_MAGIC "FW89WAL"
@@ -34,11 +34,10 @@ struct wall_head {
 };
 
 static struct {
-	uint16_t *px; /* NULL: the theme's */
+	uint16_t *px; /* the user's picture, the theme's (custom false) or NULL */
+	bool custom;
+	unsigned serial; /* the theme's: the scheme it is in */
 	lv_image_dsc_t dsc;
-	uint16_t *tinted; /* the theme's wallpaper for tinted_theme, when it isn't the stored one */
-	int tinted_theme;
-	lv_image_dsc_t tinted_dsc;
 } W;
 
 static uint32_t fnv1a(const void *data, size_t n) {
@@ -49,39 +48,51 @@ static uint32_t fnv1a(const void *data, size_t n) {
 	return h;
 }
 
-static void use(uint16_t *px) {
-	free(W.px);
-	W.px = px;
+static void describe(void) {
 	memset(&W.dsc, 0, sizeof(W.dsc));
-	if (!px)
-		return;
 	W.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
 	W.dsc.header.cf = LV_COLOR_FORMAT_RGB565;
 	W.dsc.header.w = UI_SCREEN_W;
 	W.dsc.header.h = UI_SCREEN_H;
 	W.dsc.header.stride = UI_SCREEN_W * 2;
 	W.dsc.data_size = (uint32_t)(WALL_PX * 2);
-	W.dsc.data = (const uint8_t *)px;
+	W.dsc.data = (const uint8_t *)W.px;
+}
+
+/* The user's picture, or with NULL back to the theme's. */
+static void use(uint16_t *px) {
+	free(W.px);
+	W.px = px;
+	W.custom = px != NULL;
+	describe();
+}
+
+static const uint8_t wall_colors[4] = {UI_C_WALL_TOP, UI_C_WALL_BOTTOM, UI_C_TEXT, UI_C_WALL_GLOW};
+
+/* The map from the stored pixels' levels to the scheme's: tint_of() in tools/ui/gen_images.py. */
+static void tint_matrix(int32_t m[3][4]) {
+	for (int c = 0; c < 3; c++) {
+		for (int i = 0; i < 4; i++) {
+			int64_t sum = 0;
+			for (int k = 0; k < 4; k++) {
+				uint32_t level = ui_color_argb((enum ui_color)wall_colors[k]) >> (16 - 8 * c) & 255;
+				sum += (int64_t)ui_img_wall_fit[i][k] * (int32_t)(level * (c == 1 ? 64 : 32));
+			}
+			sum = sum * (1 << UI_IMG_TINT_SHIFT) >> 8;
+			m[c][i] = (int32_t)((sum + (1 << (UI_IMG_FIT_SHIFT - 1))) >> UI_IMG_FIT_SHIFT);
+		}
+	}
 }
 
 /* The same computation as tint_apply() in tools/ui/gen_images.py. */
-static const lv_image_dsc_t *tint(int theme) {
+static void tint(uint16_t *px) {
 	static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 	static const int32_t max[3] = {31, 63, 31};
-	const lv_image_dsc_t *src = ui_img_wall_stored;
-	if (W.tinted && W.tinted_theme == theme)
-		return &W.tinted_dsc;
-	free(W.tinted);
-	size_t n = (size_t)src->header.w * src->header.h;
-	W.tinted = malloc(n * 2);
-	if (!W.tinted)
-		return src;
-	W.tinted_theme = theme;
-	const int32_t(*m)[4] = ui_img_wall_tint[theme];
-	const uint16_t *in = (const uint16_t *)src->data;
-	for (uint32_t y = 0; y < src->header.h; y++) {
-		for (uint32_t x = 0; x < src->header.w; x++, in++) {
-			int32_t c[3] = {*in >> 11, *in >> 5 & 63, *in & 31};
+	int32_t m[3][4];
+	tint_matrix(m);
+	for (uint32_t y = 0; y < UI_SCREEN_H; y++) {
+		for (uint32_t x = 0; x < UI_SCREEN_W; x++, px++) {
+			int32_t c[3] = {*px >> 11, *px >> 5 & 63, *px & 31};
 			int32_t d = (2 * bayer[y & 3][x & 3] + 1) << (UI_IMG_TINT_SHIFT - 5);
 			uint16_t out = 0;
 			for (int k = 0; k < 3; k++) {
@@ -90,31 +101,48 @@ static const lv_image_dsc_t *tint(int theme) {
 				v = v < 0 ? 0 : v > max[k] ? max[k] : v;
 				out = (uint16_t)(out << (k == 1 ? 6 : 5) | v);
 			}
-			W.tinted[in - (const uint16_t *)src->data] = out;
+			*px = out;
 		}
 	}
-	W.tinted_dsc = *src;
-	W.tinted_dsc.data = (const uint8_t *)W.tinted;
-	return &W.tinted_dsc;
+}
+
+/* The theme's wallpaper in the scheme's colours; NULL without the memory: a plain background. */
+static const lv_image_dsc_t *theme_wall(void) {
+	if (W.px && W.serial == ui_theme_serial())
+		return &W.dsc;
+	uint32_t t0 = ui_port_us();
+	const size_t bytes = UI_MAX_W * UI_MAX_H * 2;
+	if (!W.px && !(W.px = malloc(bytes)))
+		return NULL;
+	if (fw89_inflate(W.px, bytes, ui_img_wall, sizeof(ui_img_wall)) != (long)bytes) {
+		use(NULL);
+		return NULL;
+	}
+	/* Centre the density's background and pack its rows at the panel stride. */
+	if (UI_SCREEN_W != UI_MAX_W || UI_SCREEN_H != UI_MAX_H) {
+		int start = (UI_MAX_H - UI_SCREEN_H) / 2 * UI_MAX_W + (UI_MAX_W - UI_SCREEN_W) / 2;
+		for (int y = 0; y < UI_SCREEN_H; y++)
+			memmove(W.px + y * UI_SCREEN_W, W.px + start + y * UI_MAX_W, UI_SCREEN_W * 2);
+	}
+	uint32_t t1 = ui_port_us();
+	for (int k = 0; k < 4; k++)
+		if ((ui_color_argb((enum ui_color)wall_colors[k]) & 0xFFFFFF) != ui_img_wall_colors[k]) {
+			tint(W.px);
+			break;
+		}
+	W.serial = ui_theme_serial();
+	describe();
+	printf("ui: wallpaper: inflated in %lu us, tinted in %lu us\n", (unsigned long)(t1 - t0),
+	        (unsigned long)(ui_port_us() - t1));
+	return &W.dsc;
 }
 
 const lv_image_dsc_t *ui_wallpaper(void) {
-	if (W.px)
-		return &W.dsc;
-	const lv_image_dsc_t *pack = ui_theme_pack_wallpaper();
-	if (pack)
-		return pack;
-	int theme = (int)ui_theme_get();
-	if (theme == UI_IMG_WALL_THEME) {
-		free(W.tinted);
-		W.tinted = NULL;
-		return ui_img_wall_stored;
-	}
-	return tint(theme);
+	return W.custom ? &W.dsc : theme_wall();
 }
 
 bool ui_wallpaper_custom(void) {
-	return W.px != NULL;
+	return W.custom;
 }
 
 /* Reads a stored picture into a new buffer; NULL if there is none or it is not whole. */

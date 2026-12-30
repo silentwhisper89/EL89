@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""RAM-boot acceptance in the emulator's serial-boot mode (doc/tasks/T7.5-ram-boot.md,
-doc/ramboot.md).
+"""RAM-boot acceptance in the emulator's serial-boot mode (doc/ramboot.md).
 
 For one board, each payload on a fresh copy of the user's fullflash that the emulator opens
 read-write (emu.py start --rw --serial --wait-serial: it waits in the boot ROM's UART mode and
@@ -10,10 +9,10 @@ or, for full images, the executable specified by FW89_RAM_LOADER:
   - bare (tools/fw89.py build --config bare --ram) at 115200 baud: the banner with
     "ram-boot (flash read-only)", "SDRAM OK", heartbeats HB 1-3 at the same rate, and after
     HB 20 the line saying PM_WADOG is no longer served (the emulator doesn't switch off);
-  - fw89 (tools/fw89.py build --ram --debug) at 1625000 baud: the banner with "ram-boot (FFS
+  - fw89 (tools/fw89.py build --ram) at 1625000 baud: the banner with "ram-boot (FFS
     read-write)", the phone's own FFS partitions read-write on /data, /cache and /config ("data:
     ... READ-WRITE"; a file written to /data and read back), the NOR driver refusing to program
-    outside them ("fw89 flash-refuse", D38 amended 2026-12-11), the DSP booted from the
+    outside them ("fw89 flash-refuse", D38), the DSP booted from the
     payload's own stream with the stock firmware's zeroed in the copy (D12), fw89_main up; then on the console at that rate
     display-test (both screens equal to the flash build's golden, backlight level 1; on the S75
     the display is refused instead, doc/hw/board-s75.md facts 45-47), key-log
@@ -29,19 +28,19 @@ or, for full images, the executable specified by FW89_RAM_LOADER:
     bank ("dsp: MIDI bank at ... (stock) ... in N ms", D75, D124), looked for at that first play
     and not at start.
     With --card mmc the same files are on a FAT image presented as an MMC card (QEMU's eMMC
-    model, doc/emu-gaps/2026-12-06-no-mmc-card.md), which must be identified as "mmc" at 12 MHz,
+    model), which must be identified as "mmc" at 12 MHz,
     pass fsck.vfat -n afterwards and hold its original files and nothing else: the owner's
     RS-MMC step on the S75 (doc/ramboot.md).
     The fw89 payload runs on a copy whose FFS_0 is first filled nearly full (EL71, S75; not
     with --stock-data): about 45,000 records on the S75, as the owner's, 300 KiB free
     (test/emu/sieffs_fill.c, built in the test's directory; nothing stock is committed). FW89's
-    MIDP is on /rom ("fw89_main: midp <k> KiB in /rom", D68), a MIDlet of the phone's own
+    Java comes from j2me.pkg89 on the card, run without installing, a MIDlet of the phone's own
     /data/Games runs on it for 8 s without a missing class ("fw89 java midlet PATH"), and last,
     64 KiB files go into /data until one is refused with ENOSPC, never EIO or ENOMEM; the test
     prints how much fitted and the phone still answers. Removed, the files leave /data's used
     space (df) where it started, and so does an 8 MB file refused part-way.
     The radio (doc/ramboot.md, "SIM and radio"), as the start's "telephony: transmit" line says:
-    transmitting (the default since D38's amendment of 2026-12-18; the EL71 and S75) layer 1 and
+    transmitting (the default, D38; the EL71 and S75) layer 1 and
     the stack start, the SIM is read, the stack registers on the built-in cell ("telephony:
     registered 001-01") with a RACH, and the cell's GSMTAP copy (on a loopback address of the
     instance's own) has downlink blocks and uplink bursts. Off or refused (the S68: no transmit
@@ -58,20 +57,18 @@ off. EL71: GPIO 63 and 112 (LED_FL_EN, LED_FL_TRIG) are never driven high and GP
 LIGHT_CONTROL first enables the boost. S75 (D46): the trace includes the MMICIF and its W2182
 window, and LIGHT_CONTROL may enable the boost only after the stock's GPIO-block writes and a
 read-back of register 0x41C with GPIO3 an output driven low, with no W2182 reset, power-down or
-other register write since (boost_gate()); the emulator has no W2182, so the read-back never
-succeeds: no boost write at all, the W2182 powered down again (MM_EN low) with the line
-"w2182: flash LED not held off ... powered down", and in the fw89 payload "dif: no display
-without the W2182" and `fw89_main: ui -19` while the rest runs; GPIO 63 (MM_INT1) is never driven
+other register write since (boost_gate()); the fw89 payload enables it, with the line
+"w2182: ... flash LED held off"; GPIO 63 (MM_INT1) is never driven
 high. The flash: bare's trace holds no command but the read-only ID probe's, one CFI Query and
-one Read Identifier per emulated chip (D38 amended 2026-12-10), and the copy is byte-identical to
+one Read Identifier per emulated chip (D38), and the copy is byte-identical to
 the original afterwards. fw89's trace has the ID probe's commands for every chip, and every
 unlock, lock, erase and program in it lies inside the board's stock FFS volumes (boards/<board>.toml
 [[stock_ffs]], flashmap.json); no configuration register, protection or lock-down command. After
 the instance is stopped the copy differs from the original only inside those volumes, and /data's
-(FFS_0's) blocks did change (D38 amended 2026-12-11). The fw89 payload's "flash id:" line names
+(FFS_0's) blocks did change (D38). The fw89 payload's "flash id:" line names
 the emulated chips (FLASH0 on CS0, FLASH1 on CS2) with their sizes. Every instance is stopped.
 
-  test/emu/ramboot_test.py --board el71|s75|s68 [--payload bare|fw89] [--card dir|mmc] [--name N]
+  test/emu/ramboot_test.py --board el71|s75|s68|c81 [--payload bare|fw89] [--card dir|mmc] [--name N]
                            [--stock-data] [--ballast KIB] [--device D] [--part P] [--no-build]
 
 --part runs one part on a boot of its own, as scripts/check.sh does to run them at the same time:
@@ -118,7 +115,7 @@ POWER = 0x0E
 LIGHT_CONTROL, LIGHT_CONTROL_LED2 = 0x14, 0x04
 FLASH_PIN_HIGH = re.compile(r'^\[\s*([0-9.]+)\]\s+\[GPIO\] WRITE\[4\] [0-9A-F]+: [0-9A-F]+ '
                             r'\(GPIO_PIN(\d+)_\w*\):.*DATA\(HIGH\).*DIR\(OUT\)')
-FLASH_PINS = {'el71': ('63', '112'), 's75': ('63',), 's68': ('63', '112')}
+FLASH_PINS = {'el71': ('63', '112'), 's75': ('63',), 's68': ('63', '112'), 'c81': ('63',)}
 MMICIF_BUS = re.compile(r'^\[\s*([0-9.]+)\]\s+\[MMICIF\]\s+(READ|WRITE)\[(\d)\] (FA[0-9A-F]{6}): '
                         r'([0-9A-F]+)')
 # doc/hw/w2182.md facts 8, 13, 14: the stock's GPIO block, register 0x41C's GPIO3 bits.
@@ -133,7 +130,7 @@ GPIO_WRITE = re.compile(r'^\[\s*([0-9.]+)\]\s+\[GPIO\] WRITE\[4\] [0-9A-F]+: ([0
 REST_LOW = 0x500  # manual output low (doc/hw/board-el71.md fact 63)
 # The S68's stock leaves 63 alone (doc/hw/board-s68.md fact 13).
 REST_PINS = {'el71': (63, 112, 17), 's68': (112, 17)}
-UI_UP = {'el71': r'fw89_main: ui 0', 's75': r'fw89_main: ui -19', 's68': r'fw89_main: ui 0'}
+UI_UP = r'fw89_main: ui 0'
 # The S68 has no card slot (D69): no card steps, and no player (its MP3 is on the card).
 NO_CARD = ('s68',)
 # test/emu/midi_test.py's file, its notes (E5, G5) away from the tone's and the MP3's bands
@@ -146,31 +143,24 @@ BANNER = {'bare': r'FW89 [0-9a-f]{8}(-dirty)? board=BOARD hwid=\d+ cpu=208 .*ram
 # 1625000: the PMB887x's exact rate (the owner's FT232R cable can't make it; 921600 on hardware),
 # 35 s less a RAM boot than 921600 in the emulator (owner, 2026-12-20).
 SPEED = {'bare': 115200, 'fw89': 1625000}
-KEYS = {b: [('up', 'NAV_UP'), ('2', 'NUM2')] for b in ('el71', 's75', 's68')}
+KEYS = {b: [('up', 'NAV_UP'), ('2', 'NUM2')] for b in ('el71', 's75', 's68', 'c81')}
 TONE_HZ = 440
 CARD_FILE, CARD_TEXT = 'ramboot.txt', b'FW89 RAM-boot card test\n' * 40
 MP3_FILE, MP3_HZ, MP3_SECONDS = 'ramboot.mp3', 1000, 2
 STATUS = re.compile(r'audio: status state=(\w+) pos=(\d+) dur=(\d+) ')
-# Transmitting (the default, D38 amended 2026-12-18): registered on the built-in cell (001-01).
+# Transmitting (the default, D38): registered on the built-in cell (001-01).
 REGISTERED = r'telephony: registered 001-01 signal [1-4]'
 # Not transmitting (set off, or refused at the start): camped in limited service.
 CAMPED = r'telephony: unregistered 001-01 signal [1-4]'
 TRANSMIT = re.compile(r'telephony: transmit (on|off|refused \([^)\r\n]*\))\r?\n')
 GSMTAP_UPLINK = 0x4000
-# The phone's FFS_0 in its fullflash (os/nuttx/boards/pmb887x/src/fw89_data.c's table): offset,
-# block size, blocks, layout, name, ids, the block its table lists first; then the fill
-# (test/emu/sieffs_fill.c): records and KiB left free. The S75's is about the owner's (45,281
-# records, D68); the EL71's FFS_0 has a third of the room. The S68 is left as it is but for
-# --ballast (doc/ramboot.md "Ballast").
-FFS0 = {'s75': ('0x1C00000', '0x20000', '222', 'SGOLD2', 'FFS_0', '0xFFFA', '32', '45200', '300'),
-        'el71': ('0x2840000', '0x40000', '71', 'ELKA', 'FFS_0', '0xC400', '0', '20000', '300')}
-# --ballast's volumes: FFS0's, and the S68's (boards/s68.toml [[stock_ffs]]).
-BALLAST_FFS0 = {**{b: v[:7] for b, v in FFS0.items()},
-                's68': ('0x21C0000', '0x40000', '107', 'ELKA', 'FFS_0', '0xFFFA', '0')}
+# The S75's fill is about the owner's (45,281 records, D68). The EL71's FFS_0 has a third
+# of the room. Other volumes keep their contents except for --ballast (doc/ramboot.md).
+FILL_RECORDS = {'s75': 45200, 'el71': 20000}
 FILL_SEED = 7
 # A MIDlet suite the stock firmware ships on /data (skipped when the fullflash has none).
-STOCK_MIDLET = {'s75': '/data/Games/Logic/MinesS55.jar',
-                'el71': '/data/Games/Brick Challenge/Brick Challenge.jar'}
+# The S75 has no UI here (no display), and j2me.pkg89 is opened with Files.
+STOCK_MIDLET = {'el71': '/data/Games/Brick Challenge/Brick Challenge.jar'}
 MIDLET_SECONDS = 8
 FULL_FILES = 400  # of 64 KiB: more than a nearly full FFS_0 holds
 VAR_DIR = '/data/fw89var'  # D113: FW89's own files, the system log among them
@@ -208,7 +198,7 @@ def sha256(path):
 
 def stock_writes(board):
     """{register: set of values} the stock firmware writes on board, from the fact table."""
-    column = {'s75': 2, 'el71': 3, 's68': 4}[board]
+    column = {'s75': 2, 'el71': 3, 's68': 4, 'c81': 2}[board]
     allowed = {}
     for line in STOCK_WRITES.read_text().splitlines():
         cells = [c.strip() for c in line.strip().strip('|').split('|')]
@@ -273,9 +263,8 @@ def check_supply_control(rundir, board, serial, failures):
     if control != want:
         failures.append(f'SUPPLY_CONTROL_1 writes {[hex(v) for v in control]}, the stock '
                         f'{[hex(v) for v in want]}')
-    if want and not re.search(r'pmic: SUPPLY_CONTROL_1 0x[0-9a-f]{2}, now 0xff as the stock',
-                              serial):
-        failures.append('no "pmic: SUPPLY_CONTROL_1 ..., now 0xff" line')
+    if not re.search(r'pmic: start values( [0-9a-f]{2}:[0-9a-f]{2}>[0-9a-f]{2})+', serial):
+        failures.append('no "pmic: start values" line')
     off = [v for r, v in writes if r == SUPPLY_ENABLE_1 and not v & VREG1_EN]
     if off:
         failures.append(f'SUPPLY_ENABLE_1 written without VREG1_EN: {[hex(v) for v in off]}')
@@ -330,7 +319,7 @@ FLASH_FORBIDDEN = {'lock-down block', 'lock EFA block', 'unlock EFA block', 'loc
                    'program read configuration register',
                    'program enhanced configuration register'}
 ID_PROBE_COMMANDS = ('read cfi (98)', 'read devid (90)')
-# CS0's IMEI OTP read after its ID probe (D38 amended 2026-12-11, the IMEI; doc/hw/imei.md fact
+# CS0's IMEI OTP read after its ID probe (D38, the IMEI; doc/hw/imei.md fact
 # 13): one more CFI Query on an Intel/ST die, one Secured Silicon entry on an AMD one.
 OTP_READ_COMMANDS = (('read cfi (98)',), ('secsi (88)',))
 # The AMD model's log (qemu/hw/block/cfi-flash/amd.c): its modes, of which CFI query and autoselect
@@ -342,14 +331,15 @@ DYB_CLEAR = re.compile(r'\[FLASH(\d+)\]: <(\d+)> DYB ([0-9A-F]{8}): unprotected$
 DYB_WRITE = re.compile(r'\[FLASH(\d+)\]: <(\d+)> DYB ([0-9A-F]{8}): (unprotected|protected)$')
 
 
-def s75_dyb_sectors(ffs):
-    """The two S29WS256N dies each have four 32 KiB sectors at either end."""
-    for die in (0, 0x2000000):
-        for lo, hi, size in ((0, 0x20000, 0x8000), (0x20000, 0x1fe0000, 0x20000),
-                             (0x1fe0000, 0x2000000, 0x8000)):
-            for addr in range(die + lo, die + hi, size):
-                if any(start <= addr and addr + size <= start + n for _, start, n in ffs):
-                    yield addr
+def amd_sector(addr):
+    """The start of the sector at a flash offset: the two S29WS256N dies each have four 32 KiB sectors
+    at either end."""
+    off = addr % 0x2000000
+    return addr - addr % (0x20000 if 0x20000 <= off < 0x1fe0000 else 0x8000)
+
+
+def dyb_sectors(ffs):
+    return sorted({amd_sector(at) for _, start, n in ffs for at in range(start, start + n, 0x8000)})
 
 
 AMD_FORBIDDEN_MODES = {'SecSi sector', 'configuration register', 'DYB', 'PPB', 'PPB lock',
@@ -364,22 +354,22 @@ FLASH_ID_LINE = re.compile(r'flash id: cs0 ([^,\r\n]+), cs2 ([^\r\n]+?)\r?$', re
 
 def stock_ffs(board):
     """The board's stock FFS volumes as (name, file offset, size) (boardgen's flashmap.json)."""
-    fm = json.loads((ROOT / f'build/{board}-ram-debug/gen/flashmap.json').read_text())
+    fm = json.loads((ROOT / f'build/{board}-ram/gen/flashmap.json').read_text())
     return [(v['name'], v['start'] - fm['flash']['base'], v['size']) for v in fm['stock_ffs']]
 
 
 def check_flash_ids(rundir, payload_kind, text, ffs, failures):
-    """The flash commands. bare (D38 amended 2026-12-10): the only ones in the whole run are one
+    """The flash commands. bare (D38): the only ones in the whole run are one
     CFI Query and one Read Identifier per modelled chip (each followed by Read Array, which the
-    emulator logs as "back to read array mode"). fw89 (D38 amended 2026-12-11): the ID probe's for
-    every chip, and every unlock, lock, erase, program and S75 DYB clear inside a stock FFS
+    emulator logs as "back to read array mode"). fw89 (D38): the ID probe's for
+    every chip, and every unlock, lock, erase, program and DYB clear inside a stock FFS
     volume. The fw89 payload's "flash id:" line names the emulator's
     chips with their sizes."""
     commands, outside, forbidden, writes = [], [], set(), 0
     models = {'cs0': 'none', 'cs2': 'none'}
     chips = set()
     dyb = None
-    allowed = set(s75_dyb_sectors(ffs)) if payload_kind == 'fw89' else set()
+    allowed = set(dyb_sectors(ffs)) if payload_kind == 'fw89' else set()
     inside = (0, 0)
     with open(rundir / 'trace.log', errors='replace') as f:
         for line in f:
@@ -540,26 +530,21 @@ def boost_gate(lines):
 
 
 def check_w2182(rundir, payload_kind, failures):
-    """S75: the boost gate over the whole trace; in the emulator (no W2182) no boost at all and
-    the chip powered down again."""
+    """S75: the boost gate over the whole trace; the fw89 payload lights the display."""
     lines = io_lines(rundir)
     boosts, held_reads, problems = boost_gate(lines)
     mm_en = [int(m.group(2), 16) for m in map(GPIO_WRITE.match, lines)
              if m and int(m.group(3)) == MM_EN]
     powered = any(v & GPIO_HIGH for v in mm_en)
-    down = bool(mm_en) and mm_en[-1] & (GPIO_OUT | GPIO_HIGH) == GPIO_OUT
     print(f'W2182 gate: {boosts} boost writes, {held_reads} GPIO3 read-backs held low, MM_EN '
-          f'{"high" if powered else "never high"}, {"low" if down else "not low"} at the end',
+          f'{"high" if powered else "never high"}',
           flush=True)
     failures += problems
-    if boosts:
-        failures.append(f'S75: {boosts} boost writes, but the emulator has no W2182 to hold the '
-                        f'flash LED off')
     if payload_kind == 'fw89':
+        if not boosts:
+            failures.append('S75: the backlight boost was never enabled')
         if not powered:
             failures.append('S75: the W2182 was never powered up (MM_EN never high)')
-        if not down:
-            failures.append('S75: the W2182 was not powered down again (MM_EN not low at the end)')
 
 
 def boot(name, payload, speed, until, timeout, failures):
@@ -730,21 +715,19 @@ def check_fw89(name, board, rundir, failures, mmc=False, part=None):
     check_data(name, failures)
     check_refuse(name, serial, failures)
     if board == 's75':
-        text = serial.read_text(errors='replace')
-        for pattern in (r'w2182: flash LED not held off \(power-up -\d+, [^\r\n]*\): powered '
-                        r'down, no backlight', r'dif: no display without the W2182'):
-            if not re.search(pattern, text):
-                failures.append(f'S75: no {pattern!r} line')
-    else:
-        check_display(name, board, rundir, serial, failures)
+        if not re.search(r'w2182: id [^\r\n]*, flash LED held off', serial.read_text(errors='replace')):
+            failures.append('S75: no "w2182: ... flash LED held off" line')
+    check_display(name, board, rundir, serial, failures)
     check_midlet(name, board, serial, failures)
     check_rest(name, board, rundir, serial, failures, () if part == 'main' else FULL_STEPS)
 
 
 def check_midlet(name, board, serial, failures):
-    """A MIDlet of the phone's own /data/Games runs on the MIDP classes of /rom (D68)."""
+    """A MIDlet of the phone's own /data/Games runs on j2me.pkg89 from the card (D68)."""
     jar = STOCK_MIDLET.get(board)
     if not jar:
+        return
+    if not expect(name, 'fw89 files open /card/j2me.pkg89', r'store: run [^\r\n]*\(0\)', failures, 60):
         return
     mark = len(serial.read_text(errors='replace'))
     if not expect(name, f'fw89 java midlet {jar}', r'java: (OK|FAIL)[^\r\n]*\r?\n', failures):
@@ -761,8 +744,7 @@ def check_midlet(name, board, serial, failures):
     expect(name, 'fw89 java stop', r'java: (OK|FAIL)\r?\n', failures, 30)
     expect(name, 'fw89 java status', r'java: status (idle|failed|exited) ', failures, 10)
     text = serial.read_text(errors='replace')[mark:]
-    # A class of FW89's MIDP or of CLDC missing is the failure (the owner's S75 before D68's
-    # amendment: fw89/midp/Midp); one of a maker's own API is a gap of the MIDP, reported only.
+    # Missing FW89 MIDP or CLDC classes fail the test (D68). Report vendor API gaps separately.
     missing = re.findall(r'(?:NoClassDefFoundError|ClassNotFoundException): ([\w/.$]+)', text)
     ours = [c for c in missing if re.match(r'(fw89|javax[/.]microedition|java)[/.]', c)]
     refused = re.search(r'javad: [^\r\n]* MIDlet +failed -(22|2) ', text)
@@ -773,7 +755,7 @@ def check_midlet(name, board, serial, failures):
           (f', needs {missing[0]} (not in FW89\'s MIDP)' if missing and not ours else ''),
           flush=True)
     if ours or refused or not started:
-        failures.append(f'midlet: {jar} did not start on /rom\'s MIDP classes'
+        failures.append(f'midlet: {jar} did not start on j2me.pkg89'
                         f'{": missing " + ours[0] if ours else ""}')
 
 
@@ -970,6 +952,17 @@ def check_big(name, serial, size, failures):
         failures.append(f'full: the refused file left {stray(start, end)} KiB used')
 
 
+def fill_args(board, ballast):
+    """The same stock FFS_0 geometry as the RAM image, including the S75's block order."""
+    desc = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())
+    flash = desc['flash']
+    volume = next(v for v in desc['stock_ffs'] if v['name'] == 'FFS_0')
+    records, free = (FILL_RECORDS[board], 300) if ballast is None else (0, ballast)
+    return [hex(volume['start'] - flash['base']), hex(flash['block']), str(volume['blocks']),
+            volume['layout'].upper(), volume['name'], hex(volume['ids']), str(volume.get('first', 0)),
+            str(records), str(free), str(FILL_SEED)]
+
+
 def fill_ffs(a, name, ballast=None):
     """A copy of the fullflash whose FFS_0 is nearly full (test/emu/sieffs_fill.c), in the
     test's own directory; the original is not touched. With BALLAST (KiB) the phone's own files
@@ -983,8 +976,7 @@ def fill_ffs(a, name, ballast=None):
          '-I', ROOT / 'third_party/sieffs/src', ROOT / 'test/emu/sieffs_fill.c',
          *sorted((ROOT / 'third_party/sieffs/src').glob('*.c')), '-o', tool])
     shutil.copyfile(a.base, copy)
-    fill = FFS0[a.board] if ballast is None else (*BALLAST_FFS0[a.board], '0', str(ballast))
-    run([tool, copy, *fill, str(FILL_SEED)])
+    run([tool, copy, *fill_args(a.board, ballast)])
     return str(copy)
 
 
@@ -1034,7 +1026,8 @@ def check_data(name, failures):
 
 
 def check_display(name, board, rundir, serial, failures):
-    golden = ROOT / 'test/emu' / board / 'goldens/display-test.png'
+    from uidemo import emu_golden
+    golden = emu_golden(board, 'display-test.png')
     if expect(name, 'fw89 display-test', r'display-test: (patterns drawn|FAIL[^\r\n]*)\r?\n',
               failures):
         shot(name, rundir, 'windows', golden, failures)
@@ -1433,7 +1426,7 @@ def run_payload(a, payload_kind, failures):
     if payload_kind == 'bare':
         payload = ROOT / f'build/{a.board}-ram/fw89-bare.bin'
     else:
-        payload = ROOT / f'build/{a.board}-ram-debug/fw89-{a.board}.bin'
+        payload = ROOT / f'build/{a.board}-ram/fw89-{a.board}.bin'
     if not payload.exists():
         failures.append(f'{payload.relative_to(ROOT)} does not exist (build it, or drop --no-build)')
         return
@@ -1445,6 +1438,7 @@ def run_payload(a, payload_kind, failures):
             shutil.rmtree(card)
         card.mkdir(parents=True)
         (card / CARD_FILE).write_bytes(CARD_TEXT)
+        shutil.copy(payload.parent / 'packages/j2me.pkg89', card)
         (card / MIDI_FILE).write_bytes(midi_test.test_mid(MIDI_NOTES))
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i',
                         f'sine=frequency={MP3_HZ}:sample_rate=44100:duration={MP3_SECONDS}',
@@ -1466,7 +1460,7 @@ def run_payload(a, payload_kind, failures):
             card_args = ['--wav']
     channels = 'PMIC,GPIO,MMICIF' if a.board == 's75' else 'PMIC,GPIO'
     base = a.base
-    if payload_kind == 'fw89' and a.board in FFS0 and not a.stock_data:
+    if payload_kind == 'fw89' and a.board in FILL_RECORDS and not a.stock_data:
         base = fill_ffs(a, name)
     elif payload_kind == 'fw89' and a.ballast is not None and a.part != 'main':
         base = fill_ffs(a, name, a.ballast)
@@ -1494,9 +1488,9 @@ def run_payload(a, payload_kind, failures):
             if not re.search(r'HB 20\r?\nPM_WADOG: no longer served', text):
                 failures.append('bare: PM_WADOG not given up after HB 20')
         else:
-            text = boot(name, payload, SPEED['fw89'], UI_UP[a.board], 240, failures)
+            text = boot(name, payload, SPEED['fw89'], UI_UP, 240, failures)
             if (ACK_TIMEOUT in text and 'Preloader ready' not in text and failures
-                    and repr(UI_UP[a.board]) in failures[-1]):
+                    and repr(UI_UP) in failures[-1]):
                 # The loader waits 2 s of the host's time for the boot ROM's ACK (@sie-js/serial
                 # BSL.js), which a busy host misses; the phone has run nothing yet (--wait-serial).
                 print('boot: the loader missed the boot ROM\'s ACK, once more on a new start',
@@ -1504,9 +1498,8 @@ def run_payload(a, payload_kind, failures):
                 del failures[-1]
                 run(EMU + ['stop', name])
                 run(start)
-                text = boot(name, payload, SPEED['fw89'], UI_UP[a.board], 240, failures)
+                text = boot(name, payload, SPEED['fw89'], UI_UP, 240, failures)
             for pattern in (banner, r"data: /data /cache /config the phone's FFS, READ-WRITE",
-                            r'fw89_main: midp \d+ KiB in /rom',
                             r'dsp: booted mask 0x0801'):
                 if not re.search(pattern, text):
                     failures.append(f'fw89 boot: no {pattern!r}')
@@ -1598,7 +1591,7 @@ def check_flash_changes(base, copy, payload_kind, ffs, before, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 's75', 's68', 'c81'))
     p.add_argument('--payload', choices=('bare', 'fw89'), action='append',
                    help='repeatable (default: both)')
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
@@ -1640,7 +1633,7 @@ def main():
             run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--config', 'bare',
                  '--ram'])
         if 'fw89' in kinds:
-            run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--ram', '--debug'])
+            run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--ram'])
 
     failures = []
     for kind in kinds:

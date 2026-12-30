@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include <board.h>
+#include <hal/dma.h>
 #include <hal/gpio.h>
 #include <hal/mmci.h>
 #include <hal/os.h>
@@ -242,8 +243,11 @@ HALTEST_SUITE(mmci) {
 	        GPIO_PIN(FW89_GPIO_MMC_CD) & ~(uint32_t)HAL_GPIO_HIGH);
 	tap_eq_u32("CAPCOM0 CC1 captures both edges", CAPCOM_CCM0_MOD1_BOTH_EDGES,
 	        CAPCOM_CCM0(CAPCOM0_BASE) & CAPCOM_CCM0_MOD1);
-	tap_eq_u32("DMA requests 6 and 13 routed to the MCI", BIT(6) | BIT(13),
-	        SCU_DMARS & (BIT(6) | BIT(13)));
+	tap_eq_u32("DMA request 13 routed to the MCI", BIT(13), SCU_DMARS & BIT(13));
+	/* Request 6 is shared with USART1: a read takes it. */
+	tap_ok(hal_dma_card_rx_take(), "a card read gets DMA request 6");
+	tap_eq_u32("DMA request 6 routed to the MCI", BIT(6), SCU_DMARS & BIT(6));
+	hal_dma_card_rx_give();
 
 	test_cd();
 
@@ -257,11 +261,11 @@ HALTEST_SUITE(mmci) {
 	tap_eq_u32("MMCI_CMD to the controller", 0x0011, GPIO_PIN(GPIO_MMCI_CMD));
 
 	test_mclk();
-	bool s75 = fw89_board_is(FW89_PHONE_S75);
-	tap_eq_u32("card clock during USB", s75 ? 24000000 : 12000000, hal_mmci_usb_clock(true, 24000000));
-	tap_eq_u32("USB phase 4", s75 ? 0x11000000 : 0x22000000, CGU_CON0 & CGU_CON0_PHASE4_CONFIG);
+	bool div2 = fw89_board()->usb_clk48m_div2;
+	tap_eq_u32("card clock during USB", div2 ? 24000000 : 12000000, hal_mmci_usb_clock(true, 24000000));
+	tap_eq_u32("USB phase 4", div2 ? 0x11000000 : 0x22000000, CGU_CON0 & CGU_CON0_PHASE4_CONFIG);
 	tap_eq_u32("USB uses phase 4", CGU_CON2_CLK48M_CLKSEL_PHASE4, CGU_CON2 & CGU_CON2_CLK48M_CLKSEL);
-	tap_eq_u32("USB divider", s75 ? CGU_CON3_CLK48M_CLKDIV_DIV2 : CGU_CON3_CLK48M_CLKDIV_DIV1,
+	tap_eq_u32("USB divider", div2 ? CGU_CON3_CLK48M_CLKDIV_DIV2 : CGU_CON3_CLK48M_CLKDIV_DIV1,
 	        CGU_CON3 & CGU_CON3_CLK48M_CLKDIV);
 	test_mclk();
 	tap_eq_u32("card back to 24 MHz", 24000000, hal_mmci_usb_clock(false, 24000000));

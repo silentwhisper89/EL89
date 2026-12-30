@@ -6,7 +6,6 @@
 #include <string.h>
 
 #include "ui/core.h"
-#include "ui/theme_pack.h"
 
 int32_t ui_row_height(int kind) {
 	switch (kind) {
@@ -14,12 +13,27 @@ int32_t ui_row_height(int kind) {
 		case FW89_ROW_SLIDER:
 			return UI_ROW_DOUBLE;
 		case FW89_ROW_MENU:
-			return UI_ROW_MENU;
+			return UI_SQUARE ? UI_ROW_DOUBLE : UI_ROW_MENU;
 		case FW89_ROW_SECTION:
 			return UI_ROW_SECTION;
+		case FW89_ROW_DENSE:
+			return ui_line(UI_T_CAPTION) + 2 * UI_SPACE_XS;
+		case FW89_ROW_KEY:
+			return ui_line(UI_T_BODY) + 2 * ui_line(UI_T_CAPTION) + UI_SPACE_M / 2;
 		default:
 			return UI_ROW_SINGLE;
 	}
+}
+
+int32_t ui_row_height_of(const struct fw89_row *r) {
+	if (r->kind == FW89_ROW_KEY && !r->sub)
+		return UI_ROW_DOUBLE;
+	if (r->kind != FW89_ROW_NOTE)
+		return ui_row_height(r->kind);
+	lv_point_t size;
+	lv_text_get_size(&size, r->label ? r->label : "", ui_font(UI_T_CAPTION), 0, 0,
+	        UI_SCREEN_W - 2 * UI_PAD, LV_TEXT_FLAG_NONE);
+	return size.y + UI_SPACE_M + UI_SPACE_XS;
 }
 
 /*
@@ -27,22 +41,22 @@ int32_t ui_row_height(int kind) {
  * then recolours the row (ui_row_refocus) instead of making it again, which on SGOLD costs more
  * than drawing it.
  */
-enum { PAINT_TINT, PAINT_BG, PAINT_DATA };
+enum { PAINT_TINT, PAINT_FRAME, PAINT_BG, PAINT_DATA };
 struct paint {
 	lv_obj_t *o;
 	uint8_t op;
-	uint8_t c, c_f;      /* TINT: c; BG: unfocused and focused colours */
+	uint8_t c, c_f;      /* unfocused and focused colours */
 	lv_opa_t opa, opa_f; /* TINT: opa; BG: unfocused and focused opacities */
 	bool flag;           /* TINT: dim; DATA: the label follows the focus */
 };
 #define PAINTS 40
 struct paints {
 	uint8_t n;
+	bool menu;
 	struct paint p[];
 };
 static struct paint recording[PAINTS];
 static unsigned nrecorded;
-static lv_color_t focus_text_color;
 static bool recording_on;
 
 static void record(struct paint p) {
@@ -53,16 +67,63 @@ static void record(struct paint p) {
 	nrecorded++;
 }
 
-/* Text colour of a part of the row: c normally, onAccent (at opa) on the focus bar. */
+/* What c becomes on the focus bar. */
+static enum ui_color on_focus(enum ui_color c) {
+	switch (c) {
+		case UI_C_MENU_ICON:
+			return UI_C_MENU_SELECTION_ICON;
+		case UI_C_MENU_LABEL:
+			return UI_C_MENU_SELECTION_FOREGROUND;
+		case UI_C_LIST_SECONDARY_FOREGROUND:
+		case UI_C_TEXT_TERTIARY:
+			return UI_C_LIST_SELECTION_SECONDARY_FOREGROUND;
+		case UI_C_LIST_FOREGROUND:
+			return UI_C_LIST_SELECTION_FOREGROUND;
+		default:
+			return UI_C_LIST_SELECTION_ICON;
+	}
+}
+
+static void paint_tint(const struct paint *p, bool focused) {
+	/* Only a plain scheme's secondary text is paler, and its dimmed rows half as strong. */
+	lv_opa_t opa = focused && ui_theme_plain() ? p->opa : LV_OPA_COVER;
+	if (p->flag && (focused || ui_theme_plain()))
+		opa = (lv_opa_t)(opa / 2);
+	ui_set_text_color(p->o, (enum ui_color)(focused ? p->c_f : p->c), opa);
+}
+
+/* Text colour of a part of the row: c normally, c_f (at opa) on the focus bar. */
+static void tint_to(
+        lv_obj_t *o, bool focused, enum ui_color c, enum ui_color c_f, lv_opa_t opa, bool dim) {
+	if (dim && !ui_theme_plain())
+		c = UI_C_LIST_DISABLED_FOREGROUND;
+	struct paint p = {.o = o,
+	        .op = PAINT_TINT,
+	        .c = (uint8_t)c,
+	        .c_f = (uint8_t)c_f,
+	        .opa = opa,
+	        .flag = dim};
+	record(p);
+	paint_tint(&p, focused);
+}
+
 static void tint(lv_obj_t *o, bool focused, enum ui_color c, lv_opa_t opa, bool dim) {
-	record((struct paint){.o = o, .op = PAINT_TINT, .c = (uint8_t)c, .opa = opa, .flag = dim});
-	lv_opa_t o2 = focused ? opa : LV_OPA_COVER;
-	if (dim)
-		o2 = (lv_opa_t)(o2 / 2);
-	if (focused)
-		ui_set_text_color_lv(o, focus_text_color, o2);
-	else
-		ui_set_text_color(o, c, o2);
+	tint_to(o, focused, c, on_focus(c), opa, dim);
+}
+
+void ui_menu_border(lv_obj_t *o, bool focused) {
+	if (ui_color_argb(UI_C_MENU_SELECTION_BORDER) == ui_color_argb(UI_C_MENU_SELECTION_BACKGROUND))
+		return;
+	lv_obj_set_style_outline_width(o, focused ? 1 : 0, 0);
+	lv_obj_set_style_outline_pad(o, -1, 0);
+	lv_obj_set_style_outline_color(o, ui_color(UI_C_MENU_SELECTION_BORDER), 0);
+}
+
+static void focus_bar(lv_obj_t *row, bool menu, bool focused) {
+	ui_set_bg(row, menu ? UI_C_MENU_SELECTION_BACKGROUND : UI_C_LIST_SELECTION_BACKGROUND,
+	        focused ? LV_OPA_COVER : LV_OPA_TRANSP);
+	if (menu)
+		ui_menu_border(row, focused);
 }
 
 /* A background that differs on the focus bar. */
@@ -71,22 +132,6 @@ static void bg(lv_obj_t *o, bool focused, enum ui_color c, lv_opa_t opa, enum ui
 	record((struct paint){.o = o, .op = PAINT_BG, .c = (uint8_t)c, .c_f = (uint8_t)c_f, .opa = opa,
 	        .opa_f = opa_f});
 	ui_set_bg(o, focused ? c_f : c, focused ? opa_f : opa);
-}
-
-static void focus_background(lv_obj_t *row, bool focused, int32_t height) {
-	if (focused)
-		focus_text_color = ui_selection_text_color(height);
-	const lv_image_dsc_t *img = focused ? ui_theme_pack_selection(height) : NULL;
-	if (img) {
-		ui_set_bg(row, UI_C_LIST_SELECTION_BACKGROUND, LV_OPA_TRANSP);
-		lv_obj_set_style_bg_image_src(row, img, 0);
-		lv_obj_set_style_bg_image_opa(row, LV_OPA_COVER, 0);
-	} else {
-		lv_obj_set_style_bg_image_src(row, NULL, 0);
-		ui_set_bg(row, UI_C_LIST_SELECTION_BACKGROUND, focused ? LV_OPA_COVER : LV_OPA_TRANSP);
-	}
-	if (focused)
-		lv_obj_set_style_radius(row, 5, 0);
 }
 
 static void data(lv_obj_t *label, bool focused, bool follows) {
@@ -98,21 +143,24 @@ static void free_paints(lv_event_t *e) {
 	lv_free(lv_event_get_user_data(e));
 }
 
+static void key_frame(lv_obj_t *box, bool focused) {
+	enum ui_color color = focused ? UI_C_LIST_SELECTION_FOREGROUND : UI_C_LIST_SECONDARY_FOREGROUND;
+	lv_obj_set_style_border_color(box, ui_color(color), 0);
+	if (lv_obj_get_child_count(box) > 1)
+		ui_set_bg(lv_obj_get_child(box, 1), color, LV_OPA_COVER);
+}
+
 bool ui_row_refocus(lv_obj_t *row, bool focused) {
 	struct paints *ps = lv_obj_get_user_data(row);
 	if (!ps)
 		return false;
-	focus_background(row, focused, lv_obj_get_height(row));
+	focus_bar(row, ps->menu, focused);
 	for (unsigned i = 0; i < ps->n; i++) {
 		const struct paint *p = &ps->p[i];
 		if (p->op == PAINT_TINT) {
-			lv_opa_t o2 = focused ? p->opa : LV_OPA_COVER;
-			if (p->flag)
-				o2 = (lv_opa_t)(o2 / 2);
-			if (focused)
-				ui_set_text_color_lv(p->o, focus_text_color, o2);
-			else
-				ui_set_text_color(p->o, (enum ui_color)p->c, o2);
+			paint_tint(p, focused);
+		} else if (p->op == PAINT_FRAME) {
+			key_frame(p->o, focused);
 		} else if (p->op == PAINT_BG) {
 			ui_set_bg(p->o, focused ? (enum ui_color)p->c_f : (enum ui_color)p->c,
 			        focused ? p->opa_f : p->opa);
@@ -133,12 +181,14 @@ bool ui_menu_recolor(lv_obj_t *row, bool focused) {
 	uint32_t labels = lv_obj_get_child_count(text);
 	if (lv_obj_get_child_count(tile) != 1 || !labels || labels > 2)
 		return false;
-	focus_background(row, focused, lv_obj_get_height(row));
-	ui_set_bg(tile, focused ? UI_C_MENU_SELECTION_FOREGROUND : UI_C_ACCENT_MUTED, focused ? 41 : LV_OPA_COVER);
+	focus_bar(row, true, focused);
+	ui_set_bg(tile, focused ? UI_C_MENU_SELECTION_FOREGROUND : UI_C_ACCENT_SOFT,
+	        focused ? 41 : LV_OPA_COVER);
 	tint(lv_obj_get_child(tile, 0), focused, UI_C_MENU_ICON, LV_OPA_COVER, false);
 	tint(lv_obj_get_child(text, 0), focused, UI_C_MENU_LABEL, LV_OPA_COVER, false);
 	if (labels == 2)
-		tint(lv_obj_get_child(text, 1), focused, UI_C_LIST_SECONDARY_FOREGROUND, UI_OPA_SECONDARY, false);
+		tint_to(lv_obj_get_child(text, 1), focused, UI_C_LIST_SECONDARY_FOREGROUND,
+		        UI_C_MENU_SELECTION_FOREGROUND, UI_OPA_SECONDARY, false);
 	return true;
 }
 
@@ -151,8 +201,8 @@ static void segments(lv_obj_t *parent, unsigned level, unsigned max, bool focuse
 		lv_obj_set_height(s, UI_SPACE_S + 2);
 		lv_obj_set_flex_grow(s, 1);
 		lv_obj_set_style_radius(s, 1, 0);
-		bg(s, focused, i < level ? UI_C_SLIDER_FILL : UI_C_SLIDER_TRACK, LV_OPA_COVER, UI_C_SLIDER_FOCUS_THUMB,
-		        i < level ? LV_OPA_COVER : 64);
+		bg(s, focused, i < level ? UI_C_SLIDER_FILL : UI_C_SLIDER_TRACK, LV_OPA_COVER,
+		        UI_C_SLIDER_FOCUS_THUMB, i < level ? LV_OPA_COVER : 64);
 	}
 }
 
@@ -165,19 +215,30 @@ static void usage_bar(lv_obj_t *parent, int per_mille, bool focused) {
 	lv_obj_t *fill = ui_box(ub);
 	lv_obj_set_size(fill, LV_PCT(per_mille / 10), 2);
 	lv_obj_set_style_radius(fill, 1, 0);
-	bg(fill, focused, UI_C_LIST_SECONDARY_FOREGROUND, LV_OPA_COVER, UI_C_SLIDER_FOCUS_THUMB, LV_OPA_COVER);
+	bg(fill, focused, UI_C_TEXT2, LV_OPA_COVER, UI_C_SLIDER_FOCUS_THUMB, LV_OPA_COVER);
 }
 
 static void free_dsc(lv_event_t *e) {
 	lv_free(lv_event_get_user_data(e));
 }
 
+/* The side of a row's picture square. */
+static int32_t image_side(const struct fw89_row *r) {
+	return r->kind == FW89_ROW_SINGLE ? UI_COVER_ROW : UI_COVER_THUMB;
+}
+
+/* A square a picture takes, for the icon of a row without one. */
+static lv_obj_t *image_box(lv_obj_t *row, const struct fw89_row *r) {
+	lv_obj_t *box = ui_box(row);
+	lv_obj_set_size(box, image_side(r), image_side(r));
+	return box;
+}
+
 /* The row's picture on a raised square (the cover placeholder's, doc/ui/README.md "Covers"). */
 static void row_image(lv_obj_t *row, const struct fw89_row *r) {
-	lv_obj_t *tile = ui_box(row);
-	lv_obj_set_size(tile, UI_COVER_THUMB, UI_COVER_THUMB);
+	lv_obj_t *tile = image_box(row, r);
 	lv_obj_set_style_radius(tile, UI_RADIUS_S, 0);
-	ui_set_bg(tile, UI_C_SURFACE_RAISED, LV_OPA_COVER);
+	ui_set_bg(tile, UI_C_RAISED, LV_OPA_COVER);
 	lv_image_dsc_t *dsc = lv_malloc_zeroed(sizeof(*dsc));
 	LV_ASSERT_MALLOC(dsc);
 	dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -193,6 +254,20 @@ static void row_image(lv_obj_t *row, const struct fw89_row *r) {
 	lv_obj_center(img);
 }
 
+/* A line of a FW89_ROW_KEY: what a press or a hold of the key does. */
+static void key_line(lv_obj_t *parent, uint16_t icon, const char *text, bool f, bool dim,
+        bool is_data) {
+	lv_obj_t *line = ui_row(parent, UI_SPACE_XS + 1);
+	lv_obj_set_width(line, LV_PCT(100));
+	lv_obj_t *ic = ui_icon(line, icon, UI_IS_STATUS, UI_C_TEXT2);
+	tint(ic, f, UI_C_LIST_SECONDARY_FOREGROUND, LV_OPA_COVER, false);
+	lv_obj_t *l = ui_label(line, UI_T_CAPTION, UI_C_TEXT2, text);
+	lv_obj_set_flex_grow(l, 1);
+	tint(l, f, UI_C_LIST_SECONDARY_FOREGROUND, UI_OPA_SECONDARY, dim);
+	if (is_data)
+		data(l, f, true);
+}
+
 static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bool sheet);
 
 lv_obj_t *ui_row_create(lv_obj_t *parent, const struct fw89_row *r, bool f, bool sheet) {
@@ -200,61 +275,92 @@ lv_obj_t *ui_row_create(lv_obj_t *parent, const struct fw89_row *r, bool f, bool
 	recording_on = true;
 	lv_obj_t *row = make_row(parent, r, f, sheet);
 	recording_on = false;
-	if (r->kind == FW89_ROW_SECTION || nrecorded > PAINTS)
+	if (r->kind == FW89_ROW_SECTION || r->kind == FW89_ROW_NOTE || nrecorded > PAINTS)
 		return row;
 	struct paints *ps = lv_malloc(sizeof(*ps) + nrecorded * sizeof(ps->p[0]));
 	if (!ps)
 		return row;
 	ps->n = (uint8_t)nrecorded;
+	ps->menu = r->kind == FW89_ROW_MENU;
 	memcpy(ps->p, recording, nrecorded * sizeof(ps->p[0]));
 	lv_obj_set_user_data(row, ps);
 	lv_obj_add_event_cb(row, free_paints, LV_EVENT_DELETE, ps);
 	return row;
 }
 
+/* A Bluetooth address that the caption font is too wide for: nobody can tell two devices apart by the
+ * start of one. */
+static bool narrow_address(const struct fw89_row *r, const char *s) {
+	if (UI_SCREEN_W > 132 || (r->icon == FW89_ICON_NONE && r->tail == FW89_TAIL_NONE) || !s ||
+	        strlen(s) != 17)
+		return false;
+	for (unsigned i = 2; i < 17; i += 3)
+		if (s[i] != ':')
+			return false;
+	return true;
+}
+
 static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bool sheet) {
 	bool dim = r->flags & FW89_ROW_DIM;
 	bool kv = r->flags & FW89_ROW_KV;
-	lv_obj_t *row = ui_row(parent, r->kind == FW89_ROW_MENU ? UI_SPACE_L : UI_SPACE_M);
-	lv_obj_set_size(row, LV_PCT(100), ui_row_height(r->kind));
-	lv_obj_set_style_pad_left(row, UI_PAD, 0);
-	lv_obj_set_style_pad_right(row, sheet ? UI_PAD : UI_PAD + UI_SCROLLBAR, 0);
-	focus_background(row, f, ui_row_height(r->kind));
+	bool menu = r->kind == FW89_ROW_MENU, dense = r->kind == FW89_ROW_DENSE;
+	lv_obj_t *row = ui_row(parent, menu ? UI_SPACE_L : dense ? UI_SPACE_S : UI_SPACE_M);
+	lv_obj_set_size(row, LV_PCT(100), ui_row_height_of(r));
+	int pad = UI_PAD - (UI_MAX_W - UI_SCREEN_W) / 2;
+	lv_obj_set_style_pad_left(row, pad, 0);
+	lv_obj_set_style_pad_right(row, sheet ? pad : pad + UI_SCROLLBAR, 0);
+	if (f)
+		focus_bar(row, menu, true);
 
 	if (r->kind == FW89_ROW_SECTION) {
 		lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
 		lv_obj_set_style_pad_bottom(row, 1, 0);
-		lv_obj_t *l = ui_label(row, UI_T_CAPTION_STRONG, UI_C_LIST_SECONDARY_FOREGROUND, r->label);
+		lv_obj_t *l = ui_label(row, UI_T_CAPTION_STRONG, UI_C_TEXT2, r->label);
 		lv_obj_set_flex_grow(l, 1);
 		return row;
 	}
 
+	if (r->kind == FW89_ROW_NOTE) {
+		lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+		lv_obj_set_style_pad_bottom(row, UI_SPACE_XS, 0);
+		lv_obj_set_style_pad_right(row, pad, 0);
+		lv_obj_t *l = ui_label(row, UI_T_CAPTION, UI_C_TEXT2, r->label);
+		lv_obj_set_width(l, UI_SCREEN_W - 2 * UI_PAD);
+		ui_label_wrap(l, 0);
+		return row;
+	}
+
 	/* Leading part */
-	if (r->kind == FW89_ROW_MENU && r->icon != FW89_ICON_NONE) {
-		lv_obj_t *tile = ui_box(row);
-		lv_obj_set_size(tile, UI_TILE, UI_TILE);
-		lv_obj_set_style_radius(tile, UI_RADIUS_M, 0);
-		bg(tile, f, UI_C_ACCENT_MUTED, LV_OPA_COVER, UI_C_MENU_SELECTION_FOREGROUND, 41);
-		lv_obj_t *ic = ui_icon(tile, r->icon | FW89_ICON_FILL, UI_IS_MENU, UI_C_MENU_ICON);
-		lv_obj_center(ic);
-		if (f)
-			ui_set_text_color_lv(ic, focus_text_color, LV_OPA_COVER);
-		record((struct paint){.o = ic, .op = PAINT_TINT, .c = UI_C_MENU_ICON, .opa = LV_OPA_COVER});
-	} else if (r->num) {
-		lv_obj_t *n = ui_label(row, UI_T_CAPTION, UI_C_TEXT_TERTIARY, r->num);
+	const char *legend = r->num && r->num[0] == '\t' ? r->num : NULL;
+	if (r->num && !legend) {
+		lv_obj_t *n = ui_label(row, UI_T_CAPTION, UI_C_TEXT3, r->num);
 		lv_obj_set_width(n, (UI_TYPE_CAPTION_SIZE * 13 + 5) / 10); /* 1.3 em */
 		lv_obj_set_style_text_align(n, LV_TEXT_ALIGN_RIGHT, 0);
 		tint(n, f, UI_C_TEXT_TERTIARY, UI_OPA_SECONDARY, false);
-	} else if (r->image && r->image_w && r->image_h && r->image_w <= UI_COVER_THUMB &&
-	           r->image_h <= UI_COVER_THUMB) {
+	}
+	int32_t app_px = menu ? UI_TILE : ui_icon_px(UI_IS_LIST);
+	bool image = r->image && r->image_w && r->image_h && r->image_w <= image_side(r) &&
+	             r->image_h <= image_side(r);
+	lv_obj_t *app = image ? NULL : ui_app_icon(row, r->app, (unsigned)app_px, UI_C_MENU_ICON);
+	if (app) {
+		if (r->flags & FW89_ROW_IMAGE) {
+			lv_obj_set_parent(app, image_box(row, r));
+			lv_obj_center(app);
+		}
+		tint(app, f, menu ? UI_C_MENU_ICON : UI_C_LIST_ICON, LV_OPA_COVER, dim);
+	} else if (r->kind == FW89_ROW_MENU && r->icon != FW89_ICON_NONE) {
+		lv_obj_t *tile = ui_box(row);
+		lv_obj_set_size(tile, UI_TILE, UI_TILE);
+		lv_obj_set_style_radius(tile, UI_RADIUS_M, 0);
+		bg(tile, f, UI_C_ACCENT_SOFT, LV_OPA_COVER, UI_C_MENU_SELECTION_FOREGROUND, 41);
+		lv_obj_t *ic = ui_icon(tile, r->icon | FW89_ICON_FILL, UI_IS_MENU, UI_C_MENU_ICON);
+		lv_obj_center(ic);
+		tint(ic, f, UI_C_MENU_ICON, LV_OPA_COVER, false);
+	} else if (image) {
 		row_image(row, r);
 	} else if (r->icon != FW89_ICON_NONE) {
-		lv_obj_t *box = row;
-		if (r->flags & FW89_ROW_IMAGE) {
-			box = ui_box(row);
-			lv_obj_set_size(box, UI_COVER_THUMB, UI_COVER_THUMB);
-		}
-		lv_obj_t *ic = ui_icon(box, r->icon, UI_IS_LIST, UI_C_LIST_ICON);
+		lv_obj_t *box = r->flags & FW89_ROW_IMAGE ? image_box(row, r) : row;
+		lv_obj_t *ic = ui_icon(box, r->icon, dense ? UI_IS_INLINE : UI_IS_LIST, UI_C_TEXT2);
 		if (box != row)
 			lv_obj_center(ic);
 		tint(ic, f, r->flags & FW89_ROW_ACCENT ? UI_C_ACCENT_SECONDARY : UI_C_LIST_ICON,
@@ -262,24 +368,34 @@ static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bo
 	}
 
 	/* Text */
-	lv_obj_t *tx = ui_col(row, 0);
-	lv_obj_set_flex_grow(tx, 1);
-	lv_obj_set_style_flex_cross_place(tx, LV_FLEX_ALIGN_START, 0);
+	bool address = narrow_address(r, r->label) || narrow_address(r, r->sub);
+	/* A single line can take the remaining width directly. The launcher
+	   keeps its text column for ui_menu_recolor(). */
+	lv_obj_t *tx = row;
+	if (menu || r->icon == FW89_ICON_NONE || r->sub || r->usage >= 0 ||
+	        r->kind == FW89_ROW_SLIDER || r->kind == FW89_ROW_KEY) {
+		tx = ui_col(row, 0);
+		lv_obj_set_flex_grow(tx, 1);
+		lv_obj_set_style_flex_cross_place(tx, LV_FLEX_ALIGN_START, 0);
+	}
 	if (r->kind == FW89_ROW_SLIDER) {
 		lv_obj_t *line = ui_row(tx, UI_SPACE_S);
 		lv_obj_set_width(line, LV_PCT(100));
-		lv_obj_t *l = ui_label(line, UI_T_BODY, UI_C_LIST_FOREGROUND, r->label);
+		lv_obj_t *l = ui_label(line, UI_T_BODY, UI_C_TEXT, r->label);
 		lv_obj_set_flex_grow(l, 1);
 		tint(l, f, UI_C_LIST_FOREGROUND, LV_OPA_COVER, dim);
-		lv_obj_t *v = ui_label(line, UI_T_CAPTION, UI_C_LIST_SECONDARY_FOREGROUND, r->value);
+		lv_obj_t *v = ui_label(line, UI_T_CAPTION, UI_C_TEXT2, r->value);
 		tint(v, f, UI_C_LIST_SECONDARY_FOREGROUND, UI_OPA_SECONDARY, dim);
 		segments(tx, r->level, r->max, f);
 	} else {
-		enum ui_type lt = kv ? UI_T_CAPTION : r->kind == FW89_ROW_MENU ? UI_T_BODY_STRONG : UI_T_BODY;
+		enum ui_type lt = kv || dense                ? UI_T_CAPTION
+		                  : r->kind == FW89_ROW_MENU ? UI_T_BODY_STRONG
+		                                             : UI_T_BODY;
 		/* Leave the switch visible without losing the end of a long translated label. */
-		if (r->tail == FW89_TAIL_TOGGLE && r->label && lt == UI_T_BODY && !sheet &&
-		        r->icon == FW89_ICON_NONE && !r->num) {
-			int32_t room = UI_SCREEN_W - 2 * UI_PAD - UI_SCROLLBAR - UI_SPACE_M - UI_ICON_LIST;
+		bool fits = r->tail == FW89_TAIL_TOGGLE || r->tail == FW89_TAIL_RADIO;
+		if (fits && r->label && lt == UI_T_BODY && !sheet && r->icon == FW89_ICON_NONE &&
+		        !r->num) {
+			int32_t room = UI_SCREEN_W - 2 * pad - UI_SCROLLBAR - UI_SPACE_M - UI_ICON_LIST;
 			lv_point_t size;
 			lv_text_get_size(&size, r->label, ui_font(lt), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
 			if (size.x > room) {
@@ -289,20 +405,34 @@ static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bo
 					lt = UI_T_CAPTION;
 			}
 		}
-		enum ui_color label_color =
-		        r->kind == FW89_ROW_MENU ? UI_C_MENU_LABEL : UI_C_LIST_FOREGROUND;
-		lv_obj_t *l = ui_label(tx, lt, label_color, r->label);
-		lv_obj_set_width(l, LV_PCT(100));
-		tint(l, f, kv ? UI_C_LIST_SECONDARY_FOREGROUND : label_color,
+		if (narrow_address(r, r->label))
+			lt = UI_T_SMALL;
+		lv_obj_t *l = ui_label(tx, lt, UI_C_TEXT, r->label);
+		if (tx == row)
+			lv_obj_set_flex_grow(l, 1);
+		else
+			lv_obj_set_width(l, LV_PCT(100));
+		tint(l, f,
+		        kv     ? UI_C_LIST_SECONDARY_FOREGROUND
+		        : menu ? UI_C_MENU_LABEL
+		               : UI_C_LIST_FOREGROUND,
 		        kv ? UI_OPA_SECONDARY : LV_OPA_COVER, dim);
 		if (r->flags & FW89_ROW_DATA)
 			data(l, f, true);
-		if (r->sub) {
-			lv_obj_t *s = ui_label(tx, kv ? UI_T_BODY : UI_T_CAPTION,
-			        UI_C_LIST_SECONDARY_FOREGROUND, r->sub);
+		if (r->kind == FW89_ROW_KEY) {
+			if (r->sub)
+				key_line(tx, FW89_ICON_KEY_PRESS, r->sub, f, dim || r->flags & FW89_ROW_DIM2,
+				        r->flags & FW89_ROW_DATA2);
+			key_line(tx, FW89_ICON_KEY_HOLD, r->value, f, dim || r->flags & FW89_ROW_DIM3,
+			        r->flags & FW89_ROW_DATA2);
+		} else if (r->sub) {
+			lv_obj_t *s = ui_label(tx,
+			        narrow_address(r, r->sub) ? UI_T_SMALL : kv ? UI_T_BODY : UI_T_CAPTION, UI_C_TEXT2,
+			        r->sub);
 			lv_obj_set_width(s, LV_PCT(100));
-			tint(s, f, kv ? label_color : UI_C_LIST_SECONDARY_FOREGROUND,
-			        kv ? LV_OPA_COVER : UI_OPA_SECONDARY, dim);
+			enum ui_color c = kv ? UI_C_LIST_FOREGROUND : UI_C_LIST_SECONDARY_FOREGROUND;
+			tint_to(s, f, c, menu ? UI_C_MENU_SELECTION_FOREGROUND : on_focus(c),
+			        kv ? LV_OPA_COVER : UI_OPA_SECONDARY, dim || r->flags & FW89_ROW_DIM2);
 			if (r->flags & FW89_ROW_DATA2)
 				data(s, f, kv);
 		}
@@ -310,10 +440,37 @@ static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bo
 			usage_bar(tx, r->usage, f);
 	}
 
+	if (legend) {
+		lv_obj_t *group = ui_row(row, 1);
+		int space = UI_SCREEN_W / 2;
+		for (const char *key = legend + 1; *key;) {
+			bool hold = *key == '~';
+			if (hold)
+				key++;
+			char text[8];
+			size_t len = strcspn(key, "\t");
+			if (!len || len >= sizeof(text))
+				break;
+			memcpy(text, key, len);
+			text[len] = 0;
+			lv_obj_t *box = ui_keycap(group, text, hold);
+			space -= lv_obj_get_style_width(box, 0) + 1;
+			if (space < 0) {
+				lv_obj_delete(box);
+				break;
+			}
+			record((struct paint){.o = box, .op = PAINT_FRAME});
+			key_frame(box, f);
+			tint(lv_obj_get_child(box, 0), f, UI_C_LIST_FOREGROUND, LV_OPA_COVER, false);
+			key += len;
+			if (*key)
+				key++;
+		}
+	}
 	/* Tail */
 	switch (r->tail) {
 		case FW89_TAIL_VALUE: {
-			lv_obj_t *v = ui_label(row, UI_T_CAPTION, UI_C_LIST_SECONDARY_FOREGROUND, r->value);
+			lv_obj_t *v = ui_label(row, UI_T_CAPTION, UI_C_TEXT2, r->value);
 			lv_obj_set_style_max_width(v, LV_PCT(45), 0);
 			lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_DOTS);
 			lv_obj_set_width(v, LV_SIZE_CONTENT);
@@ -321,25 +478,23 @@ static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bo
 			break;
 		}
 		case FW89_TAIL_RADIO: {
-			lv_obj_t *ic = ui_icon(row,
-			        r->on ? FW89_ICON_RADIO_BUTTON | FW89_ICON_FILL : FW89_ICON_CIRCLE,
-			        UI_IS_INLINE, UI_C_TEXT_TERTIARY);
-			tint(ic, f, r->on ? UI_C_ACCENT_PRIMARY : UI_C_TEXT_TERTIARY, LV_OPA_COVER,
-			        false);
+			lv_obj_t *ic = ui_icon(row, r->on ? FW89_ICON_RADIO_BUTTON | FW89_ICON_FILL : FW89_ICON_CIRCLE,
+			        UI_IS_INLINE, UI_C_TEXT3);
+			tint(ic, f, r->on ? UI_C_TOGGLE_TRACK_ON : UI_C_TOGGLE_TRACK_OFF, LV_OPA_COVER, false);
 			break;
 		}
 		case FW89_TAIL_TOGGLE: {
 			lv_obj_t *ic = ui_icon(row,
 			        r->on ? FW89_ICON_TOGGLE_RIGHT | FW89_ICON_FILL : FW89_ICON_TOGGLE_LEFT,
-			        UI_IS_LIST, UI_C_TEXT_TERTIARY);
-			tint(ic, f, r->on ? UI_C_TOGGLE_TRACK_ON : UI_C_TOGGLE_TRACK_OFF,
-			        LV_OPA_COVER, false);
+			        UI_IS_LIST, UI_C_TEXT3);
+			tint(ic, f, r->on ? UI_C_TOGGLE_TRACK_ON : UI_C_TOGGLE_TRACK_OFF, LV_OPA_COVER, false);
 			break;
 		}
 		case FW89_TAIL_NEXT: {
-			lv_obj_t *ic = ui_icon(row, FW89_ICON_CARET_RIGHT, UI_IS_INLINE,
-			        UI_C_TEXT_TERTIARY);
-			tint(ic, f, UI_C_TEXT_TERTIARY, LV_OPA_COVER, false);
+			if (address)
+				break;
+			lv_obj_t *ic = ui_icon(row, FW89_ICON_CARET_RIGHT, UI_IS_INLINE, UI_C_TEXT3);
+			tint_to(ic, f, UI_C_TEXT_TERTIARY, UI_C_LIST_SELECTION_ICON, LV_OPA_COVER, false);
 			break;
 		}
 		default:
@@ -351,6 +506,12 @@ static lv_obj_t *make_row(lv_obj_t *parent, const struct fw89_row *r, bool f, bo
 lv_obj_t *ui_row_create_at(lv_obj_t *parent, const struct fw89_row *r, bool focused, bool sheet,
         int32_t x, int32_t y) {
 	lv_display_t *d = lv_obj_get_display(parent);
+	/* A screen build already lays out and invalidates the finished tree once. */
+	if (!lv_display_is_invalidation_enabled(d)) {
+		lv_obj_t *o = ui_row_create(parent, r, focused, sheet);
+		lv_obj_set_pos(o, x, y);
+		return o;
+	}
 	/* What was already pending redraws as it should; then the row, placed by its own layout. */
 	lv_obj_update_layout(parent);
 	lv_display_enable_invalidation(d, false);

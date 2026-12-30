@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Acceptance run of audiod (doc/tasks/T5.2-audiod.md, doc/audiod.md "Tests").
+"""Acceptance run of audiod (doc/audiod.md, "Tests").
 
 Fixtures are made from synthetic signals (ffmpeg, lame, flac, oggenc and test/host's amrtool),
 loaded into /data (tools/fw89.py flash --data-dir), played with `fw89 audio` and captured as WAV.
@@ -127,7 +127,7 @@ def make_fixtures(board, data, src):
     """The fixtures in DATA (loaded into /data) from the sources in SRC; returns their table."""
     rng = np.random.default_rng(89)
     fx = {}
-    if board in ('s75', 's68'):  # the S68 runs the S75's DSP stream (D69)
+    if board in ('s75', 's68', 'c81'):  # the S68 and C81 run the S75's DSP stream (D69)
         write_wav(data / 'pipe_s75.wav', 44100, noise(rng, 44100, 8, 2, 800, 1800, 0.5))
         fx['pipeline'] = [('wav', 'pipe_s75.wav')]
         return fx
@@ -191,10 +191,11 @@ def fixtures(board, out):
 # --- The phone --------------------------------------------------------------------------------
 
 class Phone:
-    def __init__(self, name, board):
+    def __init__(self, name, board, roles=None):
         self.name = name
         self.dir = ROOT / 'build/run' / name
-        roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
+        if roles is None:
+            roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
         self.keys = {role: QEMU_KEYS[key] for role, key in roles.items()}
 
     def cmd(self, line, expect, timeout=30):
@@ -241,6 +242,9 @@ class Phone:
         return f'{path} did not end within {timeout} s'
 
     def plug(self, accessory):
+        # Or a headset takes the console's lines (doc/hw/accessory.md fact 14).
+        emu('serial', self.name, '--send', r'fw89 audio keep-uart\r', '--expect', 'audio: keep-uart',
+            '--timeout', 15)
         if not emu('mon', self.name, 'qom-set', '/machine/peripheral/IO_CONNECTOR', 'accessory',
                    accessory):
             return False
@@ -392,7 +396,10 @@ def el71_main(a, flash, ref_dir, fx, failures):
 
 
 def analyse_el71(wav, ref_dir, fx, marks, failures):
-    rate, x = audio.read_wav(wav)
+    capture = audio.read_capture(wav, failures, 'headset')
+    if capture is None:
+        return
+    rate, x = capture
     print(f'capture: {len(x) / rate:.1f} s at {rate} Hz')
     cursor = 0
     for fmt, f in fx['pipeline']:
@@ -511,9 +518,7 @@ def el71_underruns(a, flash, failures):
             return
         ph.cmd('fw89 audio stats reset', r'audio: stats -?\d+', 15)
         ph.audio('vol 12')
-        # A flat EQ: the MP3 plays through direct output (doc/mp3-dsp.md), whose blocks count as
-        # direct, not blocks.
-        pattern = r'dsp-info: pcm blocks=(\d+) requests=(\d+)[^\r\n]* direct=(\d+)[^\r\n]*'
+        pattern = r'dsp-info: pcm blocks=(\d+) requests=(\d+)[^\r\n]* underruns=(\d+)[^\r\n]*'
         before = re.search(pattern, ph.cmd('fw89 dsp-info', pattern + NL, 15) or '')
         if ph.audio('play /data/long.mp3') != 0:
             failures.append('underruns: play failed')
@@ -536,19 +541,18 @@ def el71_underruns(a, flash, failures):
         if len(screens) < 2:
             failures.append('underruns: the key script did not change the screen')
         print(f'underruns: {dsp}')
-        mp3 = ph.cmd('fw89 dsp-info', r'dsp-info: mp3 [^\r\n]*' + NL, 15) or ''
-        print(f'underruns: {mp3}')
-        window = re.search(r'granules=(\d+) fallback=\d+ errors=(\d+)', mp3)
-        if not window or int(window[1]) == 0 or int(window[2]) != 0:
-            failures.append('underruns: missing DSP MP3 synthesis or a command failed')
         pcm = re.search(pattern, dsp)
-        if not before or not pcm or any(int(pcm[i]) <= int(before[i]) for i in (2, 3)):
-            failures.append('underruns: no direct DSP output for MP3 playback')
+        if not before or not pcm or int(pcm[1]) - int(before[1]) < 20000:
+            failures.append('underruns: too few blocks went to the DSP')
+        elif pcm[3] != before[3]:
+            failures.append(f'underruns: the DSP found no block {int(pcm[3]) - int(before[3])} times')
         if not st or st['state'] != 'stopped':
             failures.append('underruns: the 3-minute MP3 did not play to its end')
         m = re.search(r'underruns=(\d+) underrun_ms=(\d+)', stats)
         if m:
             print(f'underruns: audiod {m.group(1)} ({m.group(2)} ms of silence)')
+        if not m or m.group(1) != '0':
+            failures.append(f'underruns: audiod {stats}')
     finally:
         stop.set()
         emu('stop', name)
@@ -571,7 +575,10 @@ def s75_main(a, flash, ref_dir, fx, failures):
         print('stats:', ph.stats())
     finally:
         emu('stop', name)
-    rate, x = audio.read_wav(ROOT / 'build/run' / name / 'audio.wav')
+    capture = audio.read_capture(ROOT / 'build/run' / name / 'audio.wav', failures, 'speaker')
+    if capture is None:
+        return
+    rate, x = capture
     for fmt, f in fx['pipeline']:
         m = match(x, rate, ref_dir, f, 0)
         skip = int(2.5 * rate)  # the stock graph fades in (doc/hw/dsp-audio-s75.md fact 14)
@@ -588,7 +595,7 @@ def s75_main(a, flash, ref_dir, fx, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance prefix (default: audiod-test-<board>)')
     p.add_argument('--no-build', action='store_true',
@@ -599,15 +606,15 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'audiod_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board, '--debug'])
+        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
         build_host_tools(['audiod_render', 'amrtool'])
     elif not RENDER.exists():
         sys.exit(f'audiod_test: --no-build, but {RENDER.relative_to(ROOT)} does not exist')
     data, ref_dir, fx = fixtures(a.board, out)
     flash = out / 'audiod-test' / 'flash.bin'
-    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
          '--base', Path(base).resolve(), '--data-dir', data, '--no-samples', '--out', flash])
     failures = []
     if a.board == 'el71':

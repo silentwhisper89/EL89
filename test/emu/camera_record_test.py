@@ -44,19 +44,19 @@ def host_check(path):
     subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-i', str(path), '-f', 'null', '-'],
                    check=True, capture_output=True)
     raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-map', '0:a', '-f', 's16le',
-                          '-ac', '1', '-ar', '8000', '-'], check=True, capture_output=True).stdout
+                          '-ac', '1', '-ar', '16000', '-'], check=True, capture_output=True).stdout
     pcm = [int.from_bytes(raw[i:i + 2], 'little', signed=True) for i in range(0, len(raw), 2)]
     # The strongest tone from 300 to 2000 Hz (Goertzel, 5 Hz steps): a gap in the emulator's
     # microphone feed under load lowers the level, not the pitch.
     body = pcm[len(pcm) // 4:len(pcm) * 3 // 4]
     def power(f):
-        k = 2 * math.cos(2 * math.pi * f / 8000)
+        k = 2 * math.cos(2 * math.pi * f / 16000)
         s1 = s2 = 0.0
         for x in body:
             s1, s2 = x + k * s1 - s2, s1
         return s1 * s1 + s2 * s2 - k * s1 * s2
     hz = max(range(300, 2001, 5), key=power)
-    print(f'host: {path.name}: {" ".join(out)}; sound {len(pcm) / 8000:.2f} s at {hz:.0f} Hz')
+    print(f'host: {path.name}: {" ".join(out)}; sound {len(pcm) / 16000:.2f} s at {hz:.0f} Hz')
     video, audio = CODECS[path.suffix[1:]]
     if not any(o.startswith(video) for o in out) or not any(o.startswith(audio) for o in out):
         raise ValueError(f'{path.name}: streams {out}')
@@ -76,13 +76,13 @@ def main():
     if not base or not shutil.which('ffmpeg'):
         return 77
     os.environ['PMB887X_MEMORY_TIMING'] = '1'
-    work = ROOT / f'build/{a.board}-debug' / Path(a.name).name
+    work = ROOT / f'build/{a.board}' / Path(a.name).name
     shutil.rmtree(work, ignore_errors=True)
     (work / 'empty').mkdir(parents=True)
     flash, card = work / 'flash.bin', work / 'card.img'
     if not a.no_build:
-        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board, '--debug'])
-    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--debug', '--board', a.board,
+        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
+    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
          '--base', Path(base).resolve(), '--out', flash])
     v.make_card(card, work / 'empty')
     log = ROOT / 'build/run' / a.name / 'serial.log'
@@ -142,8 +142,8 @@ def main():
         # Late reads are no gaps (audiod's capture clock): silence only for the time the
         # microphone gave no samples (the emulated DSP falls behind under host load,
         # doc/emu-gaps/2026-12-19-mic-clock-under-load.md), and two blocks more at most.
-        missing = max(0, span * 8 - got)
-        if silence > missing + 320:
+        missing = max(0, span * 16 - got)
+        if silence > missing + 640:
             raise ValueError(f'{w}x{h}: {silence} samples of silence, {missing} missing')
     out = work / 'card'
     files_test.card_files(log.parent / 'sdcard.img', out)

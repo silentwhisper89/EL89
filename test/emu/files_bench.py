@@ -5,13 +5,12 @@
   test/emu/files_bench.py --board s66|el71|s75 --name N [--base FULLFLASH] [--no-build]
                           [--moves 24] [--mhz 104] [--record] [--no-memory-timing]
 
-Boots the release image with PMB887X_MEMORY_TIMING=1 and a folder "000 Bench" of 200 small text
+Boots the image with PMB887X_MEMORY_TIMING=1 and a folder "000 Bench" of 200 small text
 files (folders sort first, so it is the first row): on the S66 in the stock FFS of a copy of
 its fullflash (/data, written on the host by third_party/sieffs's sieffsimg; the emulated S66 has
 no card, doc/emu-gaps/2026-12-13-s66-mmc.md), on SGOLD2 on the card. Opens Files, the drive and
 the folder (first capping the CPU at --mhz in Settings > Processor, as
-test/emu/sgold_menu_bench.py does, unless it is the board's default: 104 MHz on the S66, 208 on
-SGOLD2), checks the folder's screen against its hash (below the status bar; --record prints
+test/emu/sgold_menu_bench.py does, unless it is the default, 208 MHz), checks the folder's screen against its hash (below the status bar; --record prints
 it and keeps the screenshot in build/run/<name>/), then moves down --moves times. Every move
 prints the image's own "ui-stats:" line (ui/port/port_nuttx.c):
 
@@ -54,14 +53,14 @@ S66_FFS = [*range(0x4E0000, 0x800000, 0x20000), *range(0x1800000, 0x2000000, 0x2
 # Keys from the idle screen to the folder: Files, the drive, the folder.
 OPEN = {
     's66': ['f2', 'kp_enter', 'kp_enter'],
-    'el71': ['kp_enter', '0', 'down', 'kp_enter', 'kp_enter'],
-    's75': ['kp_enter', '0', 'down', 'kp_enter', 'kp_enter'],
+    'el71': ['kp_enter', '0', 'up', 'kp_enter', 'kp_enter'],  # the card is the last drive
+    's75': ['kp_enter', '0', 'up', 'kp_enter', 'kp_enter'],
 }
 # The folder's screen below the status bar; --record prints a board's.
 SCREENS = {
-    's66': 'f94548cc7043c7bc95ba966f518b8c45186753ae7b376f3a90c1b34953c96f98',
-    'el71': '7ad10caadf3ce65c017f241a9bc7585b5c197eb221abae87b1d05ebb6d3c06f8',
-    's75': 'f94548cc7043c7bc95ba966f518b8c45186753ae7b376f3a90c1b34953c96f98',
+    's66': '4d1c11206435652e2d8dc0f57c09f07f1accf251dd8cda783d4008b1868dfd7f',
+    'el71': '6f2cf4788a692cf09b338a7dd2d0fc071e9900431dcceb135781eb3734d0fd51',
+    's75': 'f80d3133e09d3f1d65236cc384ad6364596ca7e5da32ee89342128d0e5ab8c19',
 }
 # Moves within the first screenful (every board shows at least this many rows); later moves
 # scroll the list by a row, which redraws the list.
@@ -143,7 +142,8 @@ def bench(a, flash, card):
             deadline = emu.PhoneDeadline(a.name, 15)
             while True:
                 require(not re.search(FAULT, con.text()[mark:]), con.text()[-400:])
-                m = STATS.search(con.text(), mark)
+                # Not the late line of the key before.
+                m = next((m for m in STATS.finditer(con.text(), mark) if m[1] == key), None)
                 if m or not stats:
                     break
                 require(not deadline.expired(), f'no ui-stats line after {key}')
@@ -156,12 +156,11 @@ def bench(a, flash, card):
         if re.search(r'powerd: (battery .* )?alert[ =]low', con.text()):
             press('kp_enter', stats=False)
             emu.phone_sleep(a.name, 1)
-        default = 104 if a.board == 's66' else 208
-        if a.mhz != default:
-            # Home > menu > Settings (#) > Processor (the seventh row) > the rate; End to home.
-            for key in ['kp_enter', 'kp_divide'] + ['down'] * 6 + ['kp_enter']:
+        if a.mhz != 208:
+            # Home > menu > Settings (#) > Processor > the rate; End to home.
+            for key in ['kp_enter', 'kp_divide', '8']:
                 press(key, stats=False)
-            step = RATES.index(a.mhz) - RATES.index(default)
+            step = RATES.index(a.mhz) - RATES.index(208)
             for _ in range(abs(step)):
                 press('down' if step > 0 else 'up', stats=False)
             mark = len(con.text())
@@ -208,7 +207,7 @@ def main():
     p.add_argument('--base', type=Path)
     p.add_argument('--no-build', action='store_true')
     p.add_argument('--moves', type=int, default=24)
-    p.add_argument('--mhz', type=int, choices=RATES, help='the cap (default: the board\'s)')
+    p.add_argument('--mhz', type=int, choices=RATES, help='the cap (default: 104 on the S66, else 208)')
     p.add_argument('--max-ms', type=float, default=120.0)
     p.add_argument('--record', action='store_true')
     p.add_argument('--no-memory-timing', action='store_true')
@@ -223,13 +222,13 @@ def main():
         p.error('SGOLD2 caps the CPU at 52 MHz at the lowest (apps/settings cpu_caps)')
     if not a.no_memory_timing:
         os.environ['PMB887X_MEMORY_TIMING'] = '1'
-    target = 'sgold-132x176' if a.board == 's66' else a.board
+    target = 'sgold' if a.board == 's66' else a.board
     if not a.no_build:
         run(sys.executable, 'tools/fw89.py', 'build', '--board', target)
     with tempfile.TemporaryDirectory(dir=ROOT / 'build') as directory:
         tmp = Path(directory)
         if a.board == 's66':
-            flash = s66_flash(Path(base), ROOT / 'build/sgold-132x176/fw89-sgold-132x176.img', tmp)
+            flash = s66_flash(Path(base), ROOT / 'build/sgold/fw89-sgold.img', tmp)
             card = None
         else:
             flash = sgold2_flash(a.board, Path(base).resolve(), tmp)

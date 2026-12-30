@@ -36,6 +36,8 @@ struct fw89_app_def {
 	int (*create)(fw89_app *app);
 	void (*resume)(fw89_app *app); /* back in front (not after create) */
 	void (*pause)(fw89_app *app);  /* left running in the background */
+	/* The app closes; its screens and timers are gone already. Called after a create that failed
+	   too: what that had not set up yet is still unset (fw89_app_data() is NULL). */
 	void (*destroy)(fw89_app *app);
 	/* Keys no screen used; true if handled. May be NULL. */
 	bool (*key)(fw89_app *app, const struct fw89_key *k);
@@ -78,10 +80,23 @@ void fw89_app_keep_running(fw89_app *app, bool keep);
 /* Keeps the backlight on and the keypad unlocked while on (a video playing): no timeouts until
    the app turns it off or closes. One app at a time: the last to turn it on holds it. */
 void fw89_app_keep_screen_on(fw89_app *app, bool on);
-/* Restarts the phone as the END menu's Restart does: the shutdown screen, audio stopped, files
+/* Replace the motor pulse. Strength 0..100, duration 0..INT32_MAX ms. Zero in either
+   cancels this app's pulse, as does closing the app. Returns the drive given to the motor, 0..84
+   (0: too weak to turn it; before SDK 0.94 always 0), or a negative errno: -EBUSY while a call, a
+   message or an alarm vibrates. A pulse longer than the phone's stock firmware gives is cut into
+   shorter ones with pauses (SDK 0.97).
+   Strength | FW89_VIBRATE_JAVA: as the stock firmware vibrates for a MIDlet, in short pulses, whole
+   steps of 60 ms and never with a cable or a charger in (SDK 0.94). */
+#define FW89_VIBRATE_JAVA 0x100
+/* As the phone's stock firmware tests its motor, whatever the strength (SDK 0.97). */
+#define FW89_VIBRATE_TEST 0x200
+int fw89_app_vibrate(fw89_app *app, unsigned strength, uint32_t ms);
+/* Restarts the phone as the Phone menu's Restart does: the shutdown screen, audio stopped, files
    synced, then powerd's reset. Returns at once; the phone goes on until then. (SDK 0.48) */
 void fw89_restart(void);
-/* Closes the app: destroys its screens, then calls its destroy. */
+/* Closes the app: destroys its screens, then calls its destroy. An app from a file may call it from
+   its own callback and start another app after it: its code and variables stay until the callback
+   has returned. Started again before that, it finds its variables as it left them. */
 void fw89_app_close(fw89_app *app);
 
 /*
@@ -93,7 +108,8 @@ void fw89_app_close(fw89_app *app);
  */
 int fw89_app_start(const char *id, const char *arg);
 /*
- * Opens a file in the app for its type, as Files does: a song plays in Music, documents and
+ * Opens a file as Files does. A UI app declaring FW89_FILE_EXTENSION receives the path first.
+ * Otherwise a song plays in Music, documents and
  * archives, videos and pictures go to their viewers and anything else to the text and hex viewer.
  * Back from there returns to the calling app. Never runs or installs anything: -ENOTSUP for
  * FW89_FILE_PROGRAM (fw89/fs.h) and what is in /app/bin, which the user opens in Files.
@@ -114,6 +130,9 @@ void fw89_screen_pop(fw89_screen *s);
 fw89_screen *fw89_screen_replace(fw89_screen *s, const struct fw89_screen_def *def, void *ctx);
 /* True while s is built and visible. (SDK 0.70) */
 bool fw89_screen_visible(const fw89_screen *s);
+/* A screen in place of all of the app's, as its first one (SDK 0.102). Not from a callback of one
+   of them. */
+fw89_screen *fw89_screen_first(fw89_app *app, const struct fw89_screen_def *def, void *ctx);
 /* Builds the screen again from its def (after the app's state changed). */
 void fw89_screen_rebuild(fw89_screen *s);
 void *fw89_screen_ctx(fw89_screen *s);

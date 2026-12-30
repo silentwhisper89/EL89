@@ -31,6 +31,7 @@
 
 #define START_TIMEOUT_US  100000u
 #define RECORD_TIMEOUT_US 20000u
+#define RESET_FLAGS_US    1000u
 
 #ifndef FW89_BOARD_CPU_PMB8875
 #define CON2_FIELDS   (CGU_CON2_DSP_CLKSEL | CGU_CON2_MS_CLKSEL)
@@ -105,8 +106,6 @@ void hal_dsp_i2s_pins(void) {
 }
 
 void hal_dsp_i2s_park(void) {
-	if (!fw89_board_is(FW89_PHONE_S75))
-		return;
 	static const struct {
 		uint8_t pin;
 		uint16_t config;
@@ -123,11 +122,24 @@ void hal_dsp_i2s_park(void) {
 		hal_gpio_config(park[i].pin, park[i].config);
 }
 
-bool hal_dsp_active(void) {
-	return (CGU_STAT & CGU_STAT_DSP_CLK) != 0;
+#else
+
+/* Two writes in the stock's order both ways (doc/hw/sgold-s66-dsp.md "The DSP's clock"). */
+void hal_dsp_clock(bool on) {
+	hal_irqstate_t state = hal_irq_save();
+
+	CGU_CON2 = (CGU_CON2 & ~CGU_CON2_MS_CLKSEL) |
+	           (on ? CGU_CON2_MS_CLKSEL_PLL : CGU_CON2_MS_CLKSEL_DISABLE_01);
+	CGU_CON2 = (CGU_CON2 & ~CGU_CON2_DSP_CLKSEL) |
+	           (on ? CGU_CON2_DSP_CLKSEL_PLL : CGU_CON2_DSP_CLKSEL_DISABLE);
+	hal_irq_restore(state);
 }
 
 #endif
+
+bool hal_dsp_active(void) {
+	return (CGU_STAT & CGU_STAT_DSP_CLK) != 0;
+}
 
 #if defined(FW89_BOARD_CPU_PMB8875) && defined(FW89_S66_RAM)
 /* doc/hw/sgold-s66-dsp.md. Keep both system buses on the oscillator
@@ -184,7 +196,19 @@ int hal_dsp_start(uint16_t *mask) {
 	return wait_mask_rom(mask);
 }
 
-#ifndef FW89_BOARD_CPU_PMB8875
+#ifdef FW89_BOARD_CPU_PMB8875
+/* The stock's steps (doc/hw/sgold-s66-dsp.md "Restarting the DSP"). */
+int hal_dsp_reset(uint16_t *mask) {
+	DSP_CLC = 1u << MOD_CLC_RMC_SHIFT;
+	DSP_COM_CLEAR = UINT16_MAX;
+	SHARED[0] = 0;
+	SCU_RST_REQ |= SCU_RST_REQ_DSP;
+	wait_flags_clear(BOOT_FLAG, RESET_FLAGS_US);
+	SCU_RST_REQ &= ~SCU_RST_REQ_DSP;
+	SCU_DSP_INT &= ~SCU_DSP_INT_REQ;
+	return wait_mask_rom(mask);
+}
+#else
 int hal_dsp_reset(uint16_t *mask) {
 	DSP_CLC = 1u << MOD_CLC_RMC_SHIFT;
 	hal_dsp_clock(true);
@@ -192,6 +216,8 @@ int hal_dsp_reset(uint16_t *mask) {
 	SCU_DSP_INT = 0;
 	SHARED[0] = 0;
 	SCU_RST_REQ = SCU_RST_REQ_DSP;
+	/* As the stock (doc/hw/dsp-boot.md fact 47); a hung DSP may never clear them. */
+	wait_flags_clear(UINT16_MAX, RESET_FLAGS_US);
 	SCU_RST_REQ = 0;
 	return wait_mask_rom(mask);
 }
@@ -237,11 +263,6 @@ int hal_dsp_boot_branch(uint16_t address) {
 	return boot_submit();
 }
 
-int hal_dsp_boot_fast(void) {
-	SHARED[BOOT_TYPE] = HAL_DSP_FAST;
-	return boot_submit();
-}
-
 uint16_t hal_dsp_shared_get(unsigned int word) {
 	return SHARED[word];
 }
@@ -263,27 +284,6 @@ void hal_dsp_shared_read_stride(unsigned int word, uint16_t *dst, size_t n, unsi
 void hal_dsp_shared_write(unsigned int word, const uint16_t *src, size_t n) {
 	for (size_t i = 0; i < n; i++)
 		SHARED[word + i] = src[i];
-}
-
-static inline void store_pair(volatile uint16_t *dst, uint32_t value) {
-	dst[0] = value;
-	dst[1] = value >> 16;
-}
-
-/* Transpose six slots directly into the shared window, newest first.
- * Keep the halfword stores in column pairs within ARMv5's immediate range. */
-void hal_dsp_shared_transpose6(unsigned word, const int32_t *src, unsigned stride) {
-	volatile uint16_t *dst = SHARED + word;
-	for (unsigned i = 0; i < 32; i++) {
-		const int32_t *p = src + i * stride;
-		store_pair(dst + 0 * 64, p[0]);
-		store_pair(dst + 1 * 64, p[-1]);
-		store_pair(dst + 2 * 64, p[-2]);
-		store_pair(dst + 3 * 64, p[-3]);
-		store_pair(dst + 4 * 64, p[-4]);
-		store_pair(dst + 5 * 64, p[-5]);
-		dst += 2;
-	}
 }
 
 void hal_dsp_shared_write_s32(unsigned int word, const int32_t *src, size_t n) {

@@ -24,7 +24,11 @@ import emit  # noqa: E402
 import overlay  # noqa: E402
 from bsp import BoardError, load_board, cfi_geometry, chip_select, cpu_gpios, flash_ids  # noqa: E402
 from r65_display import R65_DISPLAY  # noqa: E402
-from r65_stock import R65_CARD_SLOT, R65_CHARGE, R65_CHARGE_ENABLED, R65_POWEROFF  # noqa: E402
+from r65_stock import (R65_AUDIO_SCALE, R65_BATTERY, R65_CARD_SLOT, R65_CHARGE,  # noqa: E402
+                       R65_CHARGE_ENABLED, R65_DSP_STREAM, R65_DUMMY_BY_DRIVER, R65_EEFULL, R65_HD155165, R65_MICROPHONE,
+                       R65_PANEL_REFRESH_TICKS, R65_PANEL_REST_TICKS, R65_SIDE_KEYS, R65_SIMB_ON, R65_SLIDER, R65_SPEAKER,
+                       R65_SPEAKER_DSP, R65_VRF3_PIN, level_mv,
+                       microphone_filter, speaker_filter)
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BOARDS = ROOT / 'boards'
@@ -66,7 +70,7 @@ def image_of(board, boards=DEFAULT_BOARDS):
 
 
 def into_apps(board):
-    """BOARD with its image allowed to run into the apps region after fw (debug builds, D114)."""
+    """BOARD with its image allowed to run into the apps region after fw (application builds, D114)."""
     fw = next((r for r in board.regions if r.kind == 'fw'), None)
     if fw and any(r.kind == 'apps' and r.start == fw.start + fw.size for r in board.regions):
         board.flash['image_into_apps'] = True
@@ -76,7 +80,7 @@ def into_apps(board):
 def generate(board_name=None, out=None, boards=DEFAULT_BOARDS, hwdb=DEFAULT_HWDB,
              image_name=None, image_into_apps=False):
     """Checks the boards and, with OUT, writes their files there (unchanged files are left alone).
-    IMAGE_INTO_APPS lets every board's image run into its apps area (debug builds). Returns the
+    IMAGE_INTO_APPS lets every board's image run into its apps area (application builds). Returns the
     emit.Image."""
     load = overlay.load
     if image_into_apps:
@@ -138,23 +142,17 @@ R65 = {
 }
 # The bootcore every SGOLD stock carries and the versions found beside it: both on C75, CF75, S66
 # and SK65 dumps alike (doc/hw/sgold-flash.md fact 1), so a board accepts either.
-SGOLD_BOOTCORE = 'BC65'
 SGOLD_BOOTCORE_VERSIONS = (0x0200, 0x0202)
-# The model string where it isn't the board name in capitals, and the bsp board of a phone the bsp
-# has none for: the SP65 is an S65 without camera, the C6V a C65 (their stocks' hardware checks and
-# volume maps: doc/hw/sgold-hwid.md, sgold-ffs.md).
-R65_MODEL = {'c6v': 'C6V'}
+# BSP aliases for the SP65 (an S65 without a camera) and C6V (a C65). See the hardware checks and
+# volume maps in doc/hw/sgold-hwid.md and sgold-ffs.md.
 R65_BSP = {'sp65': 's65', 'c6v': 'c65'}
+# The bridge's name in the bsp where it isn't R65_DISPLAY's: FW89 drives these phones' S1D13732 on
+# the S1D13716 path, with the stock's registers (doc/hw/sgold-s66-card.md, "The bridge's name").
+R65_BSP_BRIDGE = dict.fromkeys(('s66', 's65', 'sp65'), 's1d13732')
 # What a phone whose model or straps match no board starts with (hal/src/boot/sgold.c): the R65
 # default wiring (the bsp's include/siemens-sgl-r65.toml keypad, S1D13716 in 8-bit mode, LR38826).
 SGOLD_GENERIC_TEMPLATE = 'cx65'
 SGOLD_ANY_TYPE = 0xFF
-# The R65 boards whose stock drives an RS-MMC slot through the S1D13716's card controller
-# (doc/hw/sgold-s66-card.md; tools/re/stock_card.py's R65_CARD_SLOT, doc/hw/sgold-board-facts.md
-# facts 1-6). The CX75's and M75's stocks drive it through the S1D13732, which FW89's card driver
-# doesn't know.
-R65_CARD = tuple(b for b in R65_CARD_SLOT if R65_DISPLAY[b][0] == 's1d13716')
-
 # The stock sector maps (flash offsets, end excluded, in the stock's block order) of the FFS volumes
 # and the kept regions, from tools/re/stock_volumes.py over every dump (doc/hw/sgold-ffs.md): FW89
 # mounts a phone's volumes where its stock keeps them, and keeps BCORE, EELITE and EEFULL.
@@ -172,27 +170,30 @@ SGOLD_MAPS = {
     'b56': {'FFS': [(0x1600000, 0x1D00000)], **_B_SMALL, **_KEPT_B},
     'sk65': {'FFS': [(0x1600000, 0x1D00000), (0x2020000, 0x4000000)], **_B_SMALL, **_KEPT_B},
 }
-# The apps area (D111, one run per D114's amendment of 2026-12-18) of each map: flash offsets, end
-# excluded, from tools/re/stock_volumes.py's apps_spans() over every dump (its --check compares).
-# The SGOLD crash log (D117) is outside: A 17E0000-1800000, B 7E0000-800000 (with 800000-840000,
-# which shares FW89's body's partition). The S66's audio sectors 1180000-11C0000 are apps area: the
-# image carries both resources (D111), nothing reads the flash there.
-_APPS_B = [(0xA0000, 0x200000), (0x220000, 0x7E0000)]
+# The apps area (D111, D114) of each map: flash offsets, end excluded, from
+# tools/re/stock_volumes.py's apps_spans() over every dump (its --check compares). B's 800000-840000
+# is outside: it shares FW89's body's partition. No stock of B has a volume below 1200000. The S66's audio sectors 1180000-11C0000 are apps area: the image carries both
+# resources (D111), nothing reads the flash there.
+_APPS_B = [(0xA0000, 0x200000), (0x220000, 0x800000), (0xE00000, 0x1200000)]
 SGOLD_APPS = {
-    'a': [(0x1000000, 0x17E0000)],
+    'a': [(0x1000000, 0x1800000)],
     'b88': _APPS_B,
     'b72': _APPS_B,
     'b56': _APPS_B,
     'sk65': _APPS_B,
 }
+# The stock's EXIT region, where FW89's crash log goes too (D101, doc/hw/exit-crashlog.md): one
+# sector, the same in every dump of a layout (stock_volumes.py --check).
+_EXIT_B = (0x1FA0000, 0x1FC0000)
+SGOLD_EXIT = {'a': (0x200000, 0x220000), 'b88': _EXIT_B, 'b72': _EXIT_B, 'b56': _EXIT_B, 'sk65': _EXIT_B}
 # FW89's own disk of each map (D116, Erase drives): every sector that is neither kept (BCORE,
-# EELITE, EEFULL, FW89's startup window 80000-A0000 and body 840000-E00000, the partition tables,
-# the crash log) nor apps area, in address order. Layout A: the stock's old OS and its volumes
-# (EXIT included). Layouts B: the old OS before the boot window, and from the body's end to EEFULL:
-# the old OS, the volumes, EXIT; the SK65's second die from its FFS's first block on.
-_DISK_B = [(0x40000, 0x80000), (0xE00000, 0x1FC0000)]
+# EELITE, EEFULL, EXIT, FW89's startup window 80000-A0000 and body 840000-E00000, the partition
+# tables) nor apps area, in address order. Layout A: the stock's old OS and its volumes. Layouts B:
+# the old OS before the boot window, and from the apps area's end to EXIT: the volumes; the
+# SK65's second die from its FFS's first block on.
+_DISK_B = [(0x40000, 0x80000), (0x1200000, 0x1FA0000)]
 SGOLD_DISK = {
-    'a': [(0x20000, 0x80000), (0xA0000, 0x220000), (0x260000, 0x800000), (0xE00000, 0xFE0000),
+    'a': [(0x20000, 0x80000), (0xA0000, 0x200000), (0x260000, 0x800000), (0xE00000, 0xFE0000),
           (0x1800000, 0x2000000)],
     'b88': _DISK_B,
     'b72': _DISK_B,
@@ -210,13 +211,18 @@ R65_MAPS = {
 
 
 def sgold_model(name):
-    return R65_MODEL.get(name, name.upper())
+    return name.upper()
 
 
 def sgold_board_of_model(model):
     """The SGOLD board whose stock carries MODEL at 0x210, or None."""
     return next((n for n in R65 if sgold_model(n) == model), None)
 
+
+# The order of the stock's deep-sleep routine (doc/hw/sgold-sleep.md, tools/re/stock_sgold_sleep.py).
+R65_SLEEP_ORDER = {**dict.fromkeys(('s66', 'sp65', 'cx65', 'c6v', 'sl65', 'sk65'), 'a'),
+                   **dict.fromkeys(('s65', 'cx70', 'c65', 'm65'), 'b'),
+                   **dict.fromkeys(('c72', 'c75', 'cf75', 'cx75', 'm75', 'me75'), 'c')}
 
 # Every SGOLD stock switches VBOOST with the PMIC's own step-up (doc/hw/backlight.md fact 3);
 # the start-up PWM level FW89 uses, at or below each stock's (fact 5).
@@ -239,7 +245,7 @@ def sk65_keys(periph, ru):
 
 def r65_board(name):
     board, files = load_board(DEFAULT_HWDB, 'siemens-' + R65_BSP.get(name, name))
-    cpu = board['board']['cpu']['type']
+    cpu = board['soc']['type']
     periph = board['peripheral']
     ram = periph['SDRAM']['props']['size']
     size, _ = cfi_geometry(DEFAULT_HWDB, *flash_ids(periph['FLASH0']))
@@ -251,24 +257,47 @@ def r65_board(name):
         raise BoardError(f'{name}: unexpected R65 geometry')
     pins = cpu_gpios(DEFAULT_HWDB, cpu)
     gpios = {alias: pins[k] for k, alias in board['gpio']['aliases'].items()
-             if alias in ('AC_TX', 'AC_RX', 'PM_WADOG')}
-    if gpios != {'AC_RX': 11, 'AC_TX': 12, 'PM_WADOG': 62}:
+             if alias in ('AC_CTS', 'AC_DCD', 'AC_RTS', 'AC_RX', 'AC_TX', 'PM_WADOG')}
+    # The connector's lines as each stock drives them (doc/hw/sgold-accessory.md fact 1).
+    if gpios != {'AC_RX': 11, 'AC_TX': 12, 'AC_RTS': 13, 'AC_CTS': 14, 'AC_DCD': 15, 'PM_WADOG': 62}:
         raise BoardError(f'{name}: unexpected diagnostic pins')
-    bridge, wide, panel, width, height = R65_DISPLAY[name]
+    bridge, wide, panel, *_ = R65_DISPLAY[name]
     b = SimpleNamespace(name=name, model=sgold_model(name), overlay=files[-1],
                         bsp_files=files[:-1], cpu=cpu, ram_size=ram,
                         flash={'base': 0xA0000000, 'size': size}, gpios=gpios,
                         panel={'backlight': 'pmic', 'type': panel, 'width': 132, 'height': 176},
-                        bridge=bridge, bridge_wide=wide, visible=(width, height),
+                        bridge=bridge, bridge_wide=wide,
                         pmic={'type': periph['PMIC']['type'], **periph['PMIC']['props']},
                         maps=R65_MAPS[name])
+    # The connector's switch to USB: the stocks' resource behind GPIO 53 (doc/hw/usb.md, "SGOLD phones").
+    b.gpios['SERIAL_EN'] = pins['T_OUT10']
     b.hwid, b.mobile_type = R65[name]
     b.version = SGOLD_BOOTCORE_VERSIONS[0]
     b.light_boost, b.light_level = 'vboost', R65_LIGHT_LEVEL.get(name, 0x40)
-    b.power_off = name in R65_POWEROFF
+    b.sleep_order = R65_SLEEP_ORDER[name]
+    named = {alias: pins[k] for k, alias in board['gpio']['aliases'].items()}
+    b.slider = [named[n] for n in R65_SLIDER.get(name, ())]
+    b.speaker_route, b.speaker_steps = R65_SPEAKER[name]
+    # Two of audiod's 16 volume steps are mute and its lowest.
+    if len(b.speaker_steps) > 14 or list(b.speaker_steps) != sorted(b.speaker_steps, reverse=True):
+        raise BoardError(f'{name}: unexpected loudspeaker steps')
+    b.speaker_level, b.speaker_limiters = R65_SPEAKER_DSP.get(name, (0x4000, 2))
+    b.speaker_filter = [speaker_filter(name, rate) for rate in (16000, 32000)]
+    b.mic, b.mic_filter = R65_MICROPHONE[name], microphone_filter(name)
+    b.audio_scale = R65_AUDIO_SCALE[name]
+    b.dsp = {'sha256': [R65_DSP_STREAM[name]]}
+    b.level_mv = level_mv(name)
+    b.panel_rest_ms = R65_PANEL_REST_TICKS[name] * 4615 // 1000
+    b.panel_refresh_ms = R65_PANEL_REFRESH_TICKS[name] * 4615 // 1000
+    b.eelite, b.eefull = R65_BATTERY[name]['eelite'], R65_EEFULL[name]
+    b.rf_hd155165 = name in R65_HD155165
+    b.rf_dummy_by_driver = name in R65_DUMMY_BY_DRIVER
+    b.pmic_simb_on = name in R65_SIMB_ON
+    b.pmic_vrf3_pin = name in R65_VRF3_PIN
     # PM_CHARGE_UC: T_OUT1, as the SK65's bsp names it; the stock's resource 0x3D
     # (doc/hw/sgold-s66-charging.md).
     b.charge_pulse_ms = R65_CHARGE[name]['row'][15] if name in R65_CHARGE_ENABLED else 0
+    b.charge_s65 = R65_CHARGE[name]['regulator'] == 's65'
     if b.charge_pulse_ms:
         b.gpios['PM_CHARGE_UC'] = pins['T_OUT1']
     if sk65:
@@ -282,11 +311,14 @@ def r65_board(name):
         return b
     checker = overlay._Checker(name)
     b.kp_out, b.kp_in, b.keys = overlay._keypad(checker, periph, pins.__getitem__)
+    if name in R65_SIDE_KEYS:
+        b.keys = [(R65_SIDE_KEYS[name].get(tuple(at), key), *at) for key, *at in b.keys]
     end = overlay._end_key(checker, periph, pins.__getitem__)
     if (end['key'], end['gpio'], end['level']) != ('END_CALL', 1, 0):
         raise BoardError(f'{name}: unexpected End wiring')
     # The bridge as the bsp wires it; the panel is the stock's (r65_display.py), not the bsp's.
-    if (periph['GIMMICK']['type'], b.pmic['type'], b.pmic['addr']) != (bridge, 'd1094xx', 0x31):
+    if (periph['GIMMICK']['type'], b.pmic['type'], b.pmic['addr']) != (
+            R65_BSP_BRIDGE.get(name, bridge), 'd1094xx', 0x31):
         raise BoardError(f'{name}: unexpected R65 peripherals')
     return b
 
@@ -301,8 +333,12 @@ def r65_files(out, *, shell, full=False):
     tables = ['/* SPDX-License-Identifier: MIT */', '#include "board.h"', '']
     extra_header = ''
     for b in boards:
+        tables += emit.speaker_tables(b, b.name)
         if b.name != 'sk65':
             tables += emit.keypad_tables(b, b.name)
+            if b.slider:
+                tables.append(f'static const uint8_t {b.name}_slider[] = '
+                              f'{{{", ".join(map(str, b.slider))}}};')
             continue
         codes = sorted({k for k, _, _ in b.keys + b.ru.keys if k.startswith('QWERTY_')})
         extra_header = '\n'.join([
@@ -330,14 +366,17 @@ def r65_files(out, *, shell, full=False):
         '        {.cs = {{.size_log2 = 25, .any_id = 1}}}};',
         'const uint8_t fw89_sgold_types[] = {' + ', '.join(
             hex(SGOLD_ANY_TYPE if b.mobile_type is None else b.mobile_type) for b in boards) + '};',
-        'const struct fw89_board fw89_boards[FW89_IMAGE_BOARDS] = {',
     ]
     for b in boards:
-        tables += emit.r65_descriptor(b, card=full and b.name in R65_CARD)
+        if full and b.name in R65_CARD_SLOT:
+            tables += emit.r65_card_bridge(b.name)
+    tables += ['const struct fw89_board fw89_boards[FW89_IMAGE_BOARDS] = {']
+    for b in boards:
+        tables += emit.r65_descriptor(b, card=full and b.name in R65_CARD_SLOT)
     tables += ['};', '']
     maps = [m for m in SGOLD_MAPS if any(m in b.maps for b in boards)]
     tables += emit.sgold_maps({m: SGOLD_MAPS[m] for m in maps}, 0xA0000000, SGOLD_CHUNKS, SGOLD_APPS,
-                              SGOLD_DISK)
+                              SGOLD_DISK, SGOLD_EXIT)
     template = next(i for i, b in enumerate(boards)
                     if b.name == (SGOLD_GENERIC_TEMPLATE if len(boards) > 1 else boards[0].name))
     tables += [f'const uint8_t fw89_sgold_generic_template = {template};',
@@ -370,7 +409,7 @@ def main(argv=None):
     parser.add_argument('--hwdb', type=Path, default=DEFAULT_HWDB,
                         help='the hwdb directory with the bsp boards (default: the submodule)')
     parser.add_argument('--image-into-apps', action='store_true',
-                        help='let the image run into the apps area on every board (debug builds)')
+                        help='let the image run into the apps area on every board (application builds)')
     args = parser.parse_args(argv)
     if not args.board and not args.image:
         parser.error('give --board, --image or both')

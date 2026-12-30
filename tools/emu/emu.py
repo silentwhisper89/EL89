@@ -5,7 +5,7 @@
 
   emu.py start NAME --device D --flash FILE [--rw] [--otp1 HEX] [--serial [--wait-serial]] [--wav]
                 [--sdcard DIR|IMG] [--accessory A] [--startup S] [--gdb] [--trace CH] [--trace-io CH]
-                [--trace-log CH] [--trace-time] [--bt-socket PATH|HOST:PORT] [--battery MV] [--mic WAV]
+                [--trace-log CH] [--trace-time] [--bt-socket PATH|HOST:PORT] [--bt-serial PATH] [--battery MV] [--mic WAV]
                 [--camera image:PNG|video:FILE|webcam]
                 [--gsm cell|off|trxmux[:HOST:PORT]|osmotrx:HOST:PORT] [--gsm-arfcn N]
                 [--gsm-pcs1900] [--gsm-gsmtap HOST] [--sim virtual|none] [--sim-imsi IMSI]
@@ -23,7 +23,7 @@
   emu.py esn BASE --device D [--out FLASH.esn]
 
 Run state lives in build/run/NAME/. The given flash and card image are copied there first, so
-they are never modified. See doc/development.md, "Emulator driver".
+they are never modified. See doc/testing.md, "Emulator driver".
 
 A device D+VARIANT is the emulator's board D with other flash chips (FLASH_VARIANTS): a board file
 of its own, build/run/NAME/board.toml, extends the emulator's and replaces each flash peripheral's
@@ -31,7 +31,10 @@ part. siemens-s75+spansion is an S75 with the Spansion S29WS256N (0001:227E:2230
 the owner's phone (doc/hw/nor-flash.md); +spansion-dyb the same with every sector's DYB set at
 power-up (the part's other ordering option). D+pmic-REV is board D with the emulator's PMIC part
 REV (PMIC_REVISIONS): siemens-el71+pmic-aa presents the identification 0x86 (the stock's type 4).
-D may also be a board file's path (FILE.toml).
+siemens-sl65+slider has the slider that the emulator's SL65 lacks (doc/emu-gaps).
+D+mic connects a microphone to the PMIC, which the SGOLD boards of the emulator but the CX75 and M75
+lack. D may also be a board file's path (FILE.toml). siemens-sp65 and siemens-c6v (DERIVED), which the
+emulator has no board of, are the S65's and C65's hardware with their own hardware ID.
 
 Every phone's battery is BATTERY_MV (--battery; 0 for the emulator's own, 3700 mV, which the S75
 reads as 10 %, "Battery low"): board.toml sets its BATTERY peripheral's voltage.
@@ -56,7 +59,6 @@ import sys
 import termios
 import threading
 import time
-import tomllib
 import tty
 import zlib
 from pathlib import Path
@@ -85,19 +87,31 @@ FLASH_VARIANTS = {
 }
 # The emulator's D1094 parts (its "revision" property) and the identification each presents, with
 # the stock's type for it (doc/hw/pmic.md fact 16). The boards' own is ed.
+# Phones built like another one: that one's board and the hardware ID straps their stock demands
+# (doc/hw/sgold-board-facts.md fact 13).
+DERIVED = {
+    'siemens-sp65': ('siemens-s65', {'HW_DET_MOB_TYPE1': 1, 'HW_DET_MOB_TYPE2': 1,
+                                     'HW_DET_MOB_TYPE3': 0, 'HW_DET_MOB_TYPE4': 0,
+                                     'HW_DET_MOB_TYPE5': 0}),
+    'siemens-c6v': ('siemens-c65', {}),
+}
 PMIC_REVISIONS = {'ed': '0x85, type 2', 'ec': '0x94, type 0', 'db': '0xFC, type 0',
                   'bb': '0x9C, type 0', 'aa': '0x86, type 4'}
 PMIC_VARIANT_RE = re.compile(r'pmic-([0-9a-f]{2})')
+FLASH1_PINS = ('pins = { CE = "EBU_CS2", OE = "EBU_RD", WE = "EBU_WR", '
+               '"A[0..23]" = "EBU_A[0..23]", "DQ[0..15]" = "EBU_AD[0..15]" }')
 # D+flash-VVVV.DDDD[-VVVV.DDDD]: the emulator's part VVVV:DDDD on CS0 (FLASH0) and, with a second
 # ID, another on CS2 (FLASH1); without it the board's own FLASH1 is left out. Only parts of the
 # emulator's chip table (parts.c) start (doc/hw/flash-chips.md).
 FLASH_SWAP_RE = re.compile(r'flash-([0-9a-f]{4})\.([0-9a-f]{4})(?:-([0-9a-f]{4})\.([0-9a-f]{4}))?')
 EMU_FLASH_PIDS = {(0x0001, 0x227E): '0x227E, pid2 = 0x2230, pid3 = 0x2200'}
+# A 32 MiB x16 die takes A0..23. PID 8819 alone is ambiguous (doc/hw/flash-chips.md, fact 4).
+FLASH_32M = {('0089', '880d'), ('0089', '881c'), ('0089', '8819'), ('0001', '227e')}
 
 
 def flash_part(vid, pid):
     v, p = int(vid, 16), int(pid, 16)
-    return f'vid = 0x{v:04X}, pid = {EMU_FLASH_PIDS.get((v, p), f"0x{p:04X}")}'
+    return f'vid = 0x{v:04X}, pid = {EMU_FLASH_PIDS.get((v, p), f"0x{p:04X}, pid2 = 0, pid3 = 0")}'
 
 
 def emulator_boards():
@@ -128,21 +142,41 @@ def flash_peripherals(path):
 def sd_slot(device):
     """Whether the emulator's board for DEVICE has a card slot (hwdb has none on the S68, D69,
     and QEMU then refuses a card); a board file it doesn't have is taken to have one."""
-    path = emulator_boards() / f'{device.split("+", 1)[0]}.toml'
+    base = device.split('+', 1)[0]
+    path = emulator_boards() / f'{DERIVED.get(base, (base,))[0]}.toml'
     return not path.exists() or 'SD_SLOT' in peripherals(path)
 
 
-def board_file(device, d, battery=0):
-    """The emulator's --device for DEVICE: itself, or a board file in d for D+VARIANT or a battery
-    at BATTERY mV."""
+def narrow_flash0(d):
+    """A copy of the emulator's boards in d with no A24 on FLASH0: QEMU refuses a net to a line the
+    part lacks, and a board that extends another can't take a pin away."""
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.copytree(emulator_boards(), d)
+    for path in d.rglob('*.toml'):
+        text = path.read_text()
+        new = re.sub(r'(?ms)^\[peripheral\.FLASH0\]\n.*?(?=^\[|\Z)',
+                     lambda m: m[0].replace('"A[0..24]" = "EBU_A[0..24]"',
+                                            '"A[0..23]" = "EBU_A[0..23]"'), text)
+        if new != text:
+            path.write_text(new)
+    return d
+
+
+def board_file(device, d, battery=0, bt_wake=False):
+    """The emulator's --device for DEVICE: itself, or a board file in d for D+VARIANT, a battery at
+    BATTERY mV or bt_wake: the wire by which bluemoon_peer.py wakes an SGOLD phone, high while the
+    part BT_WAKE isn't "open"."""
     base, _, variant = device.partition('+')
-    if not variant and not battery:
+    derived = base in DERIVED
+    base, straps = DERIVED.get(base, (base, {}))
+    if not variant and not battery and not derived and not bt_wake:
         return device
     intel_pair = device == 'siemens-s68+intel-pair'
-    ov9650 = variant == 'ov9650'
     pmic = PMIC_VARIANT_RE.fullmatch(variant)
     swap = FLASH_SWAP_RE.fullmatch(variant)
-    if (variant and not intel_pair and not ov9650 and not swap and variant not in FLASH_VARIANTS and
+    mic = variant == 'mic'
+    slider = device == 'siemens-sl65+slider'
+    if (variant and not mic and not slider and not intel_pair and not swap and variant not in FLASH_VARIANTS and
             not (pmic and pmic.group(1) in PMIC_REVISIONS)):
         raise EmuError(f'unknown variant {variant!r}: {", ".join(FLASH_VARIANTS)}, '
                        + ', '.join(f'pmic-{r}' for r in PMIC_REVISIONS))
@@ -151,31 +185,38 @@ def board_file(device, d, battery=0):
     if not base_file.exists():
         raise EmuError(f'no emulator board {base_file}')
     d.mkdir(parents=True, exist_ok=True)
+    narrow = intel_pair or (swap and swap.group(1, 2) in FLASH_32M)
+    if narrow and base_file.parent == emulator_boards():
+        base_file = narrow_flash0(d / 'boards') / base_file.name
     lines = ['[board]', f'extends = "{os.path.relpath(base_file, d)}"']
     if battery and 'BATTERY' in peripherals(base_file):
         lines += ['', '[peripheral.BATTERY]', f'props = {{ voltage = {int(battery)} }}']
+    if straps:
+        lines += ['', '[gpio.inputs]', *(f'{pin} = {level}' for pin, level in straps.items())]
     if pmic:
         lines += ['', '[peripheral.PMIC]', f'props = {{ revision = 0x{pmic.group(1).upper()} }}']
-    if ov9650:
-        # The EL71's first sensor candidate (doc/hw/camera-stock.md), wired as the emulator's E71
-        # board has it; its EL71 board has no sensor (doc/emu-gaps/2026-12-20-el71-no-camera-sensor.md).
-        lines += ['', '[peripheral.CAMERA]', 'type = "ov9650"', 'props = { addr = 0x30 }',
-                  'pins.SCL = "I2C_2_CLK"', 'pins.SDA = "I2C_2_DAT"', 'pins.XCLK = "CAM_CLKOUT"',
-                  'pins.PCLK = "CAM_PCLK"', 'pins.HREF = "CAM_HSYNC"', 'pins.VSYNC = "CAM_VSYNC"',
-                  *(f'pins.D{i} = "CAM_DAT{i}"' for i in range(8)), 'pins.DVDD = "CIF_PD"']
+    if mic:
+        lines += ['', '[peripheral.MICROPHONE]', 'type = "microphone"',
+                  'pins = { A = "PMIC:MIC1A", B = "PMIC:MIC1B" }', 'props = { gain = 880 }']
+    if bt_wake:
+        lines += ['', '[peripheral.BT_WAKE]', 'type = "slider-sensor"', 'pins = { OPEN = ["KP_IN6", "CAPCOM1:CC4"] }',
+                  'props = { "travel-ms" = 1 }']
+    if slider:
+        lines += ['', '[peripheral.SLIDER]', 'type = "slider-sensor"',
+                  'pins = { OPEN = ["HALL_2", "CAPCOM1:CC4"], CLOSED = ["HALL_1", "SCU:EXTI0"] }']
     if intel_pair:
         # S68 stock v31/v52, doc/hw/board-s68.md. The default S68 has no FLASH1.
         lines += ['', '[peripheral.FLASH0]', 'props = { vid = 0x0089, pid = 0x880D }',
-                  '', '[peripheral.FLASH1]', 'type = "cfi-flash"', 'pins = { CE = "EBU_CS2" }',
+                  '', '[peripheral.FLASH1]', 'type = "cfi-flash"', FLASH1_PINS,
                   'props = { vid = 0x0089, pid = 0x881C }']
     if swap:
         lines += ['', '[peripheral.FLASH0]', f'props = {{ {flash_part(*swap.group(1, 2))} }}']
         if swap.group(3):
-            lines += ['', '[peripheral.FLASH1]', 'type = "cfi-flash"', 'pins = { CE = "EBU_CS2" }',
+            lines += ['', '[peripheral.FLASH1]', 'type = "cfi-flash"', FLASH1_PINS,
                       f'props = {{ {flash_part(*swap.group(3, 4))} }}']
         elif 'FLASH1' in flash_peripherals(base_file):
             raise EmuError(f'{base} has a second flash: give both IDs')
-    for name in flash_peripherals(base_file) if variant and not (pmic or intel_pair or ov9650 or swap) else ():
+    for name in flash_peripherals(base_file) if variant and not (pmic or intel_pair or swap or mic or slider) else ():
         lines += ['', f'[peripheral.{name}]', f'props = {{ {FLASH_VARIANTS[variant]} }}']
     out = d / 'board.toml'
     out.write_text('\n'.join(lines) + '\n')
@@ -219,7 +260,7 @@ def last_error(name):
     return (errors or lines or [''])[-1]
 
 
-def monitor(name, line, timeout=10.0):
+def monitor(name, line, timeout=120.0):
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(timeout)
     try:
@@ -246,7 +287,7 @@ def monitor(name, line, timeout=10.0):
 # --- the phone's time ----------------------------------------------------------------------------
 # The emulator's clock runs by the instructions the phone executes (vcpu-timers): a loaded host
 # slows the phone and its clock alike, so a limit in the phone's time means the same work whatever
-# the load. doc/development.md, "Emulator tests in check.sh".
+# the load. doc/testing.md, "Emulator tests in check.sh".
 
 STM_TIM0 = 0xF4B00010  # the STM's free-running 1 MHz counter (hal/src/stm/stm.c, the stock's too)
 # A limit in the phone's time also ends after this many times its length in the host's.
@@ -372,7 +413,7 @@ def find_sidecar(flash):
 
 def ensure_esn(base, device):
     """Returns the cached sidecar of a stock fullflash, letting the emulator search for the ESN
-    first if needed. Tools that build a flash from BASE copy it to <flash>.esn."""
+    first if needed."""
     cached = esn_cache_path(base)
     if not cached.exists():
         name = f'{ROOT.name}-esn-{cached.stem[:12]}'
@@ -566,13 +607,16 @@ def sim_args(sim=None, imsi=None, operator=None, ki=None, pin1=None, storage=Non
 
 def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=None,
         startup=None, gdb=False, trace=None, trace_io=None, trace_log=None, trace_time=False,
-        rw=False, gsm=(), sim=(), qemu=(), wait_serial=False, icount=None, imei=None, esn=None,
-        bt_socket=None, battery=BATTERY_MV, otp1=None, mic=None, camera=None, usb_ip=None, usb_serial=None,
-        gui=False):
+        rw=False, gsm=(), sim=(), qemu=(), wait_serial=False, imei=None, esn=None,
+        bt_socket=None, bt_serial=None, battery=BATTERY_MV, otp1=None, mic=None, camera=None, usb_ip=None,
+        usb_serial=None, sdcard_type=None):
     d = rundir(name)
     flash = Path(flash).resolve()
     if not flash.is_file() or flash.is_relative_to(d.resolve()):
         raise EmuError(f'flash must be a file outside the run directory: {flash}')
+    for what, path in (('card', sdcard), ('microphone', mic), ('camera', (camera or '').partition(':')[2])):
+        if path and Path(path).resolve().is_relative_to(d.resolve()):
+            raise EmuError(f'{what} must be outside the run directory, which is made afresh: {path}')
     stop(name, quiet=True)
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
@@ -582,19 +626,16 @@ def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=N
     clone(flash, copy)
     note_source(flash)
 
-    args = [EMU, '--device', board_file(device, d, battery), '--fullflash', str(copy)]
-    if not gui:
-        args.append('--headless')
-    args += ['--qemu-monitor', f'unix:{d / "mon.sock"},server=on,wait=off']
+    args = [EMU, '--device', board_file(device, d, battery, bool(bt_serial)), '--fullflash', str(copy), '--headless',
+            '--qemu-monitor', f'unix:{d / "mon.sock"},server=on,wait=off']
     # The emulator opens the flash read-only unless told otherwise; with --rw it writes what the
     # phone programs back into the copy (after about 1 s, and in full when the VM stops).
     if rw:
         args.append('--rw')
 
-    # The emulator ignores a sidecar when it can't identify the flash from the model records at
-    # 0x8FC70, which lie in the firmware slot (doc/research/emulator-audit.md), so ESN and IMEI are
-    # passed explicitly. imei and esn (a test's own identity, doc/hw/imei.md) win over a sidecar:
-    # the emulator then builds the OTP from them alone.
+    # A stock fullflash's sidecar saves the emulator the search for its ESN. An FW89 flash needs
+    # neither: the emulator gives it its default identity. With imei and esn (a test's own
+    # identity, doc/hw/imei.md) the emulator builds the OTP from them alone.
     # otp1 (hex) is the IMEI area's raw bytes instead (FFFFFFFFFFFFFFFF: blank, doc/hw/imei.md):
     # then no --siemens-* option, as either makes the emulator rebuild OTP1 from an IMEI, and the
     # ESN's OTP0 stays blank.
@@ -610,9 +651,7 @@ def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=N
         esn_note = f'{esn or "default"}, IMEI {imei or "default"} given'
     elif sidecar:
         shutil.copyfile(sidecar, str(copy) + '.esn')
-        ident = tomllib.loads(sidecar.read_text())
-        args += ['--siemens-esn', ident['ESN'], '--siemens-imei', ident['IMEI']]
-        esn_note = f'{ident["ESN"]} from {sidecar}'
+        esn_note = f'from {sidecar}'
     else:
         esn_note = 'none: the emulator searches for it'
     if bt_socket:
@@ -632,8 +671,6 @@ def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=N
             args += [opt, val]
     if trace_time:
         args.append('--trace-time')
-    if icount:
-        args += ['--qemu-icount', icount]
     if os.environ.get('PMB887X_MEMORY_TIMING') == '1':
         args.append('--memory-timing')
     args += list(gsm) + list(sim)
@@ -650,13 +687,15 @@ def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=N
             note_source(sd)
             sd = d / 'sdcard.img'
         args += ['--sdcard', str(sd)]
+        if sdcard_type:
+            args += ['--sdcard-type', sdcard_type]
     if wait_serial and not serial:
         raise EmuError('--wait-serial needs --serial')
     if serial:
         start_bridge(name)
         args += ['--serial', f'unix:{d / "serial.sock"}']
     # Serial-boot mode: a stub waits for the first byte on USART0, then enters the boot ROM, which
-    # loads a program over the serial line (the bsp's boot.sh, doc/research/emulator.md).
+    # loads a program over the serial line (the bsp's boot.sh, doc/testing.md).
     if wait_serial:
         args.append('--wait-for-serial')
     # What the camera's lens sees: image:PNG, video:FILE (looped in guest time) or webcam; dark
@@ -674,6 +713,10 @@ def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=N
         extra += ['-audio', audio]
     if trace or trace_io or trace_log:
         extra += ['-D', str(d / 'trace.log')]
+    # QEMU gives its -serial options to USART0 and USART1 in this order; the emulator's own
+    # --serial USART1= takes no socket.
+    if bt_serial:
+        extra += ([] if serial else ['-serial', 'none']) + ['-serial', f'unix:{Path(bt_serial).resolve()}']
     extra += list(qemu)
     if extra:
         args += ['--', *extra]
@@ -711,7 +754,7 @@ def start(name, device, flash, serial=False, wav=False, sdcard=None, accessory=N
         tmp.replace(cached)
         esn_note = f'searched, cached as {cached.relative_to(ROOT)}'
     elif not sidecar:
-        esn_note = 'unknown: the emulator could not identify the flash and uses its default'
+        esn_note = "the emulator's default"
     print(f'started {name} pid {p.pid} in {time.monotonic() - t0:.1f} s; ESN: {esn_note}')
 
 
@@ -873,7 +916,6 @@ def add_start_options(p):
     p.add_argument('--siemens-esn', metavar='HEX',
                    help="the ESN in the flash's OTP, instead of a sidecar's")
     p.add_argument('--serial', action='store_true', help='USART0 to build/run/NAME/serial.log')
-    p.add_argument('--gui', action='store_true', help='show the emulator window instead of headless')
     p.add_argument('--wait-serial', action='store_true',
                    help='serial-boot mode: wait for the first serial byte, then the boot ROM')
     p.add_argument('--wav', action='store_true', help='record audio to build/run/NAME/audio.wav')
@@ -881,11 +923,16 @@ def add_start_options(p):
                    help='microphone input: the samples appended to this 16-bit PCM WAV while the '
                    'phone records (EL71, E71, S68)')
     p.add_argument('--camera', metavar='image:PNG|video:FILE|webcam',
-                   help="what the camera sees (dark without it): the E71, the EL71 as "
-                        "siemens-el71+ov9650; the S75 and S68 have no camera here")
+                   help="what the camera sees (dark without it): the EL71 and the "
+                        "E71, S75 and C81")
     p.add_argument('--sdcard', metavar='DIR|IMG', help='memory card (an image is copied first)')
+    p.add_argument('--sdcard-type', metavar='TYPE',
+                   help='sd (default) or mmc, the kind by the size; or sdsc, sdhc, mmc3, mmc4')
     p.add_argument('--bt-socket', metavar='PATH|HOST:PORT',
                    help='Bluetooth H4 server, e.g. the private bt-server-bredr from bt_peer.py')
+    p.add_argument('--bt-serial', metavar='PATH',
+                   help='USART1 on the listening UNIX socket PATH: a controller played by a program '
+                        '(tools/emu/bluemoon_peer.py), for the boards the emulator has none for')
     p.add_argument('--accessory')
     p.add_argument('--startup', help='ONLINE (default), OFFLINE or PTEST')
     p.add_argument('--gdb', action='store_true', help='gdb server on :1234, CPU halted')
@@ -907,19 +954,16 @@ def add_start_options(p):
     p.add_argument('--sim-storage', metavar='FILE', help='SIM state, kept in place between runs')
     p.add_argument('--battery', metavar='MV', type=int, default=BATTERY_MV,
                    help=f'the battery voltage (default {BATTERY_MV}; 0: the emulator board\'s own)')
-    p.add_argument('--icount', metavar='OPTS',
-                   help='the CPU clocked by instructions, e.g. shift=3,sleep=off (8 ns each)')
 
 
 def start_kwargs(a, qemu):
-    return dict(rw=a.rw, serial=a.serial, wav=a.wav, sdcard=a.sdcard, accessory=a.accessory,
+    return dict(rw=a.rw, serial=a.serial, wav=a.wav, sdcard=a.sdcard, sdcard_type=a.sdcard_type, accessory=a.accessory,
         startup=a.startup, gdb=a.gdb, trace=a.trace, trace_io=a.trace_io,
         trace_log=a.trace_log, trace_time=a.trace_time,
         gsm=gsm_args(a.gsm, a.gsm_arfcn, a.gsm_pcs1900, a.gsm_gsmtap),
         sim=sim_args(a.sim, a.sim_imsi, a.sim_operator, a.sim_ki, a.sim_pin1, a.sim_storage),
-        qemu=qemu, wait_serial=a.wait_serial, icount=a.icount, imei=a.siemens_imei,
-        esn=a.siemens_esn, bt_socket=a.bt_socket, battery=a.battery, otp1=a.otp1, mic=a.mic, camera=a.camera,
-        gui=a.gui)
+        qemu=qemu, wait_serial=a.wait_serial, imei=a.siemens_imei,
+        esn=a.siemens_esn, bt_socket=a.bt_socket, bt_serial=a.bt_serial, battery=a.battery, otp1=a.otp1, mic=a.mic, camera=a.camera)
 
 
 def decode_text(text):
@@ -987,7 +1031,7 @@ def parser():
     p = sub.add_parser('esn', help='cache the ESN sidecar of a stock fullflash')
     p.add_argument('base')
     p.add_argument('--device', required=True)
-    p.add_argument('--out', help='also copy the sidecar here (e.g. FLASH.esn)')
+    p.add_argument('--out', help='also copy the sidecar here')
 
     p = sub.add_parser('_bridge')
     p.add_argument('name')

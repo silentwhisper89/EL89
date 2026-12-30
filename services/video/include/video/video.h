@@ -26,10 +26,10 @@ enum video_state {
 	VIDEO_PAUSED = 0,
 	VIDEO_PLAYING = 1,
 	VIDEO_ENDED = 2,
-	VIDEO_FAILED = 3, /* a read or decode error stopped it */
+	VIDEO_FAILED = 3, /* a read or decode error, or pictures of a format not shown, stopped it */
 };
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 /* The latest completed UI playback, collected after the last picture. */
 struct video_bench {
 	unsigned seq, ms, decoded, shown, ui, dropped, skipped, late, max_late_ms;
@@ -49,7 +49,7 @@ struct video_info {
 	uint32_t video_bps, audio_bps, duration_ms;
 	uint32_t audio_rate;
 	uint8_t audio_channels;
-	bool sound; /* the sound plays (false: none, or a codec FW89 doesn't decode) */
+	bool sound; /* the sound plays (false: none, a codec FW89 doesn't decode, or audiod is taken) */
 	bool can_smooth; /* the two playback modes select different decoder sizes */
 	int lowres; /* the decoder's size reduction: 0 full, 1 half, 2 quarter */
 	/* The memory estimate the open checked (doc/video.md, "Memory"): the pictures the decoder
@@ -88,11 +88,15 @@ struct video_config {
 /*
  * Opens a file: reads its headers and checks it fits in memory. 0, -ENOENT, -EFBIG (too large
  * for the memory or the decoder: "Video too large"), -ENOTSUP (no video stream FW89 decodes),
- * -EINVAL (damaged or not a video), -ENOMEM, -ENOPKG (FFmpeg isn't in the image and its
- * library package isn't installed). Paused at the start until video_play().
+ * -EINVAL (damaged or not a video), -ENOMEM; when FFmpeg isn't in the image: -ENOPKG (its library
+ * package isn't installed), -ENOEXEC (it is, but not for this image) or -EAGAIN (the store is
+ * writing); when the picture needs the "ffmpeg-extra" package: -ELIBACC (it isn't installed) or
+ * -ELIBBAD (it is, but for another FFmpeg). Paused at the start until video_play().
  */
 /* FFmpeg as a library package (D111): the apps store's lookup, which sdk/src/store.c registers.
-   open maps library NAME's variables and hot code (counted) and resolves N names into ADDRS. */
+   open maps library NAME's variables and hot code (counted) and resolves N names into ADDRS: 0,
+   -ENOPKG (not installed), -EBUSY (the store is writing), -ENOMEM or -ENOEXEC (not for this
+   image). */
 struct video_library_ops {
 	int (*open)(const char *name, const char *const *names, unsigned n, void **addrs,
 	        const void **handle);
@@ -106,6 +110,9 @@ int video_ffmpeg_use(const char *package);
 int video_open(const char *path, const struct video_config *cfg, struct video **out);
 void video_close(struct video *v);
 void video_get_info(struct video *v, struct video_info *out);
+/* Why the sound doesn't play when it needs the "ffmpeg-extra" package: -ELIBACC or -ELIBBAD as from
+   video_open(). 0: it plays, or there is another reason. */
+int video_sound_error(struct video *v);
 /* The box the picture fits into, and turns (0, or 1: a quarter clockwise). *w and *h get the
    picture's size, which frames come in from then on. */
 void video_set_view(struct video *v, int box_w, int box_h, int turns, int *w, int *h);
@@ -121,13 +128,20 @@ int video_frame(struct video *v, uint16_t *dst, int stride, uint32_t *seq);
 void video_get_stats(struct video *v, struct video_stats *out);
 
 /*
- * The DIF's colour conversion (prototype "yuv", doc/spikes/S-display-path.md): while on, frames
+ * The DIF's colour conversion (prototype "yuv", doc/display-path.md): while on, frames
  * of video-level sources are made as words 0x00YYUUVV instead of RGB565 (video_frame still gives
  * RGB565, converting them on the CPU).
  */
 void video_set_vuy(struct video *v, bool on);
 /* The picture's size in the current view (0 before video_set_view). */
 void video_view_size(struct video *v, int *w, int *h);
+/*
+ * A mask over the pictures of video_frame_direct, w x h at x, y of the view: a gray in RGB565, or
+ * 0 for the darkened picture. NULL ends it. It stays the caller's, unchanged until the next call.
+ * -ENOSYS: the engine's package is older. Pictures that aren't VUY, or that the mask doesn't lie
+ * in, give -EAGAIN then. From video_frame_direct's thread.
+ */
+int video_over(struct video *v, const uint16_t *mask, int x, int y, int w, int h);
 /*
  * If a new VUY or eligible RGB565 frame is available, call send(ctx, px, w, h, vuy), during
  * which the engine leaves them alone; 1 and *seq updated when send returned 0, send's negative

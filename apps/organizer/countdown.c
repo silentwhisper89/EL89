@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include <fw89/alarm.h>
 #include <fw89/timer.h>
 #include <fw89/ui.h>
 #include <errno.h>
@@ -14,63 +15,17 @@ struct countdown {
 	unsigned duration, remaining;
 	bool running, finished;
 };
-static struct countdown timer = {.duration = 300, .remaining = 300};
-static fw89_timer *alarm_timer;
-static uint32_t deadline;
-
 static struct countdown current(void) {
-	if (timer.running) {
-		int32_t left = (int32_t)(deadline - fw89_ms());
-		timer.remaining = left > 0 ? ((unsigned)left + 999) / 1000 : 0;
-	}
-	return timer;
+	struct countdown v;
+	v.remaining = fw89_countdown(0, FW89_COUNTDOWN_READ, &v.duration, &v.running);
+	v.finished = !v.running && !v.remaining;
+	return v;
 }
-
-static void pause_refresh(fw89_app *app);
-static void resume_refresh(fw89_app *app);
-
-static void expired(void *ctx) {
-	(void)ctx;
-	alarm_timer = NULL;
-	timer.running = false;
-	pause_refresh(fw89_screen_app(view));
-	fw89_app_keep_running(fw89_screen_app(view), false);
-	timer.finished = true;
-	timer.remaining = 0;
-	fw89_screen_rebuild(view);
-	fw89_toast(fw89_tr("utility.timer_finished"), FW89_ICON_TIMER);
-}
-
-static void stop(void) {
-	current();
-	fw89_timer_stop(alarm_timer);
-	alarm_timer = NULL;
-	timer.running = false;
-	pause_refresh(fw89_screen_app(view));
-	fw89_app_keep_running(fw89_screen_app(view), false);
-}
-
 static int set_duration(unsigned seconds) {
 	if (!seconds || seconds >= 86400)
 		return -EINVAL;
-	stop();
-	timer = (struct countdown){.duration = seconds, .remaining = seconds};
+	fw89_countdown(seconds, FW89_COUNTDOWN_READ, NULL, NULL);
 	return 0;
-}
-
-static void start(fw89_app *app) {
-	if (!timer.remaining)
-		timer.remaining = timer.duration;
-	deadline = fw89_ms() + timer.remaining * 1000;
-	alarm_timer = fw89_timer_start(app, timer.remaining * 1000, false, expired, NULL);
-	if (!alarm_timer) {
-		fw89_error(fw89_tr("tools.failed"));
-		return;
-	}
-	timer.running = true;
-	timer.finished = false;
-	fw89_app_keep_running(app, true);
-	resume_refresh(app);
 }
 
 static void format(unsigned seconds, char *out, size_t cap) {
@@ -84,10 +39,13 @@ static const char *status(struct countdown value) {
 	                                                  : "utility.timer_ready");
 }
 
+static void pause_refresh(fw89_app *app);
 static void update(void *ctx) {
 	(void)ctx;
 
 	struct countdown value = current();
+	if (!value.running)
+		pause_refresh(NULL);
 	char text[12];
 	format(value.remaining, text, sizeof(text));
 	fw89_el_set_text(view, clock_text, text);
@@ -106,7 +64,7 @@ static void pause_refresh(fw89_app *app) {
 }
 
 static void resume_refresh(fw89_app *app) {
-	if (timer.running && !refresh)
+	if (current().running && !refresh)
 		refresh = fw89_timer_start(app, 1000, true, update, NULL);
 }
 
@@ -150,7 +108,7 @@ static void change(fw89_screen *s, int choice) {
 		        .done = save};
 		fw89_editor_push(fw89_screen_app(s), &ed, NULL);
 	} else if (choice == 1) {
-		set_duration(timer.duration);
+		set_duration(current().duration);
 		fw89_screen_rebuild(s);
 	}
 }
@@ -160,9 +118,11 @@ static bool key(fw89_screen *s, const struct fw89_key *k) {
 		return false;
 	if (k->role == FW89_ROLE_CENTER) {
 		if (current().running)
-			stop();
+			fw89_countdown(0, FW89_COUNTDOWN_PAUSE, NULL, NULL);
 		else
-			start(fw89_screen_app(s));
+			fw89_countdown(0, FW89_COUNTDOWN_START, NULL, NULL);
+		pause_refresh(NULL);
+		resume_refresh(fw89_screen_app(s));
 		fw89_screen_rebuild(s);
 		return true;
 	}
@@ -177,8 +137,7 @@ static bool key(fw89_screen *s, const struct fw89_key *k) {
 static const struct fw89_screen_def screen = {.id = "countdown", .build = build, .key = key};
 
 static int create(fw89_app *app) {
-	timer = (struct countdown){.duration = 300, .remaining = 300};
-	alarm_timer = refresh = NULL;
+	refresh = NULL;
 	view = fw89_screen_push(app, &screen, NULL);
 	if (!view) {
 		return -ENOMEM;
@@ -189,7 +148,7 @@ static int create(fw89_app *app) {
 
 const struct fw89_app_def fw89_app_countdown = {.id = "countdown",
         .name = "countdown.name",
-        .icon = FW89_ICON_TIMER,
+        .icon = FW89_ICON_HOURGLASS,
         .create = create,
         .pause = pause_refresh,
         .resume = resume_refresh};

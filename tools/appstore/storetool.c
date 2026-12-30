@@ -5,7 +5,7 @@
  * kit's apps .bin (packages preinstalled) and the tests.
  *
  *   storetool --core FILE --image FILE --base ADDR --span START:SIZE:BLOCK[:ro]...
- *             [--shift N] COMMAND [ARGS] [, COMMAND [ARGS]]...
+ *             [--shift N] [--stamp N] [--first N] COMMAND [ARGS] [, COMMAND [ARGS]]...
  *     install FILE.elf [BUNDLE] | res BUNDLE NAME=FILE... | uninstall NAME | list
  *
  * The core file has lines "core-version V", "core-id N", "data-window VA SIZE", "hot-window VA
@@ -14,6 +14,8 @@
  * the firmware-only names (FW89's own packages alone link to them). The image holds the flash
  * from ADDR; spans must lie in it. --shift N adds N to every export address and makes the core id
  * another: modules linked so must be relinked by the phone (a core update, for the tests).
+ * --stamp N: the apps file's stamp in its records (appstore.h).
+ * --first N: the number of its first record, for a file that covers only a part of the area.
  */
 #include <errno.h>
 #include <stdbool.h>
@@ -23,6 +25,7 @@
 #include <string.h>
 
 #include "appstore/appstore.h"
+#include "appstore/release.h"
 
 #define EXPORTS_MAX 4096
 #define ABI_MAX     64
@@ -60,10 +63,22 @@ static int program(void *ctx, uint32_t addr, const void *src, size_t len) {
 	return 0;
 }
 
+/* The kit starts from an erased area and never comes here; the tests do. */
 static int erase(void *ctx, uint32_t addr) {
+	const struct appstore_flash *f = ctx;
+	for (unsigned k = 0; k < f->nspans; k++)
+		if (addr >= f->span[k].start && addr - f->span[k].start < f->span[k].size) {
+			memset(flash + (addr - flash_base), 0xFF, f->span[k].block);
+			return 0;
+		}
+	return -EINVAL;
+}
+
+/* The image is the area's exact bytes: what reads all FF is erased. */
+static int blank(void *ctx, uint32_t addr) {
 	(void)ctx;
 	(void)addr;
-	return -EINVAL; /* never needed: the kit starts from an erased area */
+	return 1;
 }
 
 static int resolve_core(void *ctx, const char *name, int kind, struct elfload_symbol *out) {
@@ -121,8 +136,6 @@ static int emit(struct appstore *s, const char *name, const char *out) {
 	size_t olen = strlen(out);
 	bool pkg = olen > 6 && !strcmp(out + olen - 6, ".pkg89");
 	int ret = pkg ? appstore_pkg_open(s, name, &p) : !m ? -ENOENT : appstore_elf_open(s, m, &e);
-	while (!ret && pkg && (ret = appstore_pkg_sum(s, &p, 1000)) > 0)
-		ret = 0;
 	FILE *f = ret ? NULL : fopen(out, "wb");
 	uint32_t size = pkg ? p.size : e.size, off = 0;
 	while (f && off < size) {
@@ -143,14 +156,16 @@ static int emit(struct appstore *s, const char *name, const char *out) {
 
 int main(int argc, char **argv) {
 	const char *core = NULL, *image = NULL;
-	struct appstore_flash fl = {.map = map, .program = program, .erase = erase};
+	struct appstore_flash fl = {.map = map, .program = program, .erase = erase,
+	        .blank = blank};
+	fl.ctx = &fl;
 	struct appstore_env env = {.resolve_core = resolve_core,
 	        .abi = abi,
 	        .map_data = map_data,
 	        .map_hot = map_hot,
 	        .unmap = unmap};
 	static char version[16];
-	uint32_t shift = 0;
+	uint32_t shift = 0, stamp = 0, first = 0;
 	int i = 1;
 	for (; i < argc && argv[i][0] == '-'; i++) {
 		if (!strcmp(argv[i], "--core") && i + 1 < argc)
@@ -161,6 +176,12 @@ int main(int argc, char **argv) {
 			flash_base = (uint32_t)strtoul(argv[++i], NULL, 0);
 		else if (!strcmp(argv[i], "--shift") && i + 1 < argc)
 			shift = (uint32_t)strtoul(argv[++i], NULL, 0);
+		else if (!strcmp(argv[i], "--stamp") && i + 1 < argc)
+			stamp = (uint32_t)strtoul(argv[++i], NULL, 0);
+		else if (!strcmp(argv[i], "--managed"))
+			env.managed = true;
+		else if (!strcmp(argv[i], "--first") && i + 1 < argc)
+			first = (uint32_t)strtoul(argv[++i], NULL, 0);
 		else if (!strcmp(argv[i], "--span") && i + 1 < argc && fl.nspans < APPSTORE_MAX_SPANS) {
 			struct appstore_span *s = &fl.span[fl.nspans++];
 			char ro[4] = "";
@@ -180,7 +201,7 @@ int main(int argc, char **argv) {
 	char line[512], name[256];
 	while (fgets(line, sizeof(line), f)) {
 		unsigned long a, b, c, d = 0;
-		unsigned long long st;
+		unsigned long long st = 0;
 		if (sscanf(line, "core-version %15s", version) == 1)
 			env.core_version = version;
 		else if (sscanf(line, "core-id %li", (long *)&a) == 1)
@@ -191,10 +212,13 @@ int main(int argc, char **argv) {
 			env.hot_window = (uint32_t)a, env.hot_window_size = (uint32_t)b;
 		else if (sscanf(line, "abi %255s %lu %lu", name, &a, &b) == 3 && nabi < ABI_MAX)
 			abi[nabi++] = (struct elfload_abi){strdup(name), (unsigned)a, (unsigned)b};
-		else if (sscanf(line, "fwexport %255s %li", name, (long *)&a) == 2 && nexports < EXPORTS_MAX) {
+		else if (sscanf(line, "fwexport %255s %li %lli", name, (long *)&a, &st) >= 2 &&
+		         nexports < EXPORTS_MAX) {
 			exports[nexports].name = strdup(name);
 			exports[nexports].addr = (uint32_t)a + shift;
 			exports[nexports].firmware = true;
+			exports[nexports].structs_lo = (uint32_t)st;
+			exports[nexports].structs_hi = (uint32_t)(st >> 32);
 			nexports++;
 		} else if (sscanf(line, "export %255s %li %lli %li", name, (long *)&a, &st, (long *)&d) >= 3 &&
 		         nexports < EXPORTS_MAX) {
@@ -225,6 +249,10 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "storetool: mount: %s\n", s.error);
 		return 1;
 	}
+	if (stamp)
+		s.stamp = stamp;
+	if (first > s.next_seq)
+		s.next_seq = first;
 	int status = 0;
 	while (i < argc) {
 		int start = i;
@@ -234,7 +262,14 @@ int main(int argc, char **argv) {
 		char **a = argv + start, why[160] = "";
 		int ret = 0;
 		i++;
-		if (!strcmp(a[0], "install") && n >= 2) {
+		if (!strcmp(a[0], "receipt") && n == 2 && strlen(a[1]) == 32) {
+			for (unsigned j = 0; j < 16; j++) {
+				unsigned byte;
+				if (sscanf(a[1] + 2 * j, "%2x", &byte) != 1)
+					die("bad receipt");
+				s.e.receipt[j] = (uint8_t)byte;
+			}
+		} else if (!strcmp(a[0], "install") && n >= 2) {
 			void *elf = read_file(a[1], &len);
 			if (!elf)
 				die("cannot read a module");
@@ -257,6 +292,12 @@ int main(int argc, char **argv) {
 				lens[k] = (uint32_t)len;
 			}
 			ret = appstore_install_resources(&s, a[1], m, names, data, lens, why, sizeof(why));
+		} else if (!strcmp(a[0], "bin") && n == 3) {
+			void *bin = read_file(a[1], &len);
+			if (!bin)
+				die("cannot read binary");
+			ret = appstore_binary(&s, bin, len, a[2]);
+			free(bin);
 		} else if (!strcmp(a[0], "emit") && n == 3) {
 			ret = emit(&s, a[1], a[2]);
 		} else if (!strcmp(a[0], "uninstall") && n == 2) {

@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: MIT
 """OBEX speed negotiation (doc/obex.md "Speed", D128, D129) in the emulator, for one board.
 
-Boots FW89 (el71: the debug image; s66: the SGOLD image packaged into the stock flash) and talks
+Boots FW89 (el71: the image; s66: the SGOLD image packaged into the stock flash) and talks
 to the serial port through the bridge's serial-io.sock, a socket that, unlike the pty, takes DTR,
 so sieobex negotiates as on a cable:
   at        AT+IPR=? lists the speeds (the stock NewSGold list and D129's faster ones), AT+IPR?
             is 0, AT+IPR=1000000 is ERROR;
   fallback  AT+IPR=<fastest> and then silence: back at 115200 (AT+IPR? 0) after 3 s;
   escape    a session at the fastest speed, CONNECT and DISCONNECT, "+++": ^SQWE: 0, +IPR: 0;
-  unplug    (el71) the speed set, the data cable out and in again: ^SQWE: 2, +IPR: 0;
+  unplug    the speed set, the data cable out and in again: ^SQWE: 2, +IPR: 0;
   sieobex   sieobex ($FW89_SIEOBEX or /workspace/sieobex, a version with speed negotiation)
             connects at 115200 and then at the fastest speed, each time pushing and pulling the
             same file; status shows the negotiated speed; afterwards AT+IPR? is 0 again.
@@ -189,10 +189,6 @@ def step_escape(port, top):
 
 
 def step_unplug(phone, port, top):
-    if phone.a.board == 's66':
-        print('unplug: skipped, the SGOLD images read no accessory lines (sgold-parity.md P12)',
-              flush=True)
-        return
     port.expect(f'AT+IPR={top}', 'OK')
     port.expect('AT+IPR?', f'+IPR: {top}', 'OK')
     accessory = '/machine/peripheral/IO_CONNECTOR'
@@ -268,13 +264,13 @@ def flash_image(a, work, base):
     if a.board == 's66':
         from tools.sgold.full import package
         if not a.no_build:
-            run(FW89 + ['build', '--board', 'sgold-132x176'])
-        image = (ROOT / 'build/sgold-132x176/fw89-sgold-132x176.img').read_bytes()
+            run(FW89 + ['build', '--board', 'sgold'])
+        image = (ROOT / 'build/sgold/fw89-sgold.img').read_bytes()
         package('s66', Path(base).read_bytes(), image, flash)
         return flash
     if not a.no_build:
-        run(FW89 + ['build', '--board', a.board, '--debug'])
-    out = ROOT / 'build' / f'{a.board}-debug'
+        run(FW89 + ['build', '--board', a.board])
+    out = ROOT / 'build' / a.board
     run([FW89IMG, 'build-flash', '--flashmap', out / 'gen/flashmap.json', '--base',
          Path(base).resolve(), '--image', out / f'fw89-{a.board}.img', '--out', flash,
          *data_image.args(a.board, out / 'gen/flashmap.json')], stdout=subprocess.DEVNULL)

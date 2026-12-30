@@ -15,6 +15,7 @@
 
 #include <board.h>
 #include <hal/cfi.h>
+#include <hal/os.h>
 #include <platform/apps_area.h>
 #include <platform/flashmap.h>
 #include <platform/memprot.h>
@@ -44,6 +45,11 @@ int apps_area_erase(uint32_t addr) {
 	return -ENOSYS;
 }
 
+int apps_area_blank(uint32_t addr) {
+	(void)addr;
+	return -ENOSYS;
+}
+
 int apps_area_times(uint32_t *erase_ms, uint32_t *buffer_us, uint32_t *buffer) {
 	(void)erase_ms;
 	(void)buffer_us;
@@ -52,6 +58,7 @@ int apps_area_times(uint32_t *erase_ms, uint32_t *buffer_us, uint32_t *buffer) {
 }
 
 #else
+#include "fw89_cfi.h"
 #if defined(CONFIG_PMB887X_SGOLD_FULL)
 #include "fw89_sgold_storage.h"
 #define SGOLD
@@ -132,7 +139,7 @@ unsigned apps_area_pieces(struct apps_piece *out, unsigned max) {
 		g_found = n > 0;
 		for (unsigned i = 0; i < n; i++) {
 			for (uint32_t a = s[i].start; a < s[i].start + s[i].size;) {
-				uint32_t pend, end;
+				uint32_t pend = a, end; /* Without partition geometry the scan stops here. */
 				int kind = classify(s, n, a, &pend);
 				end = pend < s[i].start + s[i].size ? pend : s[i].start + s[i].size;
 				if (kind < 0)
@@ -168,20 +175,10 @@ static const struct apps_piece *writable_piece(uint32_t addr, uint32_t len) {
 	return NULL;
 }
 
-static int to_errno(int err) {
-	switch (err) {
-		case 0:
-			return 0;
-		case HAL_CFI_ERR_PARAM:
-			return -EINVAL;
-		case HAL_CFI_ERR_LOCKED:
-		case HAL_CFI_ERR_REFUSED:
-			return -EACCES;
-		case HAL_CFI_ERR_TIMEOUT:
-			return -ETIMEDOUT;
-		default:
-			return -EIO;
-	}
+/* The packages in the block's partition can't run or be read until the chip is ready again. */
+static void wait_settled(void) {
+	for (unsigned ms = 0; ms < 5000 && hal_cfi_settle(); ms += 10)
+		hal_msleep(10);
 }
 
 /* One block's program (SRC) or erase, with the driver's window open for that block only. */
@@ -194,13 +191,13 @@ static int one_block(const struct hal_cfi_chip *c, uint32_t block, uint32_t size
 		hold(false);
 		return err;
 	}
-#if FW89_IMAGE_HAS_S75
+#if HAL_CFI_DYB
 	bool reprotect = false;
 #endif
 	err = hal_cfi_apps_open(block, size);
 	if (!err)
 		err = hal_cfi_unlock(c, block);
-#if FW89_IMAGE_HAS_S75
+#if HAL_CFI_DYB
 	if (err == HAL_CFI_ERR_LOCKED && c->cmdset == HAL_CFI_CMDSET_AMD) {
 		err = hal_cfi_apps_dyb(c, block, false);
 		reprotect = !err;
@@ -208,8 +205,10 @@ static int one_block(const struct hal_cfi_chip *c, uint32_t block, uint32_t size
 #endif
 	if (!err)
 		err = src ? hal_cfi_program(c, addr, src, len) : hal_cfi_erase(c, block);
+	if (err == HAL_CFI_ERR_TIMEOUT)
+		wait_settled();
 	int lock = hal_cfi_lock(c, block);
-#if FW89_IMAGE_HAS_S75
+#if HAL_CFI_DYB
 	/* The data is written either way: an unprotected sector is only reported. */
 	if (reprotect && hal_cfi_apps_dyb(c, block, true))
 		syslog(LOG_WARNING, "apps: %08lx left unprotected\n", (unsigned long)block);
@@ -220,7 +219,7 @@ static int one_block(const struct hal_cfi_chip *c, uint32_t block, uint32_t size
 	if (err || lock)
 		syslog(LOG_ERR, "apps: %s at %08lx: %s\n", src ? "program" : "erase", (unsigned long)addr,
 		        hal_cfi_strerror(err ? err : lock));
-	return to_errno(err ? err : lock);
+	return fw89_cfi_errno(err ? err : lock);
 }
 
 int apps_area_program(uint32_t addr, const void *src, size_t len) {
@@ -247,14 +246,55 @@ int apps_area_program(uint32_t addr, const void *src, size_t len) {
 	return 0;
 }
 
-int apps_area_erase(uint32_t addr) {
-	const struct hal_cfi_chip *c = chip_at(addr);
+/* WHAT for each erase block of the store's block at ADDR, which can be larger than the chip's, until
+ * one returns something else than GOOD. */
+static int each_block(uint32_t addr, int good,
+        int (*what)(const struct hal_cfi_chip *c, uint32_t start, uint32_t size)) {
+	const struct apps_piece *p = writable_piece(addr, 1);
 	uint32_t start, size;
-	if (!c || hal_cfi_block(c, addr, &start, &size) || start != addr)
-		return -EINVAL;
-	if (!writable_piece(start, size))
+	int ret = good;
+	if (!p)
 		return -EROFS;
+	if ((addr - p->start) % p->block)
+		return -EINVAL;
+	for (uint32_t a = addr; ret == good && a < addr + p->block; a += size) {
+		const struct hal_cfi_chip *c = chip_at(a);
+		if (!c || hal_cfi_block(c, a, &start, &size) || start != a || a + size > addr + p->block)
+			return -EINVAL;
+		ret = what(c, a, size);
+	}
+	return ret;
+}
+
+static int erase_one(const struct hal_cfi_chip *c, uint32_t start, uint32_t size) {
 	return one_block(c, start, size, start, NULL, 0);
+}
+
+int apps_area_erase(uint32_t addr) {
+	return each_block(addr, 0, erase_one);
+}
+
+static int blank_one(const struct hal_cfi_chip *c, uint32_t start, uint32_t size) {
+	if (c->cmdset != HAL_CFI_CMDSET_INTEL_PERF)
+		return -ENOTSUP;
+	if (!hold(true))
+		return -EACCES;
+	int err = memprot_flash_open(start, size);
+	if (err) {
+		hold(false);
+		return err;
+	}
+	int r = hal_cfi_apps_open(start, size);
+	if (!r)
+		r = hal_cfi_blank_check(c, start);
+	hal_cfi_apps_open(0, 0);
+	memprot_flash_close(start, size);
+	hold(false);
+	return r < 0 ? fw89_cfi_errno(r) : r;
+}
+
+int apps_area_blank(uint32_t addr) {
+	return each_block(addr, 1, blank_one);
 }
 
 int apps_area_times(uint32_t *erase_ms, uint32_t *buffer_us, uint32_t *buffer) {

@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The graphics path's cost by stage (debug builds on the phones; doc/spikes/S-display-path.md):
+ * The graphics path's cost by stage (application builds on the phones; doc/display-path.md):
  * each stage adds its STM time and pixels to a counter, and "fw89 gfx-stats" prints the counters
  * since the last reset, one line per stage that ran:
  *
  *   gfx-stats: window 2000 ms frames 12 (6.0/s)
  *   gfx-stats: render n 12 total 182000 avg 15166 max 21000 us px 0 load 91 permille
  *
- * The same module holds the spike's prototype switches ("fw89 gfx-proto NAME on|off"), with YUV
- * enabled by default on EL71. Timing macros compile away on the host and in
- * release images; the display's own counters (GFX_DIF) are kept in every phone image.
+ * The same module holds the switches of the drawing paths ("fw89 gfx-proto NAME on|off"); only
+ * "yuv" is on by default, in the EL71's and E71's image. Timing macros compile away on the host and
+ * in release images; the display's own counters (GFX_DIF) are kept in every phone image.
  */
 #pragma once
 
@@ -53,7 +53,7 @@ bool gfx_proto_on(enum gfx_proto p);
 int gfx_proto_set(const char *name, bool on);
 void gfx_proto_print(void);
 
-#if defined(__NuttX__) && defined(FW89_DEBUG)
+#if defined(__NuttX__) && defined(FW89_DIAGNOSTICS)
 #define GFX_NOW()                   gfx_now()
 #define GFX_ADD(stage, t0, pixels)  gfx_stat_add(stage, gfx_now() - (t0), pixels)
 #define GFX_ADD_US(stage, us, px)   gfx_stat_add(stage, us, px)

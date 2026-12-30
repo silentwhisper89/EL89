@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syslog.h>
 #include <unistd.h>
 
 #include <bus/bus.h>
@@ -17,15 +18,13 @@
 #include <platform/board.h>
 #include <platform/cpu.h>
 #include <platform/display.h>
+#include <platform/dsp.h>
 #include <platform/flashmap.h>
 #include <platform/gfxstats.h>
 #include <platform/logs.h>
 #include <platform/pmic.h>
-#if defined(FW89_DEBUG) && defined(FW89_ERASE_DRIVES)
+#if defined(FW89_DIAGNOSTICS) && defined(FW89_ERASE_DRIVES)
 #include <platform/sgold_storage.h>
-#endif
-#if defined(FW89_DEBUG) && defined(FW89_SGOLD_FULL)
-#include <platform/sgold_sim.h>
 #endif
 #ifdef FW89_TELEPHONY
 #include <siegsm/gsm_l1.h>
@@ -40,37 +39,21 @@
 #include <ui/ui.h>
 
 #include "debug_cmd.h"
+#ifdef FW89_DIAGNOSTICS
+#include "adb/adb.h"
+#endif
 #include "httpd.h"
 
 /* Room for card paths with spaces (card_cmd.c). */
 #define MAX_ARGS 32
 
 /* Commands run on their own thread: the init task's 4 KiB stack was too small for a FLAC decode
-   (doc/spikes/S9.1-app-load-speed.md), which then corrupted the heap. */
+   (doc/apps-store.md), which then corrupted the heap. */
 #define CMD_STACK_SIZE (32 * 1024)
 /* A command that takes the thread's high-water mark above this prints a warning. */
 #define CMD_STACK_WARN (CMD_STACK_SIZE * 3 / 4)
 
-static long stack_high;
-
-/* The calling thread's stack bottom, size and high-water mark from procfs; -1 without
-   CONFIG_STACK_COLORATION (release builds). */
-static int stack_usage(long *size, long *used, void **base) {
-	FILE *f = fopen("/proc/self/stack", "r");
-	char line[48];
-
-	*size = *used = -1;
-	*base = NULL;
-	if (!f)
-		return -1;
-	while (fgets(line, sizeof(line), f)) {
-		sscanf(line, "StackBase: %p", base);
-		sscanf(line, "StackSize: %ld", size);
-		sscanf(line, "StackUsed: %ld", used);
-	}
-	fclose(f);
-	return *size > 0 && *used >= 0 && *base ? 0 : -1;
-}
+static size_t stack_high;
 
 static void __attribute__((noinline)) stack_touch(size_t n) {
 	char buf[n];
@@ -80,14 +63,14 @@ static void __attribute__((noinline)) stack_touch(size_t n) {
 }
 
 static void stack_check(const char *cmd) {
-	long size, used;
+	size_t size, used;
 	void *base;
 
-	if (stack_usage(&size, &used, &base) || used <= stack_high)
+	if (platform_shell_stack(&size, &used, &base) || used <= stack_high)
 		return;
 	stack_high = used;
 	if (used > CMD_STACK_WARN)
-		printf("fw89: stack high %s %ld of %ld\n", cmd, used, size);
+		printf("fw89: stack high %s %zu of %zu\n", cmd, used, size);
 }
 
 /* "stack": the high-water mark; "stack fill LEFT": use the stack down to about LEFT bytes above its
@@ -160,6 +143,7 @@ static void *overflow_thread(void *arg) {
 	uintptr_t bottom = (uintptr_t)arg;
 
 	pthread_setname_np(pthread_self(), "stack-ovf");
+	syslog(LOG_INFO, "hang: mark-overflow\n");
 	stack_touch((uintptr_t)&here - bottom + OVF_PAST);
 	usleep(100 * 1000);
 	printf("fw89: stack overflow not caught\n");
@@ -188,7 +172,7 @@ static int stack_overflow(void) {
 }
 
 static int stack_cmd(int argc, char *argv[]) {
-	long size, used;
+	size_t size, used;
 	void *base;
 	char here;
 
@@ -196,7 +180,7 @@ static int stack_cmd(int argc, char *argv[]) {
 		return stack_all();
 	if (argc == 2 && strcmp(argv[1], "overflow") == 0)
 		return stack_overflow();
-	if (stack_usage(&size, &used, &base)) {
+	if (platform_shell_stack(&size, &used, &base)) {
 		printf("fw89: stack unknown\n");
 		return -1;
 	}
@@ -204,9 +188,9 @@ static int stack_cmd(int argc, char *argv[]) {
 		uintptr_t left = strtoul(argv[2], NULL, 0), top = (uintptr_t)&here;
 		if (top - (uintptr_t)base > left)
 			stack_touch(top - (uintptr_t)base - left);
-		stack_usage(&size, &used, &base);
+		platform_shell_stack(&size, &used, &base);
 	}
-	printf("fw89: stack %ld of %ld\n", used, size);
+	printf("fw89: stack %zu of %zu\n", used, size);
 	return 0;
 }
 
@@ -321,12 +305,14 @@ static int obex_cmd(int argc, char *argv[]) {
 /* sim-pin PIN: gives the SIM its PIN as an app does (TELEPHONY_REQ_PIN on the bus, what
    fw89_telephony_pin sends); the card's answer is on the console ("telephony: pin ..."). */
 static int sim_pin_cmd(int argc, char *argv[]) {
-	struct bus *b = bus_open(BUS_EP_TEST0, 0);
 	struct telephony_pin p = {{0}};
 	struct bus_msg reply;
 	size_t n;
 
-	if (argc != 2 || !b)
+	if (argc != 2)
+		return -1;
+	struct bus *b = bus_open(BUS_EP_TEST0, 0);
+	if (!b)
 		return -1;
 	n = strlen(argv[1]);
 	memcpy(p.pin, argv[1], n < sizeof(p.pin) ? n : sizeof(p.pin) - 1);
@@ -438,7 +424,6 @@ static int call_cmd(int argc, char *argv[]) {
 	        {"hangup", TELEPHONY_CALL_HANGUP, false}, {"reject", TELEPHONY_CALL_REJECT, false},
 	        {"clear", TELEPHONY_CALL_CLEAR, false}, {"dtmf", TELEPHONY_CALL_DTMF, true},
 	        {"hold", TELEPHONY_CALL_HOLD, false}, {"retrieve", TELEPHONY_CALL_RETRIEVE, false}};
-	struct bus *b = bus_open(BUS_EP_TEST0, 0);
 	struct telephony_call_req c = {0};
 	struct bus_msg reply;
 	size_t n;
@@ -446,7 +431,10 @@ static int call_cmd(int argc, char *argv[]) {
 
 	while (i < sizeof(ops) / sizeof(ops[0]) && (argc < 2 || strcmp(argv[1], ops[i].name)))
 		i++;
-	if (i == sizeof(ops) / sizeof(ops[0]) || argc != (ops[i].text ? 3 : 2) || !b)
+	if (i == sizeof(ops) / sizeof(ops[0]) || argc != (ops[i].text ? 3 : 2))
+		return -1;
+	struct bus *b = bus_open(BUS_EP_TEST0, 0);
+	if (!b)
 		return -1;
 	c.op = ops[i].op;
 	if (ops[i].text) {
@@ -492,20 +480,39 @@ static int radio_cmd(int argc, char *argv[]) {
 	return ret;
 }
 
+#endif
+
 #ifdef CPU_SCCU_SLEEP
+#ifdef FW89_TELEPHONY
+static void sleep_l1(void) {
+	struct gsm_l1_sleep_info l1;
+	struct gsm_l1_afc_track_info afc;
+
+	gsm_l1_sleep_info(&l1);
+	gsm_l1_afc_track(&afc);
+	printf("sleep: l1 drx=%d plan=%d period=%u si3_period=%u block=%u page_mode=%u blocks=%lu "
+	       "decoded=%lu crc_bad=%lu lost=%lu bcch=%lu sleeps=%lu frames=%lu "
+	       "timing_moves=%lu timing_moved=%ld afc_updates=%lu early1=%lu early2=%lu rounds=%lu rf_off=%lu rf_off_frames=%lu\n",
+	        l1.drx, l1.plan, l1.period, l1.si3_period, l1.block, l1.page_mode, (unsigned long)l1.blocks,
+	        (unsigned long)l1.decoded, (unsigned long)l1.crc_bad, (unsigned long)l1.lost, (unsigned long)l1.bcch, (unsigned long)l1.sleeps, (unsigned long)l1.frames,
+	        (unsigned long)afc.timing_moves, (long)afc.timing_moved, (unsigned long)afc.updates,
+	        (unsigned long)l1.early[0], (unsigned long)l1.early[1], (unsigned long)l1.rounds,
+	        (unsigned long)l1.rf_off, (unsigned long)l1.rf_off_frames);
+}
+#endif
+
 /* sleep [on|off]: the SCCU sleep (D86, platform/cpu.h; on at boot) allowed or not, until the
    next start, and its counts since boot or the last cpu-info reset:
-   "sleep: <on|off> veto=<user,cable|-> client=<0|1> ref=<valid|-> refs=<n> ref_failed=<n> timer=<0|1> rtc_syncs=<n>"
+   "sleep: <on|off> veto=<user,cable,usb|-> client=<0|1> ref=<valid|-> refs=<n> ref_failed=<n> timer=<0|1> rtc_syncs=<n>"
    "sleep: sleeps=<n> early=<n> abandoned=<n> missed=<n> dma=<n> frames=<n> longest=<frames> ms=<asleep>
     stm_lost_ms=<n> short_os=<n> limited_os=<n> short_wdt=<n>"
    "sleep: os_limit <task, or timer function in hex>=<sleeps it refused or shortened> ..."
    "sleep: l1 drx=<0|1> plan=<0|1> period=<BS_PA_MFRMS of the plan|0> si3_period=<the cell's|0>
     block=<n> page_mode=<0-2> blocks=<n> decoded=<n> crc_bad=<n> lost=<n> bcch=<n> sleeps=<n> frames=<n>
-   timing_moves=<n> timing_moved=<ticks> afc_updates=<n> early1=<n> early2=<n>" */
+   timing_moves=<n> timing_moved=<ticks> afc_updates=<n> early1=<n> early2=<n> rounds=<n>
+   rf_off=<n> rf_off_frames=<n>" */
 static int sleep_cmd(int argc, char *argv[]) {
 	struct cpu_sleep_stats z;
-	struct gsm_l1_sleep_info l1;
-	struct gsm_l1_afc_track_info afc;
 
 	if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0))
 		cpu_sleep_veto(CPU_SLEEP_VETO_USER, strcmp(argv[1], "off") == 0);
@@ -523,30 +530,27 @@ static int sleep_cmd(int argc, char *argv[]) {
 	        z.ref_valid ? "valid" : "-", (unsigned long)z.refs, (unsigned long)z.ref_failed,
 	        z.timer, (unsigned long)z.rtc_syncs);
 	printf("sleep: sleeps=%lu early=%lu abandoned=%lu missed=%lu dma=%lu frames=%lu longest=%lu ms=%llu "
-	       "stm_lost_ms=%llu short_os=%lu limited_os=%lu short_wdt=%lu short_bt=%lu\n",
+	       "stm_lost_ms=%llu short_os=%lu limited_os=%lu short_wdt=%lu short_bt=%lu "
+	       "short_uart=%lu\n",
 	        (unsigned long)z.sleeps, (unsigned long)z.early, (unsigned long)z.abandoned,
 	        (unsigned long)z.missed, (unsigned long)z.dma, (unsigned long)z.frames, (unsigned long)z.longest,
 	        (unsigned long long)(z.slept_us / 1000), (unsigned long long)(z.stm_lost_us / 1000),
 	        (unsigned long)z.short_os, (unsigned long)z.limited_os,
-	        (unsigned long)z.short_wdt, (unsigned long)z.short_bt);
+	        (unsigned long)z.short_wdt, (unsigned long)z.short_bt,
+	        (unsigned long)z.short_uart);
 	printf("sleep: os_limit");
 	for (unsigned int i = 0; i < sizeof(z.os_limit) / sizeof(z.os_limit[0]); i++)
 		if (z.os_limit[i].n)
 			printf(" %s=%lu", z.os_limit[i].who, (unsigned long)z.os_limit[i].n);
 	printf("\n");
-	gsm_l1_sleep_info(&l1);
-	gsm_l1_afc_track(&afc);
-	printf("sleep: l1 drx=%d plan=%d period=%u si3_period=%u block=%u page_mode=%u blocks=%lu "
-	       "decoded=%lu crc_bad=%lu lost=%lu bcch=%lu sleeps=%lu frames=%lu "
-	       "timing_moves=%lu timing_moved=%ld afc_updates=%lu early1=%lu early2=%lu\n",
-	        l1.drx, l1.plan, l1.period, l1.si3_period, l1.block, l1.page_mode, (unsigned long)l1.blocks,
-	        (unsigned long)l1.decoded, (unsigned long)l1.crc_bad, (unsigned long)l1.lost, (unsigned long)l1.bcch, (unsigned long)l1.sleeps, (unsigned long)l1.frames,
-	        (unsigned long)afc.timing_moves, (long)afc.timing_moved, (unsigned long)afc.updates,
-	        (unsigned long)l1.early[0], (unsigned long)l1.early[1]);
+#ifdef FW89_TELEPHONY
+	sleep_l1();
+#endif
 	return 0;
 }
 #endif
 
+#ifdef FW89_TELEPHONY
 /* telephony report [SECONDS|off]: services/telephony's report now ("telephony: heap ..." to
    "telephony: l1ctl ..."), or every SECONDS from now on, or no more:
    "telephony: report every <seconds> <0|-errno>", "telephony: report off <0|-errno>".
@@ -609,7 +613,8 @@ static int telephony_cmd(int argc, char *argv[]) {
 	return ret;
 }
 
-/* sim atr|status|lose N: "atr" starts the card now unless it is up (three attempts, about 0.3 s
+/* sim info: Developer → SIM card in words, without the card's numbers (apps/developer/sim.c).
+   sim atr|status|lose N: "atr" starts the card now unless it is up (three attempts, about 0.3 s
    without a card) and hands one that answers to the stack; "status" only reports; "lose N" makes
    the line lose the card's answer to the next N commands (platform/sim.h sim_test_lose_answers).
    One line each: "sim: <atr|status|lose> <0|-errno>: <state>, ATR ..., STAT ..., starts <n>,
@@ -622,6 +627,11 @@ static int sim_cmd(int argc, char *argv[]) {
 	char line[256];
 	int ret = 0;
 
+	if (argc == 2 && strcmp(argv[1], "info") == 0) {
+		char *args[] = {"developer", "sim", NULL};
+		return ui_command(2, args);
+	}
+#ifndef FW89_SGOLD_FULL
 	if (argc == 2 && strcmp(argv[1], "pmic-stock") == 0) {
 		uint8_t before[3] = {0};
 
@@ -630,10 +640,11 @@ static int sim_cmd(int argc, char *argv[]) {
 		        before[0], before[1], before[2]);
 		return ret;
 	}
+#endif
 	if (argc == 3 && strcmp(argv[1], "lose") == 0) {
 		sim_test_lose_answers((unsigned int)strtoul(argv[2], NULL, 0));
 	} else if (argc != 2 || (strcmp(argv[1], "atr") != 0 && strcmp(argv[1], "status") != 0)) {
-		printf("sim: usage sim atr|status|pmic-stock|lose N\n");
+		printf("sim: usage sim info|atr|status|pmic-stock|lose N\n");
 		return -1;
 	}
 	if (strcmp(argv[1], "atr") == 0)
@@ -730,7 +741,7 @@ static int display_standby_test_cmd(int argc, char *argv[]) {
 }
 #endif
 
-#if defined(FW89_DEBUG) && defined(FW89_ERASE_DRIVES)
+#if defined(FW89_DIAGNOSTICS) && defined(FW89_ERASE_DRIVES)
 /* "erase-delay MS": Erase drives sleeps MS after each block (test/emu/erase_drives_test.py). */
 static int erase_delay_cmd(int argc, char *argv[]) {
 	if (argc < 2) {
@@ -744,7 +755,7 @@ static int erase_delay_cmd(int argc, char *argv[]) {
 }
 #endif
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 /* "gfx-stats [reset]": the graphics path's counters since the last reset (platform/gfxstats.h). */
 static int gfx_stats_cmd(int argc, char *argv[]) {
 	if (argc > 1 && !strcmp(argv[1], "reset")) {
@@ -830,7 +841,7 @@ static int gfx_argb_cmd(int argc, char *argv[]) {
 	return 0;
 }
 
-/* "gfx-proto [NAME on|off]": the spike's prototype switches (doc/spikes/S-display-path.md). */
+/* "gfx-proto [NAME on|off]": the spike's prototype switches (doc/display-path.md). */
 static int gfx_proto_cmd(int argc, char *argv[]) {
 	if (argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off")) &&
 	        gfx_proto_set(argv[1], !strcmp(argv[2], "on")) < 0) {
@@ -846,15 +857,17 @@ static int gfx_proto_cmd(int argc, char *argv[]) {
 }
 #endif
 
-#if defined(FW89_DEBUG) && defined(FW89_SGOLD_FULL) && !defined(FW89_RAMBOOT)
-/* "cell-scan": one receive-only look at the GSM cells around on the CX70, about 35 s
-   (platform/gsm/sgold_cell.c). */
-static int cell_scan_cmd(int argc, char *argv[]) {
-	(void)argc;
+#ifdef FW89_DIAGNOSTICS
+static int dsp_hang_cmd(int argc, char *argv[]) {
 	(void)argv;
-	int ret = sgold_cell_scan();
-	printf("cell-scan: %d\n", ret);
-	return ret;
+	if (argc != 1) {
+		printf("dsp-hang: usage: fw89 dsp-hang\n");
+		return -1;
+	}
+	int ret = dsp_debug_hang();
+
+	printf("dsp-hang: %d\n", ret);
+	return ret < 0 ? -1 : 0;
 }
 #endif
 
@@ -867,10 +880,10 @@ static const struct {
 } commands[] = {
         {"display-test", display_test, true},
         {"display-info", display_info_cmd, false},
-#if defined(FW89_DEBUG) && defined(FW89_ERASE_DRIVES)
+#if defined(FW89_DIAGNOSTICS) && defined(FW89_ERASE_DRIVES)
         {"erase-delay", erase_delay_cmd, false},
 #endif
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
         {"gfx-stats", gfx_stats_cmd, false},
         {"gfx-proto", gfx_proto_cmd, false},
         {"gfx-argb", gfx_argb_cmd, true},
@@ -879,10 +892,12 @@ static const struct {
         {"key-log", key_log, true},
         {"fs", fs_cmd, false},
         {"card", card_cmd, false},
-#if defined(FW89_DEBUG) && defined(FW89_DIRECT_CAMERA)
+#if defined(FW89_DIAGNOSTICS) && defined(FW89_DIRECT_CAMERA)
         {"camera-dump", camera_cmd, false},
         {"camera-bench", camera_cmd, false},
-        {"camera-record", camera_cmd, false},
+#endif
+#if defined(FW89_DIAGNOSTICS) && defined(FW89_HAS_CAMERA)
+        {"camera-record", camera_record_cmd, false},
 #endif
         {"ffbench", ff_bench_cmd, false},
         {"audio", audio_cmd, false},
@@ -894,13 +909,19 @@ static const struct {
         {"cpu-info", cpu_info_cmd, false},
         {"wakeups", wakeups_cmd, false},
         {"governor", governor_cmd, false},
+        {"cpu-hold", cpu_hold_cmd, false},
         {"cpu", cpu_cmd, false},
         {"poweroff", poweroff_cmd, false},
         {"time", time_cmd, false},
         {"wdt-hang", wdt_hang_cmd, false},
+        {"hang", hang_cmd, false},
         {"wdt", wdt_cmd, false},
         {"logs", logs_cmd, false},
         {"dmesg", dmesg_cmd, false},
+#ifdef FW89_DIAGNOSTICS
+        {"adb", adb_control, false},
+        {"install", ui_adb_command, false},
+#endif
         {"powerd", powerd_cmd, false},
         {"svc-test", svc_test, false},
 #ifdef FW89_JAVA
@@ -913,8 +934,14 @@ static const struct {
         {"free", free_cmd, false},
         {"paging", paging_cmd, false},
         {"obex", obex_cmd, false},
-#if defined(FW89_DEBUG) && defined(FW89_SGOLD_FULL) && !defined(FW89_RAMBOOT)
-        {"cell-scan", cell_scan_cmd, false},
+#if !defined(FW89_SGOLD_FULL) || !defined(FW89_RAMBOOT)
+        {"restart", restart_cmd, false},
+        {"crash-beep", crash_beep_cmd, false},
+        {"power-info", power_info_cmd, false},
+        {"power", power_cmd, false},
+#endif
+#ifdef CPU_SCCU_SLEEP
+        {"sleep", sleep_cmd, false},
 #endif
 #ifdef FW89_TELEPHONY
         {"sim-pin", sim_pin_cmd, false},
@@ -922,15 +949,18 @@ static const struct {
         {"sms", sms_cmd, false},
         {"cbch", cbch_cmd, false},
         {"radio", radio_cmd, false},
-#ifdef CPU_SCCU_SLEEP
-        {"sleep", sleep_cmd, false},
-#endif
         {"sim", sim_cmd, false},
         {"telephony", telephony_cmd, false},
 #endif
-#ifndef FW89_SGOLD_FULL /* the SGOLD2 phones' DSP, W2182, PMIC, NOR driver and Bluetooth */
-        {"display-standby-test", display_standby_test_cmd, true},
+#ifdef FW89_BLUETOOTH
+        {"bt", bt_cmd, false},
+#endif
         {"flash-refuse", flash_refuse_cmd, false},
+#ifndef FW89_RAMBOOT
+        {"rww", rww_cmd, false},
+#endif
+#ifndef FW89_SGOLD_FULL /* the SGOLD2 phones' DSP, W2182 and PMIC */
+        {"display-standby-test", display_standby_test_cmd, true},
         {"w2182-audio", w2182_audio_cmd, true},
         {"w2182-dump", w2182_dump_cmd, true},
         {"audio-watch", audio_watch_cmd, false},
@@ -938,30 +968,39 @@ static const struct {
         {"dsp-power", dsp_power, false},
         {"dsp-mem", dsp_mem_cmd, false},
         {"tone", tone, false},
-        {"power-info", power_info_cmd, false},
-        {"power", power_cmd, false},
-        {"crash-beep", crash_beep_cmd, false},
-        {"restart", restart_cmd, false},
-        {"bt", bt_cmd, false},
-#ifndef FW89_RAMBOOT
-        {"rww", rww_cmd, false},
-#endif
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
         {"dsp-bench", dsp_bench_cmd, false},
-        {"dsp-hang", dsp_hang_cmd, false},
 #endif
+#endif
+#ifdef FW89_DIAGNOSTICS
+        {"dsp-hang", dsp_hang_cmd, false},
 #endif
 };
 
 static int split(char *line, char *argv[]) {
 	int argc = 0;
 
-	for (char *tok = strtok(line, " \t\r\n"); tok && argc < MAX_ARGS; tok = strtok(NULL, " \t\r\n"))
+	for (char *tok = strtok(line, " \t\r\n"); tok && argc < MAX_ARGS; tok = strtok(NULL, " \t\r\n")) {
 		argv[argc++] = tok;
+		/* install has a single path argument. Preserve spaces in it. */
+		if ((argc == 1 || (argc == 2 && !strcmp(argv[0], "fw89"))) && !strcmp(tok, "install")) {
+			char *path = strtok(NULL, "\r\n");
+			if (path) {
+				path += strspn(path, " \t");
+				size_t n = strlen(path);
+				if (n >= 2 && (*path == '\'' || *path == '"') && path[n - 1] == *path) {
+					path[n - 1] = 0;
+					path++;
+				}
+				argv[argc++] = path;
+			}
+			break;
+		}
+	}
 	return argc;
 }
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 static const char *console_at(unsigned index) {
 	if (!index)
 		return "help";
@@ -981,7 +1020,7 @@ static bool is_fw89_command(const char *name) {
 }
 
 /* A console line for NSH: not "fw89 ...", not a bare FW89 command name, or after "nsh ". */
-static bool shell_line(char *line) {
+static bool shell_line(char *line, bool local, int *result) {
 	size_t skip = strspn(line, " \t");
 	size_t len = strcspn(line + skip, " \t\r\n");
 	char name[32];
@@ -997,16 +1036,18 @@ static bool shell_line(char *line) {
 			return false;
 	}
 	line[strcspn(line, "\r\n")] = '\0';
-	if (platform_shell_run(line) == -ENOSYS)
+	*result = local ? platform_shell_local(line) : platform_shell_run(line);
+	if (*result == -ENOSYS)
 		return false;
 	fflush(stdout);
 	return true;
 }
 
-static void dispatch(char *line, bool shell) {
+static int dispatch(char *line, bool shell, bool local) {
 	char *argv[MAX_ARGS];
-	if (shell && shell_line(line))
-		return;
+	int rc = 0;
+	if (shell && shell_line(line, local, &rc))
+		return rc;
 	int argc = split(line, argv);
 	char **args = argv;
 
@@ -1015,7 +1056,7 @@ static void dispatch(char *line, bool shell) {
 		argc--;
 	}
 	if (argc == 0)
-		return;
+		return rc;
 	if (!strcmp(args[0], "help")) {
 		printf("fw89 <command> [args]\nFirmware: help");
 		for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
@@ -1023,38 +1064,62 @@ static void dispatch(char *line, bool shell) {
 		printf("\n");
 		ui_command_help();
 		fflush(stdout);
-		return;
+		return rc;
 	}
 	if (ui_is_command(args[0])) {
-		ui_command(argc, args);
+#ifdef FW89_DIAGNOSTICS
+		if (local)
+			rc = ui_adb_command(argc, args);
+		else
+#endif
+			rc = ui_command(argc, args);
 		fflush(stdout);
-		return;
+		return rc;
 	}
 	size_t i = 0;
 	while (i < sizeof(commands) / sizeof(commands[0]) && strcmp(commands[i].name, args[0]))
 		i++;
-	if (i == sizeof(commands) / sizeof(commands[0]))
+	if (i == sizeof(commands) / sizeof(commands[0])) {
 		printf("fw89: unknown command %s\n", args[0]);
-	else {
+		rc = 127;
+	} else {
 		if (commands[i].screen)
 			ui_pause();
-		commands[i].run(argc, args);
+#ifdef FW89_DIAGNOSTICS
+		if (local && (!strcmp(args[0], "httpd") ||
+		                     (!strcmp(args[0], "adb") && argc == 3 && !strcmp(args[1], "pan") &&
+		                             !strcmp(args[2], "on"))))
+			rc = adb_listener_command(argc, args);
+		else
+#endif
+			rc = commands[i].run(argc, args);
 		stack_check(args[0]);
 	}
 	fflush(stdout);
+	return rc;
 }
+#ifdef FW89_DIAGNOSTICS
+int adb_command(char *line) {
+	if (!strcmp(line, "screencap -p") || !strcmp(line, "screencap '-p'") ||
+	        !strcmp(line, "screencap"))
+		return adb_screenshot();
+	if (!strncmp(line, "input keyevent ", 15))
+		return adb_keyevent(line + 15);
+	return dispatch(line, true, true);
+}
+#endif
 
 static void *cmd_thread(void *arg) {
 	char line[384];
 	(void)arg;
 	platform_log_unlogged();
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	ui_console_register(console_at, obexd_wake);
 #endif
 	for (;;) {
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 		if (ui_console_take(line, sizeof(line))) {
-			dispatch(line, false);
+			dispatch(line, false, false);
 			ui_console_done();
 		}
 #endif
@@ -1062,8 +1127,15 @@ static void *cmd_thread(void *arg) {
 		int rc = obexd_readline(line, sizeof(line), -1);
 		if (rc < 0 && !fgets(line, sizeof(line), stdin))
 			break;
+#ifdef FW89_DIAGNOSTICS
+		bool automatic = rc > 0 && !strcmp(line, "fw89 adb serial auto");
+		if (automatic || (rc > 0 && !strcmp(line, "fw89 adb serial"))) {
+			obexd_binary(adb_serial, automatic);
+			continue;
+		}
+#endif
 		if (rc)
-			dispatch(line, true);
+			dispatch(line, true, false);
 	}
 	return NULL;
 }

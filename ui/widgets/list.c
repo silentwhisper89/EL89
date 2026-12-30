@@ -20,9 +20,10 @@ struct list_w {
 	unsigned count;  /* the rows measured */
 	unsigned first, end; /* previous visible range for fixed-height lists */
 	unsigned focus;  /* the focused row they were made with */
+	int32_t scroll;  /* last drawn offset */
 };
 
-/* The rows' area: the body less the path line and the icon-pack preview. */
+/* The rows' area: the body less the path line and the icon packs' preview. */
 static int32_t view_h(const fw89_screen *s) {
 	return ui_body_height(s) - (s->list_path ? UI_BAR_PATH : 0) - ui_icon_preview_height(s);
 }
@@ -60,6 +61,7 @@ static uint64_t row_sum(const struct fw89_row *r) {
 	h = mix_str(h, r->label);
 	h = mix_str(h, r->sub);
 	h = mix_str(h, r->value);
+	h = mix_str(h, r->app);
 	h = mix(h, &r->image, sizeof(r->image));
 	h = mix(h, &r->image_w, sizeof(r->image_w));
 	h = mix(h, &r->image_h, sizeof(r->image_h));
@@ -88,15 +90,16 @@ static void measure(fw89_screen *s, struct list_w *w) {
 	w->first = w->end = 0;
 	int32_t y = 0;
 	for (unsigned i = 0; i < n; i++) {
+		w->tops[i] = y;
 		if (s->list.kind >= 0) {
 			w->kinds[i] = (uint8_t)s->list.kind;
+			y += ui_row_height(w->kinds[i]);
 		} else {
 			struct fw89_row r;
 			fill(s, i, &r);
 			w->kinds[i] = r.kind;
+			y += ui_row_height_of(&r);
 		}
-		w->tops[i] = y;
-		y += ui_row_height(w->kinds[i]);
 	}
 	w->tops[n] = y;
 	w->rows_parent = w->area;
@@ -128,7 +131,7 @@ static bool same_layout(fw89_screen *s, const struct list_w *w) {
 }
 
 static bool focusable(const struct list_w *w, unsigned i) {
-	return w->kinds[i] != FW89_ROW_SECTION;
+	return w->kinds[i] != FW89_ROW_SECTION && w->kinds[i] != FW89_ROW_NOTE;
 }
 
 static int first_focusable(const fw89_screen *s, const struct list_w *w) {
@@ -188,12 +191,41 @@ static void counter(fw89_screen *s, const struct list_w *w) {
 	}
 	char buf[16];
 	snprintf(buf, sizeof(buf), "%u/%u", pos, n);
+	/* A title that fits without a counter may not beside it. */
+	if (UI_DENSITY_COMPACT && s->header && s->title) {
+		lv_obj_t *title = lv_obj_get_child(s->header, 0);
+		lv_point_t name, count;
+		lv_text_get_size(
+		        &name, s->title, ui_font(UI_T_TITLE), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+		lv_text_get_size(&count, buf, ui_font(UI_T_CAPTION), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+		int room = UI_SCREEN_W - 2 * lv_obj_get_style_pad_left(s->header, 0) -
+		           lv_obj_get_style_pad_column(s->header, 0) - count.x;
+		if (s->drive_strip && !s->list.scroll)
+			room -= lv_obj_get_width(s->drive_strip) + lv_obj_get_style_pad_column(s->header, 0);
+		enum ui_type type = name.x > room ? UI_T_CAPTION_STRONG : UI_T_TITLE;
+		/* LVGL redraws the title even when nothing changes. */
+		if (lv_obj_get_style_text_font(title, 0) != ui_font(type) ||
+		        lv_obj_get_style_height(title, 0) != ui_line(type)) {
+			lv_obj_set_style_text_font(title, ui_font(type), 0);
+			lv_obj_set_height(title, ui_line(type));
+		}
+	}
 	lv_label_set_text(s->counter, buf);
 	lv_obj_set_hidden(s->counter, false);
 }
 
 static void draw(fw89_screen *s, struct list_w *w) {
 	int32_t vh = view_h(s), sc = s->list.scroll, total = w->tops[s->list.count];
+	if (s->drive_strip)
+		lv_obj_set_hidden(s->drive_strip, sc != 0);
+	/* Scrolling changes the whole viewport. Lay out the new rows together,
+	   leaving ordinary cursor moves as partial updates. */
+	lv_display_t *d = lv_obj_get_display(w->area);
+	bool scrolling = sc != w->scroll && lv_display_is_invalidation_enabled(d);
+	if (scrolling) {
+		lv_obj_update_layout(w->area);
+		lv_display_enable_invalidation(d, false);
+	}
 	unsigned focus = s->list.focus;
 	unsigned first = 0, end = s->list.count;
 	if (end && s->list.kind >= 0 && !ui_static_launcher(s)) {
@@ -249,7 +281,7 @@ static void draw(fw89_screen *s, struct list_w *w) {
 			w->rows[i] = ui_row_create_at(w->rows_parent, &r, i == focus && focusable(w, i), false,
 			        0, w->tops[i] - sc);
 			w->sums[i] = row_sum(&r);
-		} else {
+		} else if (sc != w->scroll) {
 			lv_obj_set_pos(w->rows[i], 0, w->tops[i] - sc);
 		}
 	}
@@ -270,6 +302,25 @@ static void draw(fw89_screen *s, struct list_w *w) {
 			ui_set_bg(w->thumb, UI_C_SCROLLBAR_THUMB, LV_OPA_COVER);
 		}
 		lv_obj_set_pos(w->thumb, 0, ((vh - th) * sc + (total - vh) / 2) / (total - vh));
+	}
+	w->scroll = sc;
+	if (scrolling) {
+		lv_obj_update_layout(w->area);
+		lv_display_enable_invalidation(d, true);
+#if defined(FW89_SGOLD_FULL) && !defined(FW89_RAMBOOT)
+		/* The S66 takes about 20 ms to send the rows. Start DMA on the
+		 * upper half while LVGL draws the lower half into its other buffer. */
+		lv_area_t area;
+		lv_obj_get_coords(w->area, &area);
+		int32_t bottom = area.y2;
+		area.y2 = (area.y1 + bottom) / 2;
+		lv_obj_invalidate_area(w->area, &area);
+		area.y1 = area.y2 + 1;
+		area.y2 = bottom;
+		lv_obj_invalidate_area(w->area, &area);
+#else
+		lv_obj_invalidate(w->area);
+#endif
 	}
 	counter(s, w);
 	ui_icon_preview_follow(s);

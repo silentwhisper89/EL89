@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The text and hex viewer (apps/viewer, D79) in the emulator, opened from Files: the debug image
+"""The text and hex viewer (apps/viewer, D79) in the emulator, opened from Files: the image
 and a 128 MiB FAT32 card with Text/ holding test/ui/viewer's samples (make.py) and big.log, a
 6 MiB UTF-8 log made here, which the viewer opens, pages and jumps to the end of without
 reading it whole.
@@ -36,6 +36,7 @@ import uidemo  # noqa: E402
 WALK = Path(__file__).resolve().parent / 'viewer.walk'
 CARD_MIB = 128  # FAT32 with 1 KiB clusters needs 65525 of them
 BIG_LINES = 60000
+EDIT_FILE = b'abc\r\n' * 20000
 STATE = r'viewer: [^\n]*\n'
 
 
@@ -61,7 +62,8 @@ def make_card(out):
         for name, data in make.FILES.items():
             (top / name).write_bytes(data())
         (top / 'big.log').write_bytes(big_log())
-        (top / 'welcome.pdf').write_bytes(documents.pdf())
+        (top / 'stream.txt').write_bytes(EDIT_FILE)
+        (top / 'welcome.pdf').write_bytes(documents.pdf(graphics=True))
         with zipfile.ZipFile(top / 'work.zip', 'w', zipfile.ZIP_DEFLATED) as z:
             z.writestr('docs/notes.txt', b'Hello from FW89')
         for p in [top, *top.rglob('*')]:
@@ -73,12 +75,20 @@ class Run(files_test.Run):
     WALK = WALK
 
     def action(self, where, op, arg):
-        if op == 'document':
+        if op in ('pdfviewer', 'archives'):
             for _ in range(30):
-                out = self.cmd('documents state', r'documents: [^\n]*\n', 30) or ''
-                if 'documents: busy' not in out:
+                out = self.cmd(f'{op} state', rf'{op}: [^\n]*\n', 30) or ''
+                if f'{op}: busy' not in out:
                     return arg in out or self.fail(where, f'{out!r} lacks {arg!r}')
             return self.fail(where, 'document still loading')
+        if op == 'edit':
+            data = EDIT_FILE
+            if arg == 'saved':
+                # The first 192 lines occupy 768 bytes in the editor with LF line endings.
+                data = data[:960] + b'a' + data[960:]
+            got = self.cmd('card sum /card/Text/stream.txt', r'card: (sum|FAIL)[^\n]*\n') or ''
+            want = f'card: sum {len(data)} {zlib.crc32(data):08X} us '
+            return want in got or self.fail(where, f'stream.txt: {got}, want {want}')
         if op == 'phone-copy':
             data = b'Hello from FW89'
             got = self.tree('/data/documents/work.zip.out1')
@@ -102,7 +112,7 @@ class Run(files_test.Run):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: viewer-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -113,11 +123,10 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'viewer_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     work = out / f'{name}-test'
     if not a.no_build:
-        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board,
-                    '--debug'])
+        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     flash = work / 'flash.bin'
@@ -125,7 +134,7 @@ def main():
     # (FW89's own java, logs and telephony are listed too until D113).
     data = work / 'data'
     (data / 'documents').mkdir(parents=True)
-    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
                 '--base', Path(base).resolve(), '--data-dir', data, '--out', flash])
     card = work / 'card.img'
     make_card(card)
@@ -144,7 +153,7 @@ def main():
             run.failures.append('no valid ZIP on card')
         else:
             with zipfile.ZipFile(packed) as z:
-                if z.read('welcome.pdf') != documents.pdf():
+                if z.read('welcome.pdf') != documents.pdf(graphics=True):
                     run.failures.append('wrong ZIP contents')
         extracted = work / 'after/Text/work.zip.out1/docs/notes.txt'
         if not extracted.is_file() or extracted.read_bytes() != b'Hello from FW89':

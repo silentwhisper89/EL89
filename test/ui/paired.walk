@@ -3,7 +3,6 @@ cfg noanim=1 hold=1 clock=14:41 date=2026-12-06 lang=en theme=dark build=fixed
 status batt=76 card=1 play=none charging=0 locked=0
 key center
 key hash
-key up
 key center
 expect settings/bluetooth
 key up                       # Last saved device
@@ -12,14 +11,17 @@ expect settings/bt-device
 shot saved
 key down
 key down
+key down
 key center                   # Disable auto-connect
 expect settings/bt-device
 cfg lang=ru
 shot auto-off
-key down
+key up
 key center                   # Audio codec
 shot more
+key up                       # AAC
 key up                       # SBC High
+shot codecs
 key center                   # Save without starting a connection
 expect settings/bt-device
 key center                   # Connect
@@ -27,3 +29,17 @@ expect settings/bluetooth
 wait 2400                    # a saved host must not request a new PIN
 expect settings/bluetooth
 shot headphones
+key up                       # The connected device is above the other saved one
+key up
+key center
+expect settings/bt-device
+shot connected-first
+key soft_right
+expect settings/bluetooth
+shot connected-list
+key up
+key center
+expect settings/bt-device
+shot connected-device-ru
+cfg lang=en
+shot connected-device

@@ -2,7 +2,7 @@
 /*
  * Screen content and overlays (doc/ui/README.md; sdk/README.md).
  *
- * Every screen has the status bar at the top and the softkey bar at the bottom. Between them:
+ * On square panels the status bar is only on the idle screen. Between the visible bars:
  * an optional header (fw89_title) and one body: a list, a text view, an empty state, an editor,
  * a terminal (scrolling output over a command line) or a panel (a free layout of elements, for
  * Now playing, the idle widget, field editors).
@@ -61,11 +61,18 @@ enum fw89_size {
 	FW89_SIZE_COVER_WIDGET, /* in the idle widget */
 	FW89_SIZE_COVER_PLAYER, /* on Now playing */
 	FW89_SIZE_ICON_HERO,
+	FW89_SIZE_ROW_IMAGE, /* a picture in a one-line row (SDK 0.73) */
+	FW89_SIZE_ICON_SMALL, /* a FW89_ICONSIZE_SMALL icon (SDK 0.93) */
 	FW89_SIZE_COUNT,
 };
 
-/* Pixels of a theme size on this phone (132x176 compact or 240x320 regular). */
+/* Pixels on the active panel. FW89_SIZE_STATUS_BAR is the space reserved in apps (0 on
+   square panels). */
 int fw89_ui_size(int size);
+/* Whether the panel is square (130x130): a page has about half the height it has elsewhere. */
+static inline bool fw89_ui_square(void) {
+	return fw89_ui_size(FW89_SIZE_SCREEN_H) == fw89_ui_size(FW89_SIZE_SCREEN_W);
+}
 /* Pixels of a gap (enum fw89_gap). A FW89_EL_CARD box has FW89_GAP_M of padding all around.
    (SDK 0.68) */
 int fw89_ui_gap(int gap);
@@ -110,6 +117,10 @@ enum fw89_row_kind {
 	FW89_ROW_MENU,    /* the main menu: icon tile, label, status line */
 	FW89_ROW_SECTION, /* a caption above a group; never focused */
 	FW89_ROW_SLIDER,  /* label, value and a segment bar */
+	FW89_ROW_DENSE,   /* one line in the caption font, for long technical lists (SDK 0.81) */
+	FW89_ROW_KEY,     /* a key: label, then what a press (sub, or NULL: no such line) and a hold
+	                     (value) do, each after its glyph; kinds -1 only (SDK 0.99) */
+	FW89_ROW_NOTE,    /* a caption (label) as tall as its text; never focused; kinds -1 only (SDK 0.99) */
 };
 
 enum fw89_row_tail {
@@ -128,14 +139,18 @@ enum fw89_row_tail {
 #define FW89_ROW_ACCENT 0x10 /* the leading icon in the accent colour (folders) */
 #define FW89_ROW_IMAGE  0x20 /* the leading icon centred in a picture's square (row.image), so
                                 rows with and without one line up */
+#define FW89_ROW_DIM2   0x40 /* the secondary line greyed out (SDK 0.99) */
+#define FW89_ROW_DIM3   0x80 /* the KEY's hold line greyed out (SDK 0.99) */
 
-#define FW89_STRUCT_V_ROW 1
+/* The firmware's own, cleared for each row: version 2 only added a field. */
+#define FW89_STRUCT_MIN_ROW 1
+#define FW89_STRUCT_V_ROW 2
 struct fw89_row {
 	uint8_t kind;    /* enum fw89_row_kind */
 	uint8_t tail;    /* enum fw89_row_tail */
 	uint8_t flags;   /* FW89_ROW_* */
 	uint16_t icon;   /* leading icon, enum fw89_icon (| FW89_ICON_FILL), or FW89_ICON_NONE */
-	const char *num; /* a leading number instead of the icon ("3"), or NULL */
+	const char *num; /* a leading number ("3"), or NULL; before the icon if there is one (SDK 0.84) */
 	const char *label;
 	const char *sub;   /* secondary line (DOUBLE, MENU), or NULL */
 	const char *value; /* FW89_TAIL_VALUE text, or the SLIDER's value */
@@ -144,10 +159,14 @@ struct fw89_row {
 	uint8_t max;       /* SLIDER: segments */
 	int16_t usage;     /* a usage bar under the text, per mille; -1 for none */
 	/* A leading picture instead of the icon (a game's own icon): image_w x image_h RGB565, at
-	   most fw89_ui_size(FW89_SIZE_COVER_THUMB) a side, centred on a FW89_C_RAISED square of that
-	   size. The pixels must stay until the list is built or refreshed again. NULL for none. */
+	   most fw89_ui_size(FW89_SIZE_COVER_THUMB) a side (in a FW89_ROW_SINGLE row FW89_SIZE_ROW_IMAGE),
+	   centred on a FW89_C_RAISED square of that size. The pixels must stay until the list is built
+	   or refreshed again. NULL for none. */
 	const uint16_t *image;
 	uint16_t image_w, image_h;
+	/* The id of the app the row stands for, or NULL: an icon pack's picture of it is shown in place
+	   of icon. (SDK 0.73) */
+	const char *app;
 };
 
 /* Fills row i; called only for the rows on screen. The row is zeroed with icon = FW89_ICON_NONE
@@ -164,6 +183,9 @@ void fw89_list(fw89_screen *s, unsigned count, int kind, fw89_row_fn row, unsign
 void fw89_list_digits(fw89_screen *s, bool on);
 unsigned fw89_list_focus(fw89_screen *s);
 void fw89_list_set_focus(fw89_screen *s, unsigned focus);
+/* For a list of equal rows that changed: the focused one is number row now, and stays where it is
+   on the screen, as far as the list allows (SDK 0.81). */
+void fw89_list_follow(fw89_screen *s, unsigned row);
 /* Makes the rows on screen again (row is called for them), without building the screen: for a
    row whose content arrived later, such as a picture decoded in the background. */
 void fw89_list_refresh(fw89_screen *s);
@@ -177,8 +199,13 @@ void fw89_list_path(fw89_screen *s, const char *path);
 void fw89_textview(fw89_screen *s, const char *text);
 /* The same for a log: a smaller font, and it opens at its end. (SDK 0.65) */
 void fw89_textview_log(fw89_screen *s, const char *text);
-/* Whether the text view's lines wrap. They do after fw89_textview() and fw89_textview_log(); off,
-   Left and Right scroll sideways. In build, after either; or later, keeping the place. (SDK 0.67) */
+/* Long technical text: the log's font, opened at its start. (SDK 0.81) A line that begins with
+   FW89_TEXT_HEADING is a heading. (SDK 0.95) */
+void fw89_textview_dense(fw89_screen *s, const char *text);
+#define FW89_TEXT_HEADING "\x02"
+/* Whether the text view's lines wrap. They do after each of these calls; off,
+   Left and Right scroll sideways. In build, after one of them; or later, keeping the place. (SDK
+   0.67) */
 void fw89_textview_wrap(fw89_screen *s, bool on);
 /* An empty state: a large icon, a line and a hint. */
 void fw89_empty(fw89_screen *s, uint16_t icon, const char *line, const char *hint);
@@ -209,6 +236,21 @@ enum fw89_text_style {
 	   other scripts don't belong in it. */
 	FW89_TEXT_MONO,
 };
+
+/* One built-in glyph (SDK 0.76). The pixels live in firmware, packed across rows,
+   high bits first, 1 or 4 bits each, 0 transparent to all ones opaque. Place the top left at (pen + x,
+   baseline + y), then move the pen by advance pixels. Ascent is the baseline
+   offset from the line top. No kerning or optional font packages. */
+#define FW89_STRUCT_V_GLYPH 1
+struct fw89_glyph {
+	const uint8_t *pixels;
+	int16_t x, y;
+	uint16_t w, h, advance, ascent, line, bpp;
+};
+
+/* Caption, body and their strong styles. Safe on a worker. False for an unknown
+   style or missing character. Spaces can have an advance without any pixels. */
+bool fw89_text_glyph(int style, uint32_t codepoint, struct fw89_glyph *out);
 
 /* Pixels that len bytes of UTF-8 text take on one line in a style (enum fw89_text_style), as a
    text element draws it (SDK 0.29). */
@@ -254,6 +296,9 @@ enum fw89_icon_size {
 /* Small keypad and calendar cells. Compact text gets an accent background with FW89_C_ON_ACCENT. */
 #define FW89_EL_COMPACT 0x400
 #define FW89_EL_FIELD   0x800 /* boxes: focused input surface with an accent outline */
+/* Boxes: the screen's background, see-through, for a box placed over a picture; with
+   FW89_EL_CARD, a card of it. (SDK 0.93) */
+#define FW89_EL_GLASS   0x1000
 
 /* Makes the body a panel: a column with the screen's padding and gap (enum fw89_gap) between its
    elements, which start at the left. Returns FW89_EL_ROOT. */
@@ -278,6 +323,10 @@ fw89_el fw89_el_bar(
 
 /* A box's width in pixels, its padding included; 0 for as wide as its elements. (SDK 0.68) */
 void fw89_el_set_width(fw89_screen *s, fw89_el el, int width);
+/* In build, after adding el: takes it out of its box's layout and puts it at x, y inside the box,
+   w x h pixels (0: as large as what it holds). What is added after it is drawn over it. (SDK
+   0.93) */
+void fw89_el_place(fw89_screen *s, fw89_el el, int x, int y, int w, int h);
 /* The most lines of a FW89_EL_WRAP text; 0 for as many as it takes. (SDK 0.68) */
 void fw89_el_set_lines(fw89_screen *s, fw89_el el, unsigned lines);
 
@@ -298,7 +347,7 @@ void fw89_el_refresh_area(fw89_screen *s, fw89_el el, int x, int y, int w, int h
 struct fw89_editor_def {
 	const char *title;
 	const char *text; /* initial text */
-	const char *ext;  /* kept and shown dimmed after the text ("" for none); not editable */
+	const char *ext;  /* a file name's end, editable too: the cursor starts before it; "" for none */
 	unsigned max;     /* characters, extension included (255 for FAT long names) */
 	bool fat_name;    /* leave out \ / : * ? " < > | */
 	/* Left softkey or Centre, with the text and the extension. Return true to close the editor,
@@ -309,7 +358,7 @@ struct fw89_editor_def {
 	int (*count)(const char *text, unsigned *used, unsigned *limit);
 };
 
-/* Optional old-editor features. Pass NULL for the current behaviour. (SDK 0.71) */
+/* Optional old-editor features. Pass NULL for the current behaviour. (EL89 SDK 0.71) */
 #define FW89_STRUCT_V_EDITOR_EXT 1
 struct fw89_editor_ext {
 	bool multiline; /* full-height field; Up/Down move between lines */
@@ -324,7 +373,7 @@ struct fw89_editor_ext {
 
 /* The multi-tap editor as a screen of its own (doc/ui/README.md, "Multi-tap editor"). */
 fw89_screen *fw89_editor_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
-/* Insert text at the cursor of the editor shown by s. (SDK 0.70) */
+/* Insert text at the cursor of the editor shown by s. (EL89 SDK 0.70) */
 void fw89_editor_insert(fw89_screen *s, const char *text);
 
 /* Copy UTF-8 text to the volatile prose clipboard. */
@@ -337,13 +386,22 @@ fw89_screen *fw89_prose_push(fw89_app *app, const struct fw89_editor_def *def, v
    (SDK 0.68) */
 fw89_screen *fw89_secret_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
 
-/* The same editors with optional old-editor features. ext may be NULL. (SDK 0.71) */
+/* The same editors with optional old-editor features. ext may be NULL. (EL89 SDK 0.71) */
 fw89_screen *fw89_editor_push_ex(fw89_app *app, const struct fw89_editor_def *def,
         const struct fw89_editor_ext *ext, void *ctx);
 fw89_screen *fw89_prose_push_ex(fw89_app *app, const struct fw89_editor_def *def,
         const struct fw89_editor_ext *ext, void *ctx);
 fw89_screen *fw89_secret_push_ex(fw89_app *app, const struct fw89_editor_def *def,
         const struct fw89_editor_ext *ext, void *ctx);
+/* Like fw89_editor_push for a phone number: digits, "+", "*" and "#" only, and a held 0 at the
+   start is "+", as in the dialler. In a field of FW89_NUMBER_MAX characters or more a held 0 further on
+   is "p", a pause before tones (fw89_number_dialled(); SDK 0.88). (SDK 0.73) */
+fw89_screen *fw89_number_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
+/* Like fw89_editor_push for a person's name: every word starts with a capital. (SDK 0.85) */
+fw89_screen *fw89_name_push(fw89_app *app, const struct fw89_editor_def *def, void *ctx);
+/* What is typed so far in one of these editors, for keeping it when the app goes to the
+   background; the word being typed ends. -ENOSPC when buf is too small. (SDK 0.73) */
+int fw89_editor_text(fw89_screen *s, char *buf, size_t len);
 
 /* --- Folder and file picker (SDK 0.55) ---------------------------------------------------- */
 
@@ -415,7 +473,9 @@ const char *fw89_console_at(unsigned index);
 
 /* --- Overlays ----------------------------------------------------------------------------- */
 
-/* An options sheet at the bottom; chosen gets the index, or -1 when closed. */
+/* An options sheet at the bottom; chosen gets the index, or -1 when closed.
+ * A tab separates a command label from its key legends ("Name\t4\t~5" for
+ * press 4 or hold 5). A row can supply the same tab-prefixed legend in num. */
 void fw89_sheet(fw89_screen *s, const char *title, const char *const *items, unsigned count,
         unsigned focus, void (*chosen)(fw89_screen *s, int index));
 
@@ -439,7 +499,8 @@ struct fw89_dialog {
 };
 void fw89_dialog_show(fw89_screen *s, const struct fw89_dialog *d);
 
-/* A progress dialog with a Cancel softkey; cancelled is called if the user cancels. */
+/* A progress dialog with a Cancel softkey; cancelled is called if the user cancels. NULL for work
+   that goes on: the softkey says Hide. */
 void fw89_progress_show(
         fw89_screen *s, uint16_t icon, const char *title, void (*cancelled)(fw89_screen *s));
 /* item: the file being worked on; counts: "2 of 3"; bytes: "15.2 MB / 34.9 MB". */

@@ -72,8 +72,12 @@ class S66Shell(Base):
         self.assertEqual(table.count('.panel = FW89_PANEL_LH15KAH2'), 3)
         self.assertEqual(table.count('.panel = FW89_PANEL_L2F50250'), 1)
         self.assertEqual(table.count('.panel = FW89_PANEL_S6B33B2'), 1)
-        self.assertEqual(table.count('.panel_width = 130, .panel_height = 130'), 4)
-        self.assertEqual(table.count('[FW89_ROLE_VOLUME_UP]'), 8)
+        self.assertEqual(table.count('.eefull = 0xa0220000'), 10)
+        self.assertEqual(table.count('.eefull = 0xa1fc0000'), 6)
+        self.assertEqual(table.count('[FW89_ROLE_VOLUME_UP] = FW89_KEY_'), 8)
+        # The CX75, M75 and CF75: the volume keys with their stock's codes (R65_SIDE_KEYS).
+        self.assertEqual(table.count('[FW89_ROLE_VOLUME_UP] = FW89_KEY_CAMERA'), 3)
+        self.assertEqual(table.count('[FW89_ROLE_VOLUME_DOWN] = FW89_KEY_PLAY_PAUSE'), 3)
         self.assertEqual(table.count('[FW89_ROLE_CENTER]'), 16)
         for name in ('s66', 's65', 'cx65', 'cx70', 'm65', 'c75', 'me75', 'cx75', 'm75', 'sk65', 'c65',
                      'c72', 'cf75', 'sl65', 'sp65', 'c6v'):
@@ -86,16 +90,25 @@ class S66Shell(Base):
         header = (self.dir / 'board.h').read_text()
         table = (self.dir / 'board.c').read_text()
         self.assertRegex(header, r'FW89_IMAGE_BOARDS +16')
-        for name in ('s66', 's65', 'sp65'):
-            self.assertIn(f'.name = "{name}"', table)
+        for name in ('s66', 's65', 'sp65', 'cx75', 'm75'):
+            self.assertIn(f'.card_bridge = &{name}_card_bridge', table)
         self.assertEqual(table.count('.phone = FW89_PHONE_'), 16)
         self.assertRegex(header, r'FW89_SGOLD_MAPS +5')
         self.assertIn('{"FFS", 2, 2048, {{0xa1600000u, 0xa1d00000u}, {0xa2020000u, 0xa4000000u}}}', table)
-        self.assertEqual(table.count('.has_card = true'), 3)
-        self.assertEqual(table.count('.card_mmc_only = true'), 3)
+        self.assertEqual(table.count('.has_card = true'), 5)
+        self.assertEqual(table.count('.card_mmc_only = true'), 5)
         self.assertIn('CONFIG_FW89_HAVE_CARD=y', (self.dir / 'defconfig.fragment').read_text())
         boardgen.r65_files(self.dir, shell=True)
         self.assertNotIn('.has_card = true', (self.dir / 'board.c').read_text())
+
+    def test_sliders(self):
+        # doc/hw/sl65-slider.md facts 2-8. The SK65's switches are its turning keyboard's.
+        boardgen.r65_files(self.dir, shell=True)
+        table = (self.dir / 'board.c').read_text()
+        self.assertIn('sl65_slider[] = {18, 6};', table)
+        self.assertEqual(table.count('.slider = true'), 1)
+        self.assertRegex(table, r'sl65_slider, \.slider_gpios = 2, \.slider = true,')
+        self.assertEqual(table.count('.slider_debounce_ms'), table.count('sk65_slider, .slider_gpios'))
 
     def test_sk65_layouts(self):
         board = boardgen.r65_board('sk65')
@@ -151,7 +164,7 @@ class Overlay(Base):
                              f'siemens-{board}')
 
     def test_stock_ffs(self):
-        """The volumes a RAM boot writes (D38 amended 2026-12-11): only whole erase blocks of the
+        """The volumes a RAM boot writes (D38): only whole erase blocks of the
         data region, no two the same or overlapping."""
         v = overlay.load('test', self.overlay('el71'), boardgen.DEFAULT_HWDB).stock_ffs
         self.assertEqual([(x['name'], x['start'], x['size']) for x in v],
@@ -181,7 +194,7 @@ class Overlay(Base):
              (r'^start = 0xA1000000\nsize = 0x800000', 'start = 0xA1020000\nsize = 0x7E0000')),
             ('region "apps_low" isn\'t aligned to the 0x20000 erase block', 's75',
              (r'^start = 0xA0800000\nsize = 0x800000', 'start = 0xA0800000\nsize = 0x7F0000'),
-             (r'^start = 0xA1000000\nsize = 0x2FA0000', 'start = 0xA0FF0000\nsize = 0x2FB0000')),
+             (r'^start = 0xA1000000\nsize = 0x800000', 'start = 0xA0FF0000\nsize = 0x810000')),
             ('the flash map ends at A3FC0000', 'el71',
              (r'^\[\[flash.region\]\]\nname = "EXIT"\nkind = "spare"\nstart = 0xA3FC0000\n'
               r'size = 0x40000\n', '')),
@@ -209,10 +222,17 @@ class Overlay(Base):
              (r'^start = 0xA1000000\nsize = 0x800000', 'start = 0xA1000000\nsize = 0x1800000'),
              (r'^start = 0xA1800000\nsize = 0x2740000', 'start = 0xA2800000\nsize = 0x1740000')),
             ('unknown kind "ffs"', 'el71', (r'^kind = "data"', 'kind = "ffs"')),
+            ('apps_min and apps_max must be erase block addresses', 'el71',
+             (r'^apps_max = 0xA2000000', 'apps_max = 0xA2020000')),
+            ('must lie around the start of the data region', 'el71',
+             (r'^apps_max = 0xA2000000', 'apps_max = 0xA1000000')),
+            ('must lie around the start of the data region', 's75',
+             (r'^apps_min = 0xA1000000', 'apps_min = 0xA0800000')),
+            ('"flash.apps_min" must be an integer', 's75', (r'^apps_min = 0xA1000000\n', '')),
             ('the fw region must start at A0080000', 'el71',
              (r'^start = 0xA0040000\nsize = 0x40000', 'start = 0xA0040000\nsize = 0x80000'),
              (r'^start = 0xA0080000\nsize = 0x780000', 'start = 0xA00C0000\nsize = 0x740000')),
-            ('[flash] block 0x20000 isn\'t the flash chips\' erase block (0x40000)', 'el71',
+            ('[flash] block 0x20000 isn\'t a multiple of the flash chips\' erase block (0x40000)', 'el71',
              (r'^block = 0x40000', 'block = 0x20000')),
             ('[flash] size 0x2000000 isn\'t the size of the bsp\'s flash chips (0x4000000)', 'el71',
              (r'^size = 0x4000000', 'size = 0x2000000')),
@@ -224,8 +244,11 @@ class Overlay(Base):
                 self.refused(message, board, *edits)
 
     def test_roles(self):
-        self.refused('key role "keys.app_switcher" is missing', 'el71',
-                     (r'^app_switcher = .*\n', ''))
+        self.refused('key role "keys.volume_up" is missing', 'el71', (r'^volume_up = .*\n', ''))
+        self.refused("key_names.music = 'gramophone' is unknown", 'el71',
+                     (r'^music = "voice_memo"', 'music = "gramophone"'))
+        self.refused('key_names.music: the board has no such key role', 's68',
+                     (r'^\[key_names\]\n', '[key_names]\nmusic = "music"\n'))
         self.refused('keys.app_switcher = "OPERATOR": the board has no such key', 'el71',
                      (r'^app_switcher = "BROWSER"', 'app_switcher = "OPERATOR"'))
         self.refused('keys.app_switcher = "PTT": the board has no such key', 's75',
@@ -244,12 +267,16 @@ class Overlay(Base):
                      (r'^driver = "jbt6k71"', 'driver = "ssd1286"'))
         self.refused('panel.driver "st7735" is unknown', 'el71',
                      (r'^driver = "jbt6k71"', 'driver = "st7735"'))
-        self.refused('panel.width = 176 but the bsp\'s LCD0 has 240', 'el71',
-                     (r'^backlight = "pmic"', 'backlight = "pmic"\nwidth = 176'))
-        self.refused('panel.width is needed', 's75', (r'^width = 132.*\n', ''))
+        self.refused('panel.driver "ssd1286" isn\'t the bsp board\'s LCD0 type "pcf8882"', 's75',
+                     (r'^other_drivers = .*\n', ''))
+        self.refused('"panel.other_drivers" must be a list of drivers', 's75',
+                     (r'^other_drivers = .*', 'other_drivers = ["st7735"]'))
+        self.refused('panel.rotation = 90 but the bsp\'s LCD0 has 180', 'el71',
+                     (r'^backlight = "pmic"', 'backlight = "pmic"\nrotation = 90'))
+        self.refused('"panel.width" must be an integer', 's75', (r'^width = 132.*\n', ''))
         self.refused('panel.backlight "pwm" is unknown', 'el71',
                      (r'^backlight = "pmic"', 'backlight = "pwm"'))
-        self.refused('dsp.mask 0x0800 isn\'t the bsp board\'s DSP rom_version 0x0801', 'el71',
+        self.refused('dsp.mask 0x0800 isn\'t the bsp board\'s DSP ROM version 0x0801', 'el71',
                      (r'^mask = 0x0801', 'mask = 0x0800'))
         self.refused('adc.battery: M_2 is a resistor, not a resistor_divider', 'el71',
                      (r'^battery = "M_1"', 'battery = "M_2"'))
@@ -296,6 +323,13 @@ class Overlay(Base):
         self.refused('"charging.charge_control_write" = "bits" must be one of clear_set, value', 's75',
                      ('charge_control_write = "value"', 'charge_control_write = "bits"'))
         self.refused('"charging.enabled" must be true or false', 's68', ('enabled = true', 'enabled = 1'))
+        # What the W2182 phones and the S75's radio differ in (doc/hw/board-c81.md).
+        self.refused('"sleep.wake_external" must be true or false', 's75',
+                     ('wake_external = true', 'wake_external = 1'))
+        self.refused('unknown key "usb.clk48m"', 'c81', ('clk48m_div2 = true', 'clk48m = true'))
+        self.refused('"radio.tx" must be one of s75', 'c81', (r'^tx = "s75"', 'tx = "s68"'))
+        self.refused('"light.interlock" = "none", but bsp board siemens-c81 has a W2182', 'c81',
+                     (r'^interlock = .*\n', ''))
         self.refused('must rise in mV and fall in used capacity', 'el71',
                      (r'\[3590, 970\]', '[3390, 970]'))
         self.refused('battery.curve[1] = [3590, 1001] is out of range', 's75',
@@ -322,10 +356,10 @@ class Cli(Base):
         return status, out.getvalue(), err.getvalue()
 
     def test_error_exit(self):
-        boards = self.overlay('el71', (r'^app_switcher = .*\n', ''))
+        boards = self.overlay('el71', (r'^volume_up = .*\n', ''))
         status, _, err = self.run_main('--board', 'test', '--boards', str(boards), '--check')
         self.assertEqual(status, 1)
-        self.assertRegex(err, r'^boardgen: error: .*test\.toml: key role "keys\.app_switcher" '
+        self.assertRegex(err, r'^boardgen: error: .*test\.toml: key role "keys\.volume_up" '
                               r'is missing\n$')
 
     def test_check_writes_nothing(self):
@@ -362,7 +396,7 @@ class BspReader(Base):
 
     def test_extends_chain(self):
         data = self.write_bsp({
-            'include/base.toml': '[board]\ncpu.type = "pmb8876"\n[x]\na = 1\nb = 1\n',
+            'include/base.toml': '[board]\nplatform = "siemens"\n[x]\na = 1\nb = 1\n',
             'mid.toml': '[board]\nextends = "include/base.toml"\n[x]\nb = 2\n',
             'top.toml': '[board]\nextends = "mid.toml"\nmodel = "T"\n[x]\nc = 3\n',
         })
@@ -373,7 +407,7 @@ class BspReader(Base):
     def test_mixins(self):
         # Each file's mixins merge after its base and before the file itself (BoardMetadata.pm).
         data = self.write_bsp({
-            'include/base.toml': '[board]\ncpu.type = "pmb8876"\n[x]\na = 1\nb = 1\n',
+            'include/base.toml': '[board]\nplatform = "siemens"\n[x]\na = 1\nb = 1\n',
             'include/mixins/m.toml': '[x]\nb = 2\nc = 2\n',
             'top.toml': '[board]\nextends = "include/base.toml"\nmixins = ["include/mixins/m.toml"]\n'
                         '[x]\nc = 3\n',

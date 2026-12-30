@@ -11,6 +11,8 @@
 
 #include <fw89/fw89.h>
 
+#include "ui/size.h"
+
 #define PATH_MAX_PICK 256
 
 enum {
@@ -35,6 +37,7 @@ struct pick {
 	struct item *items;     /* its sub-folders, then its files when they are chosen */
 	unsigned nitems;
 	char focus[256]; /* a sub-folder to focus at the next build */
+	int sub, card;   /* the card's events, its last state */
 };
 
 static struct pick *pick_of(fw89_screen *s) {
@@ -59,8 +62,6 @@ static bool drive_ready(int d) {
 }
 
 static const char *drive_name(int d) {
-	if (FW89_DATA_VOLATILE && d == DRIVE_PHONE)
-		return fw89_tr("files.ram");
 	return fw89_tr(d == DRIVE_CARD ? "files.card" : "files.phone");
 }
 
@@ -156,16 +157,9 @@ static void drive_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	uint64_t avail, total;
 	r->icon = d == DRIVE_CARD ? FW89_ICON_SIM_CARD : FW89_ICON_DEVICE_MOBILE;
 	r->label = drive_name(d);
-	if (!(FW89_DATA_VOLATILE && d == DRIVE_PHONE) &&
-	        fw89_fs_space(roots[d], &avail, &total, NULL)) {
-		char size[32], *sub = subs[d];
-		fw89_format_size(size, sizeof(size), avail);
-		const char *t = fw89_tr("ui.free"), *at = strstr(t, "{size}");
-		if (at)
-			snprintf(sub, sizeof(subs[d]), "%.*s%s%s", (int)(at - t), t, size, at + 6);
-		else
-			snprintf(sub, sizeof(subs[d]), "%s", size);
-		r->sub = sub;
+	if (fw89_fs_space(roots[d], &avail, &total, NULL)) {
+		ui_free_text(subs[d], sizeof(subs[d]), avail);
+		r->sub = subs[d];
 	}
 }
 
@@ -286,7 +280,7 @@ static bool name_done(fw89_screen *e, const char *text, const char **why) {
 		*why = fw89_tr("files.name_bad");
 		return false;
 	}
-	if (drive_of(p->at) == DRIVE_PHONE && strlen(name) > FW89_NAME_MAX_DATA) {
+	if (drive_of(p->at) == DRIVE_PHONE && fw89_name_units(name) > FW89_NAME_MAX_DATA) {
 		*why = fw89_tr("files.name_long");
 		return false;
 	}
@@ -387,8 +381,23 @@ static const char *where(fw89_screen *s) {
 	return pick_of(s)->title;
 }
 
+static void on_card(const struct fw89_event *ev, void *ctx) {
+	fw89_screen *s = ctx;
+	struct pick *p = pick_of(s);
+	if (ev->u.card.state == p->card)
+		return;
+	p->card = ev->u.card.state;
+	if (p->at[0] && drive_of(p->at) != DRIVE_CARD)
+		return;
+	unsigned row = fw89_list_focus(s);
+	if (p->at[0] && row >= first_item(p) && row - first_item(p) < p->nitems)
+		snprintf(p->focus, sizeof(p->focus), "%s", p->items[row - first_item(p)].name);
+	fw89_screen_rebuild(s);
+}
+
 static void destroy(fw89_screen *s) {
 	struct pick *p = pick_of(s);
+	fw89_unsubscribe(p->sub);
 	free_items(p);
 	free(p);
 }
@@ -415,9 +424,14 @@ static fw89_screen *push(fw89_app *app, const struct fw89_folder_pick *def, void
 	p->ctx = ctx;
 	if (def->start && drive_of(def->start) >= 0)
 		snprintf(p->at, sizeof(p->at), "%s", def->start);
+	struct fw89_status st;
+	fw89_status_get(&st);
+	p->card = st.card;
 	fw89_screen *s = fw89_screen_push(app, &pick_def, p);
 	if (!s)
 		free(p);
+	else
+		p->sub = fw89_subscribe(app, FW89_EV_MASK(FW89_EV_CARD), on_card, s);
 	return s;
 }
 

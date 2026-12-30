@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,12 +26,24 @@ static bool preferences_path(char out[128]) {
 	return !fw89_fs_app_path("calculator", "prefs", out, 128);
 }
 
+/* The line's end is written last. One that can't be read is kept. */
+static bool complete(const char *tmp, void *ctx) {
+	(void)ctx;
+	char data[96];
+	int fd = open(tmp, O_RDONLY);
+	if (fd < 0)
+		return true;
+	ssize_t n = read(fd, data, sizeof(data));
+	close(fd);
+	return n < 0 || (n > 0 && data[n - 1] == '\n');
+}
+
 static void read_preferences(char data[96]) {
 	char path[128];
 	*data = 0;
 	if (!preferences_path(path))
 		return;
-	int fd = fw89_fs_open(path, NULL, NULL);
+	int fd = fw89_fs_open(path, complete, NULL);
 	if (fd < 0)
 		return;
 	ssize_t n = read(fd, data, 95);
@@ -67,10 +80,15 @@ static void build(fw89_screen *s) {
 	fw89_title(s, fw89_tr("calculator.name"));
 	fw89_title_pill(s, c.memory_valid ? "M" : NULL);
 	fw89_softkeys(s, fw89_tr("ui.options"), FW89_ICON_CHECK, fw89_tr("tools.calc_delete"));
-	fw89_el root = fw89_panel(s, FW89_GAP_XS);
+	bool square = fw89_ui_square();
+	if (square)
+		fw89_screen_style(s, FW89_SCREEN_NO_PAD);
+	fw89_el root = fw89_panel(s, square && extended ? FW89_GAP_0 : FW89_GAP_XS);
 	fw89_el display =
 	        fw89_el_box(s, root, FW89_EL_CARD | FW89_EL_FILL | FW89_EL_COMPACT, FW89_GAP_0);
-	for (int i = fw89_ui_size(FW89_SIZE_SCREEN_W) >= 240 ? 1 : 0; i >= 0; --i)
+	bool full = fw89_ui_size(FW89_SIZE_SCREEN_W) >= 240;
+	int history = full ? 2 : square && extended ? 0 : 1;
+	for (int i = history - 1; i >= 0; --i)
 		fw89_el_text(s, display, FW89_EL_END | FW89_EL_DATA, FW89_TEXT_CAPTION, FW89_C_TEXT2,
 		        c.history[i][0] ? c.history[i] : " ");
 	char pending[CALC_NUMBER + 12] = " ";
@@ -82,7 +100,6 @@ static void build(fw89_screen *s) {
 	fw89_el_text(s, display, FW89_EL_END, FW89_TEXT_CAPTION, FW89_C_ACCENT, pending);
 	const char *value = c.error ? fw89_tr(errors[c.error]) : c.input;
 	size_t len = strlen(value);
-	bool full = fw89_ui_size(FW89_SIZE_SCREEN_W) >= 240;
 	int style = c.error                   ? FW89_TEXT_BODY_STRONG
 	            : len <= (full ? 12 : 7)  ? FW89_TEXT_HEADLINE
 	            : len <= (full ? 17 : 10) ? FW89_TEXT_TITLE
@@ -277,5 +294,5 @@ static int create(fw89_app *app) {
 }
 const struct fw89_app_def fw89_app_calculator = {.id = "calculator",
         .name = "calculator.name",
-        .icon = FW89_ICON_KEYBOARD,
+        .icon = FW89_ICON_CALCULATOR,
         .create = create};

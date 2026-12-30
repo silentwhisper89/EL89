@@ -1,191 +1,81 @@
-# EL89
+# FW89
 
-EL89 is an early-style EL71 interface and content system on the **FW89 / 7cmOS** base. It keeps
-the stock desktop feel of the first EL89 builds, adds external content packs and restores a
-real typography screen.
+FW89 is an open-source replacement firmware for Siemens and BenQ-Siemens phones built on the
+Infineon PMB887x basebands (ARM926EJ-S). It replaces the stock firmware in the phone's firmware
+slot and keeps the stock bootcore. It has a phone shell with calls and messages, a music and video
+player, a file manager, Java games, a web browser, Bluetooth and small utilities, on NuttX, LVGL
+and the Osmocom GSM stack.
 
-The current source tree is **API 0.86 / firmware 0.87.0** (369 SDK functions). The EL71 image
-is 6 553 948 bytes (83.3 % of the firmware region). The three old applications
-(NatICQ, FasoleyRadio and Telegram) are separate `.pkg89` packages and are **not** part of
-this repository; they are distributed by the project author. The 0.85 Telegram package adds a
-**Storage** screen; its cache and downloads can each be put on phone memory or the memory
-card.
+## Phones
 
-0.87.0 adds the focused-pack preview under the icon lists, dedicated **System icons** and
-**Icon set** list screens, pack information/options, opening a `.7cicons` file from Files, and
-the **icons** package: the nine free packs are files of a preinstalled `.pkg89` instead of
-firmware tables, and the image pins its library to reload after a store write. Public API 0.86
-adds `fw89_icon_theme_preview`, the pack details/export calls and built-in detection (369
-functions).
-
-0.86.2 takes a focused batch of newer FW89 updates: the App Store sends the phone's SDK
-version and receives the newest compatible version of each app, the package builder writes
-optional `sdk-min`/`sdk-max` limits, the Save dialog shows the folder, a DNS failure says
-"No such host", and a screenshot preview opens only once the store is in front. The updater
-program is now stored compressed in the image and inflated into RAM when an update starts.
-
-0.86.1 completes the 7cmOS `.7cscheme` manager: user schemes are trialled for 15 s and kept
-only on confirmation, a new version of the scheme in use replaces its file only on Keep,
-**Export theme** writes the original file, **Theme information** shows the metadata and
-unknown/low-contrast warnings, and **Reset settings** returns to FW89 while keeping installed
-themes. The 0.86.0 features remain: FW89's `.upd89` firmware updater and App Store, plus
-7cmOS-compatible `.7cicons` application icon packs with focus animations and four free
-built-in packs.
-
-See [EL89.md](EL89.md) for the fork notes and API history, and
-[HANDOVER.md](HANDOVER.md) for the current development handover.
-
-## Screenshots
-
-All pictures are from the emulator. The menu pictures use the legacy menu packs; the status
-bar in them uses the Siemens SX1 pack. The Sky picture is an example user theme from an
-external `.sdt`; the theme pack itself is not part of this repository.
-
-| | | |
-|---|---|---|
-| ![S40v3 home](doc/screenshots/home.png)<br>S40v3 home | ![Classic menu pack](doc/screenshots/menu-classic.png)<br>Classic menu + SX1 status | ![Siemens SGOLD2 menu pack](doc/screenshots/menu-siemens.png)<br>Siemens SGOLD2 menu + SX1 status |
-| ![Example theme pack](doc/screenshots/theme-sky.png)<br>Example `.el89theme` user theme | ![Typography](doc/screenshots/typography.png)<br>Typography: hinting choices | ![Icon packs](doc/screenshots/icon-packs.png)<br>Menu icon packs: S40v3, Classic, Siemens |
-
-## What is in the base
-
-- Early EL89 relief/panel style, the 7cmOS main menu/launcher, built-in schemes.
-- Firmware updates and App Store: FW89's `.upd89` updater installs updates from Files or from
-  the App Store's System updates. Open **App store** from the Apps left softkey or from
-  **Extras → App store**; its catalog offers the newest version of each app that runs on the
-  phone's SDK, with search, package downloads/installs and system updates.
-- The base's preinstalled **icons** package carries the free 7cmOS-compatible `.7cicons` packs
-  from Tango, Fluent Emoji, Lucide and Pixelarticons, in the application, system and status-bar
-  groups each set has (see `assets/icons/packs/README.md`). The package is one of the image's
-  default packages; its `icons` library is pinned so installing or updating it reloads the packs.
-  More `.7cicons` packs can be installed from the card with the existing icon-pack actions; an
-  application pack's animation frames play when a launcher icon gets focus. A pack's `fallback`
-  names another installed pack of its group or a 7cmOS `builtin.*` id for FW89's own icons; icons
-  the pack lacks come from that chain, then from S40v3 or the system glyph. The image's own pack
-  ids can't be replaced or deleted by a file. Each pack list shows a preview of the focused pack's
-  icons, including those supplied by its fallback chain; the System icons and Icon set groups are
-  list screens. **Options** shows pack information and exports or deletes a user pack, and a
-  `.7cicons` file opened in Files starts the same installer. The other legacy sets are installable
-  `.el89icons`
-  packs, generated by `tools/el89icons/build-legacy.py` from the retained source artwork:
-  - menu: Classic and Siemens SGOLD2 (12 slots, 40×40 and 28×28 RGB565A8);
-  - status bar: Siemens SX1, Nokia Classic, Sony Ericsson Classic, 7cmOS Legacy and
-    Siemens SGOLD2 (2 themes × 5 signal levels, 2 themes × 3 battery colours × 11 levels).
-- `.el89icons` packs use the existing menu/status keys; `.7cicons` packs use 7cmOS keys
-  (`app.*`, `system.<name>`, `status.<name>`), with S40v3 (applications) or the system
-  glyph/legacy status art as the final fallback.
-- A separate **Typography** screen: text size, main font, title font, clock font, animations,
-  grayscale/monochrome smoothing and real TrueType hinting (Off/Light/Normal/Full).
-- TTF families are no longer embedded in the firmware. They are installed as `.el89font`
-  packs into `/data/Fonts`; the built-in bitmap fonts remain the fallback.
-- Siemens `.sdt` themes can be converted to `.el89theme` packs: palette, wallpaper, app body,
-  header, status bar, softkey bar and selection backgrounds. The converter is in
-  `tools/el89theme/`; the runtime loads packs from `/data/Themes` and `/card/Themes`.
-- `.7cscheme` colour schemes can be imported, trialled for 15 s and kept only with **Keep**;
-  timeout, Cancel or END returns to the previous scheme. A new version of the scheme in use
-  is held in RAM and replaces its file only on Keep. The Theme screen also has **Export
-  theme** (the original file, unknown tokens included), **Theme information** (author,
-  version, licence, variants, parent, unknown tokens and a low-contrast warning) and **Delete
-  theme**; **Reset settings** returns to FW89 and keeps installed themes. The Theme list
-  shows only the variants a `.7cscheme` defines. The full 7cmOS token vocabulary (19 roots
-  plus 178 semantic tokens) is resolved; component tokens drive the header, status bar, soft
-  bar, list, menu, dialog and input widgets. See [doc/ui/themes.md](doc/ui/themes.md).
-- Theme packs install to either phone memory or the memory card. The **Delete theme** row
-  removes an installed user theme and its files, or a standalone `.7cscheme` file. Installed
-  copies in `/data` take precedence over a same-id file on the card.
-- Converted theme packs are fixed styles: the Theme list shows each pack once, and focus
-  text on its selection bar is chosen black or white from that image. Standalone `.7cscheme`
-  files with only one variant show one row.
-
-## App Store and firmware updates
-
-The built-in App Store opens from the Apps app's left softkey or from **Extras → App store**.
-It provides **Browse apps**, **Search** and **System updates**, downloads screenshots and
-packages, and installs `.pkg89` applications. The catalog host is
-`https://fw89-store.siepatch.dev`; it could not be reached from the development environment
-during this release (see [HANDOVER.md](HANDOVER.md)). The catalog protocol and download
-behaviour are described in [doc/market.md](doc/market.md).
-
-Firmware updates are `.upd89` files: open one in **Files** and choose Install, or use the App
-Store's **System updates** channel. The phone checks the file and restarts into the updater;
-the update writes the firmware and restarts again, keeping the installed applications. The
-format and the updater are documented in [doc/updates.md](doc/updates.md).
-
-## Installing content
-
-| Pack | Install | Where it appears |
+| Phones | Kit image | State |
 | --- | --- | --- |
-| `.el89icons` (menu) | Settings → Display → Icons, or Main menu → Options → Settings → Menu icon pack | Icons / Menu icon pack |
-| `.el89icons` (status bar) | Settings → Display → Status bar → Icon set → Install icon pack | Icon set |
-| `.7cicons` (application icons) | Settings → Display → Icons, or Main menu → Options → Settings → Menu icon pack → Install icon pack | Icons / Menu icon pack |
-| `.7cicons` (system icons) | Settings → Display → Icons → System icons → Install icon pack | System icons |
-| `.7cicons` (status icons) | Settings → Display → Status bar → Icon set → Install icon pack | Icon set |
-| `.el89font` | Settings → Display → Typography → Font → Install font pack | Font family list |
-| `.7cscheme` | Settings → Display → Theme → Import theme | Theme list (15 s trial; Keep) |
-| `.el89theme` | Settings → Display → Theme → Install theme pack (Phone memory / Memory card) | Theme list |
+| EL71, E71 | `sgold2-240x320` | the full feature set; both have run on real phones |
+| S75, S68, C81 | `sgold2-132x176` | the full feature set but for taking pictures on the S75 and C81 (the S68 has no camera); the S75 and S68 have run on real phones, the C81 only in the emulator |
+| S66, S65, CX70 and other phones with the PMB8875 ([list](doc/sgold-port.md#phones)) | `sgold` | telephony, Bluetooth, USB and the camera included, with [some gaps](doc/sgold-parity.md); the S66 and CX70 have started on real phones, the others only in the emulator |
 
-A `.7cicons` file can also be opened in **Files**: Settings shows its details and installs and
-selects it. The pack lists have **Options** for a pack's information and for exporting or
-deleting a user pack.
+One image serves every phone in its row: FW89 detects the phone at startup.
 
-The menu and status packs have separate ids and separate in-memory caches. Font packs install
-the seven TTF files under `/data/Fonts`. Theme packs extract to `/data/Themes/<user-id>/` or
-`/card/Themes/<user-id>/`; the regular user-theme list picks them up. The Theme screen's
-Delete theme row removes an installed pack directory or a standalone `.7cscheme` file;
-Export theme and Theme information are in the same screen. The first-party `.el89icons` and font packs are in
-[`content/`](content/README.md); the free `.7cicons` packs and their licences are in
-[`assets/icons/packs/`](assets/icons/packs/README.md). `.7cicons` packs install to
-`/data/Icons7`; the base's default `icons` package carries the free packs at `/app/share/icons`,
-and a firmware-only update still uses old `/data/Icons7` copies of their ids. Siemens `.sdt`
-themes and converted theme packs remain user-supplied (the converter is in `tools/el89theme/`).
+**FW89 is experimental.** It is developed and accepted in the
+[pmb887x-emu](https://github.com/Azq2/pmb887x-emu) emulator, and much of it is unverified on real
+phones. Read [doc/install.md](doc/install.md) before trying it on one, and keep a full backup of its
+flash. Charging in particular has an
+[open issue](doc/hw/charging-overvoltage.md).
 
-## Tools
+The [FW89-stock-resources](https://github.com/siemens-mobile-hacks/FW89-stock-resources)
+submodule supplies verified vendor resources for every shared image. A stock backup, if
+provided, takes precedence for its model. Build all shared install and update files without
+a phone backup using
+`tools/docker-kit.sh --kit ../my-kit` or, with the native toolchain,
+`tools/kit.py --kit ../my-kit --flasher-only`. Add `--image sgold2-240x320` to build only the EL71/E71 image.
+See [Docker kit builds](doc/development.md#docker-kit-builds).
 
-- `tools/el89icons/` — the two Windows Forms icon-pack builders, plus their S40 resources.
-  They are C# applications built against **.NET Framework 4.x** (yes, still).
-- `tools/el89theme/EL89ThemeTool.exe` — the Windows Forms `.sdt` → `.el89theme` converter
-  (.NET Framework 4.x, source and `build.ps1` next to it; `--batch OUT file1.sdt ...` for
-  scripted conversion).
-- `tools/el89fonts/EL89FontTool.exe` — the Windows Forms `.el89font` builder; it can load an
-  existing pack, replace individual font slots, fill from a folder and save.
-- `tools/el89icons/build-legacy.py` — exports the retained Classic/Siemens menu and
-  SX1/Nokia/Sony/7cmOS/SGOLD2 status artwork to `.el89icons` packs.
-- `tools/icon7/build-builtin.py` — regenerates the list of the image's own pack ids from
-  `assets/icons/packs/builtin/`; the packs themselves become the `icons` package.
-- `tools/el89fonts/el89fontpack.py` — builds a `.el89font` from the UI TTF files.
-- `tools/el89theme/el89theme.py` — converts a Siemens `.sdt` to an `.el89theme` pack.
+## Build it and try it in the emulator
 
-The Python font-pack builder uses only the standard library; the legacy icon exporter uses
-Python 3, and the theme converter uses Python 3 with Pillow. The Windows icon, theme and
-font builders need Windows and the .NET Framework 4.x `csc.exe`; prebuilt EXEs and build
-scripts live in `tools/`.
+1. Set up the tools and the submodules: [doc/development.md](doc/development.md#setup).
+2. Point FW89 at your phone's stock backup. For example, for an EL71 use
 
-## Build
+   ```sh
+   export FW89_FULLFLASH_EL71=/path/to/EL71v45.bin
+   ```
 
-Use the ARM GNU Toolchain 14.2.1, the Python venv and the upstream FW89 setup:
+3. Build the image, and a flash for the emulator from your dump:
 
-```sh
-git submodule update --init --recursive
-python3 -m venv .venv
-.venv/bin/pip install -r tools/requirements.txt
-export PATH="$HOME/arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi/bin:$PATH"
-export FW89_FULLFLASH_EL71=/path/to/your/EL71_FULLFLASH.bin
-.venv/bin/python tools/fw89.py build --board el71
-```
+   ```sh
+   python3 tools/fw89.py build --board el71
+   python3 tools/fw89.py flash --board el71
+   ```
 
-The first build downloads the pinned FreeType 2.14 source package from the Ubuntu archive
-(`third_party/freetype`). See [doc/development.md](doc/development.md) and [EL89.md](EL89.md)
-for the full emulator/firmware workflow. **No stock EL71 fullflash or built base image is
-included in this repository**; you need your own dump of your phone.
+4. Start `build/el71/flash.bin` with the emulator's `siemens-el71` device, directly or with
+   [tools/emu/emu.py](doc/testing.md#emulator-driver).
 
-## Licensing and credits
+For E71, S75, S68 or C81, change the board name and set the corresponding
+`FW89_FULLFLASH_<PHONE>` variable. The S66 is described in
+[doc/sgold-port.md](doc/sgold-port.md#working-in-the-emulator). Keep the flash file private and use
+it only in the emulator: it contains data from your phone's backup.
 
-The source is MIT-licensed; see [LICENSE](LICENSE) and the per-component notices in
-[THIRD_PARTY.md](THIRD_PARTY.md). FreeType is used under the FreeType License. The uploaded
-`.sdt` themes, converted theme packs and the three application packages are not part of this
-repository. The image links S40v3 and the free `.7cicons` packs of four icon sets; the other
-legacy icon sets are generated as `.el89icons` packs by `build-legacy.py` and checked in under
-`content/icons/`. The `.7cicons` pack licences are in `assets/icons/packs/`. The font pack is
-in `content/fonts/`; Siemens `.sdt` themes and converted theme packs remain user-supplied.
+## Documents
 
-Contributors are listed in [CONTRIBUTORS.md](CONTRIBUTORS.md), including the upstream
-**FW89 contributors** and the **7cmOS** authors (perk11, dm468).
+- [doc/README.md](doc/README.md): the index of all documents.
+- [doc/architecture.md](doc/architecture.md): layers, flash image, boot, subsystems.
+- [doc/development.md](doc/development.md) and [doc/testing.md](doc/testing.md): building, adding
+  code, checks and emulator tests.
+- [sdk/README.md](sdk/README.md) and [sdk/guide.md](sdk/guide.md): writing apps for FW89.
+- [doc/install.md](doc/install.md) and [doc/hardware-bringup.md](doc/hardware-bringup.md):
+  installing FW89 on a real phone, and what to check there.
+- [doc/roadmap.md](doc/roadmap.md): what is still open.
+- [AGENTS.md](AGENTS.md) and [BRIEF.md](BRIEF.md): the rules for everyone working on FW89, people
+  and agents.
+
+## License
+
+FW89's own code is MIT licensed ([LICENSE](LICENSE)). Third-party components keep their licenses;
+see [THIRD_PARTY.md](THIRD_PARTY.md). Installed firmware ships phoneME, the Java VM
+(GPL-2.0-only), which makes the image GPL-2.0 as a whole ([D61](doc/decisions.md), [Java licensing](doc/java.md#licence)).
+Images that include the Osmocom telephony stack are AGPL-3.0 as a whole. These include installed
+firmware on both SGOLD and SGOLD2 and the SGOLD2 RAM boot
+([firmware targets](doc/decisions.md#d66-features-by-firmware-target)). Agave,
+the web browser among the default packages, has code under the LGPL
+([doc/browser.md](doc/browser.md)); the separate `build/<image>/notices/agave.txt` lists the source location. The
+[stock firmware resources](third_party/stock-resources) are proprietary and excluded
+from FW89's MIT license.

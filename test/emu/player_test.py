@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Acceptance run of the media player (doc/tasks/T5.4-player.md): the generated fixtures, the
+"""Acceptance run of the media player (doc/mediad.md): the generated fixtures, the
 Music app's screens and card playback, on the phone as built (tools/fw89.py flash puts the
 samples in /data/music/samples).
 
@@ -21,23 +21,23 @@ Two instances, one after the other:
     frame on the panel within LAG_MAX_MS of the key, at most LAG_AFTER_PLAYING_MS after audiod's
     PLAYING event for the new track, before audiod's decoder first filled its ring (that fill
     runs below the UI, doc/audiod.md), and at most one full rebuild of the screen (Music changes
-    it in place when only the song changed).
-  - folder: a card whose /.loose (outside the library: mediad skips dot folders) holds three
-    WAV files of 3, 4 and 5 s made here, and notes.txt. test/emu/player-folder.walk opens the
-    first from Files: each must play to its end and the next follow, in Files' order, then the
-    player stops; opened again, Right, Right and Left (within 3 s) step through the folder, and
-    Now playing shows "2/3" (test/emu/<board>/goldens/player-folder-now.png). Then, on the same
-    phone, test/emu/player-folder-broken.walk opens /.x-broken/a-start.wav (20 s), where
-    BROKEN_FILES files that can't be opened come before c-end.wav (6 s): with the folder queue's
-    read held (debug images: /data/fw89var/apps/music.hold), Next returns at once and the UI goes on;
-    Music closed while it reads plays nothing from it; released, Next reaches c-end. The UI's
+    it in place when only the song changed). Then Left twice at once: the queue goes back
+    two songs and plays.
+  - folder: a card whose /.folder (mediad skips dot folders, so the library hasn't it) holds three
+    WAV files of 3, 4 and 5 s made here, a MIDI file, cover.png and notes.txt.
+    test/emu/player-folder.walk opens the first from Files: each must play to its end and the next
+    follow, in Files' order, then the player stops; opened again, the keys and a headset's requests
+    step through the folder, and Now playing shows the second's place, tags and cover
+    (test/emu/<board>/goldens/player-folder-now.png). Then, on the same phone,
+    test/emu/player-folder-broken.walk opens /.x-broken/a-start.wav (20 s), where BROKEN_FILES
+    files that can't be opened come before c-end.wav (6 s), which Next reaches. The UI's
     watchdog never fires.
   - open: an MMC card (as the S75's, 12 MHz) made here, with OPEN_SONGS MP3s with ID3 tags and
-    cover art in /Music/Open and OPEN_LOOSE more in /.open. test/emu/player-open.walk opens two
-    songs of each folder from Files: each press's "lag: file" line (the phone's clock) must show
-    Now playing on the panel within OPEN_MAX_MS of the key, the song playing (through the
-    library's queue, or alone), and at most OPEN_REBUILDS rebuilds of the screen after it; a song
-    of the library's on the panel before audiod reports it playing.
+    cover art in /Music/Open and OPEN_OTHER more in /.open. test/emu/player-open.walk opens two
+    songs of each folder from Files, the second one the library doesn't have: each press's "lag:
+    file" line (the phone's clock) must show Now playing on the panel within OPEN_MAX_MS of the key
+    and before audiod reports the song playing, and at most OPEN_REBUILDS rebuilds of the screen
+    after it.
 
   test/emu/player_test.py --board el71|s75 [--base FLASH] [--name N] [--no-build]
                           [--update-goldens] [--only play|ui|lag|seek|folder|open]
@@ -48,6 +48,7 @@ import importlib.util
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/emu'))
@@ -63,6 +65,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio  # noqa: E402
 import audiod_test as at  # noqa: E402
 import files_test  # noqa: E402
+import sgold_audio  # noqa: E402
 import uidemo  # noqa: E402
 import emu  # noqa: E402
 
@@ -70,14 +73,14 @@ HOST = ROOT / 'build/host'
 RENDER = HOST / 'audio/audiod_render'
 WALK = Path(__file__).resolve().parent / 'player.walk'
 FOLDER_WALK = Path(__file__).resolve().parent / 'player-folder.walk'
-# The folder run's files: name, seconds, tone (Hz).
-FOLDER_FILES = (('a-one.wav', 3, 523), ('b-two.wav', 4, 659), ('c-three.wav', 5, 784))
+# The folder run's files: name, seconds, tone (Hz); sgold_audio's MIDI file is between them.
+FOLDER_FILES = (('a-one.wav', 3, 523), ('b-two.wav', 4, 659), ('d-four.wav', 5, 784))
+FOLDER_MIDI = 'c-three.mid'
+FOLDER_TAGS = {b'INAM': b'The second song', b'IART': b'FW89 test', b'IPRD': b'The folder'}
 BROKEN_WALK = Path(__file__).resolve().parent / 'player-folder-broken.walk'
 BROKEN_DIR = '.x-broken'
 BROKEN_PLAYABLE = (('a-start.wav', 20, 440), ('c-end.wav', 6, 880))
 BROKEN_FILES = 50
-HOLD = '/data/fw89var/apps/music.hold'
-HELD_LINE = re.compile(rb'music: held read (-?\d+) done (-?\d+)')
 PLAY_MIN = 0.99
 S75_FADE_S = 2.5  # the stock graph fades in (doc/hw/dsp-audio-s75.md fact 14)
 CARD_TONE = 'card-tone.wav'
@@ -99,13 +102,13 @@ LAG_AFTER_PLAYING_MS = 150
 LAG_LINE = re.compile(r'lag: next ([^\r\n]*) ms rebuilds (\d+) frames (\d+)')
 OPEN_WALK = Path(__file__).resolve().parent / 'player-open.walk'
 OPEN_LINE = re.compile(r'lag: file ([^\r\n]*) ms rebuilds (\d+) frames (\d+)')
-OPEN_SONGS, OPEN_LOOSE = 200, 100
+OPEN_SONGS, OPEN_OTHER = 200, 100
 OPEN_SECONDS = 10
 OPEN_COVER = 500     # px, a cover as phones' rippers embed it
 # The key to Now playing on the panel: 170-340 ms on both boards, 520-690 ms while it waited for
 # mediad's opens (doc/ui/README.md, "Opening a song"); room for a loaded host.
 OPEN_MAX_MS = 500
-OPEN_REBUILDS = 1    # Now playing built again for the events that follow (state, folder count)
+OPEN_REBUILDS = 1    # Now playing built again for the events that follow (state, cover)
 OPEN_CARD_MIB = 128
 OPEN_WAIT_S = 15     # host seconds for the line, which the phone prints within LAG_WAIT_MS
 FOLDER_NEXT_S = 1.5  # host seconds a folder's next file may take to play after the last one
@@ -155,6 +158,24 @@ def tone(path, seconds, hz):
         w.writeframes((np.stack([x, x], 1) * 32767).astype('<i2').tobytes())
 
 
+def riff_tags(path, tags):
+    """Appends a LIST/INFO chunk to a WAV file."""
+    items = b''.join(k + struct.pack('<I', len(v) + 1) + v + b'\0' * (2 - len(v) % 2)
+                     for k, v in tags.items())
+    data = path.read_bytes() + b'LIST' + struct.pack('<I', len(items) + 4) + b'INFO' + items
+    path.write_bytes(data[:4] + struct.pack('<I', len(data) - 8) + data[8:])
+
+
+def folder_files(folder):
+    for f, seconds, hz in FOLDER_FILES:
+        tone(folder / f, seconds, hz)
+    riff_tags(folder / 'b-two.wav', FOLDER_TAGS)
+    sgold_audio.midi(folder / FOLDER_MIDI)
+    (folder / 'notes.txt').write_text('not audio\n')
+    y, x = np.mgrid[0:200, 0:200].astype(np.uint8)
+    Image.fromarray(np.stack([x, y, 255 - x], 2)).save(folder / 'cover.png')
+
+
 def fixture(name, path):
     spec = importlib.util.spec_from_file_location(name, ROOT / path)
     mod = importlib.util.module_from_spec(spec)
@@ -163,7 +184,7 @@ def fixture(name, path):
 
 
 def open_card(img):
-    """The open run's MMC card: OPEN_SONGS MP3s in /Music/Open and OPEN_LOOSE in /.open, each
+    """The open run's MMC card: OPEN_SONGS MP3s in /Music/Open and OPEN_OTHER in /.open, each
     OPEN_SECONDS of silent 128 kbit/s frames behind an ID3v2.3 tag with its album's JPEG cover,
     under long names. Made again when missing."""
     if img.exists():
@@ -172,7 +193,7 @@ def open_card(img):
     card = fixture('card_gen', 'test/fixtures/card/gen.py')
     audio = media.mp3_frames(OPEN_SECONDS * 44100 // 1152)[0]
     with tempfile.TemporaryDirectory(dir=img.parent) as tmp:
-        for folder, n in (('Music/Open', OPEN_SONGS), ('.open', OPEN_LOOSE)):
+        for folder, n in (('Music/Open', OPEN_SONGS), ('.open', OPEN_OTHER)):
             d = Path(tmp) / folder
             d.mkdir(parents=True)
             covers = {}
@@ -281,26 +302,31 @@ def start(name, board, flash, sdcard=None):
     return uidemo.boot_screen_gone(name)
 
 
-def check_capture(name, board, plays, refs, failures, cursor=None):
+def check_capture(name, board, plays, failures, tail_seconds=None):
     """Finds each (label, reference, source rate) of PLAYS in the instance's capture, in
     order."""
-    rate, x = audio.read_wav(ROOT / 'build/run' / name / 'audio.wav')
-    if cursor is None:
+    capture = audio.read_capture(ROOT / 'build/run' / name / 'audio.wav', failures, name)
+    if capture is None:
+        return
+    rate, x = capture
+    if tail_seconds is not None:
+        cursor = max(0, len(x) - int(tail_seconds * rate))
+    else:
         active = audio.active_segments(audio.mono(x), rate)
         cursor = max(0, int((active[0][0] - 1.0) * rate)) if active else 0
-    skip = int(S75_FADE_S * rate) if board == 's75' else 0
+    skip = int(S75_FADE_S * rate) if board in ('s75', 'c81') else 0
     for label, wav, src_rate in plays:
         m = at.match(x, rate, wav.parent, wav.stem, cursor)
         if not m:
             failures.append(f'{label}: not found in the capture')
             continue
         s, t = m.s[skip:], m.t[skip:]
-        if board == 's75':
+        if board in ('s75', 'c81'):
             # One loudspeaker (PMIC:MONO): both channels carry the mix, so the reference is mixed
             # too, as in audiod_test (card-tone.wav has a different chord on each side).
             s, t = (np.repeat(v.mean(axis=1, keepdims=True), 2, axis=1) for v in (s, t))
         want = PLAY_MIN
-        if board == 's75':
+        if board in ('s75', 'c81'):
             want = S75_MIN
         elif src_rate > LOSSY_RATE and wav.stem.split('.')[1] in LOSSY:
             want = LOSSY_MIN
@@ -352,7 +378,7 @@ def play_run(a, flash, refs, failures):
     missing = set(want) - {p[0] for p in plays}
     if missing:
         failures.append(f'play: never played {sorted(missing)}')
-    check_capture(name, a.board, plays, refs, failures)
+    check_capture(name, a.board, plays, failures)
 
 
 def ui_run(a, flash, card, refs, failures):
@@ -387,10 +413,8 @@ def ui_run(a, flash, card, refs, failures):
         failures.append(f'ui: the card track did not play ({played})')
         return
     # QEMU's WAV holds only the time the output was on, so the track is at the end.
-    rate, x = audio.read_wav(rundir / 'audio.wav')
-    tail = max(0, len(x) - int((refs[CARD_TONE][1] / 1000 + 3) * rate))
-    check_capture(name, a.board, [(f'card {CARD_TONE}', refs[CARD_TONE][0], 32000)], refs, failures,
-                  tail)
+    check_capture(name, a.board, [(f'card {CARD_TONE}', refs[CARD_TONE][0], 32000)], failures,
+                  tail_seconds=refs[CARD_TONE][1] / 1000 + 3)
 
 
 def lag_steps(text, line=LAG_LINE):
@@ -446,7 +470,18 @@ def lag_run(a, flash, failures):
                                 f'(full at {ring}, shown at {flushed} ms)')
             if rebuilds > 1:
                 failures.append(f'lag: press {i + 1}: {rebuilds} rebuilds of Now playing')
-            emu.phone_sleep(name, 2)
+            emu.phone_sleep(name, 1)  # Left restarts a song after 3 s
+        # Two at once: the first song's events come after mediad asked for the second.
+        def now():
+            line = ph.cmd('fw89 media now', r'media: now [^\r\n]*' + at.NL, 15) or ''
+            m = re.search(r' pos=(\d+) .* state=(\w+) ', line)
+            return (int(m.group(1)), m.group(2)) if m else None
+        was = now()
+        ph.key('left')
+        ph.key('left')
+        emu.phone_sleep(name, 3)
+        if not was or now() != (was[0] - 2, 'playing'):
+            failures.append(f'lag: two presses of Left at once: {was} became {now()}')
     finally:
         at.emu('stop', name)
 
@@ -542,8 +577,8 @@ class FolderRun(files_test.Run):
                     if not seen or seen[-1][3] != st[3]:
                         seen.append(list(st))
                     seen[-1][0], seen[-1][1] = st[0], max(seen[-1][1], st[1])
-                    # audiod stops at a file's end until Music opens the next one: the end is a
-                    # stop no next track follows.
+                    # audiod stops around the MIDI file until mediad opens the next one: the end
+                    # is a stop no next track follows.
                     if st[0] != 'stopped':
                         stopped = None
                     elif stopped is None:
@@ -568,26 +603,6 @@ class FolderRun(files_test.Run):
                     return True
                 time.sleep(0.2)
             return self.fail(where, f'no playing track of {want} ms (last {st})')
-        if op == 'paused':
-            st = self.status()
-            print(f'player_test: folder after the held read: {st}')
-            if not st or st[0] == 'playing' or abs(st[2] - int(arg)) >= 100:
-                return self.fail(where, f'want a track of {arg} ms that does not play ({st})')
-            return True
-        if op == 'hold':
-            self.cmd('fs fill /data/fw89var/apps 0 0', r'fs: (fill 0 ok[^\n]*|FAIL[^\n]*)\n')
-            out = self.cmd(f'fs write {HOLD} 1 1', r'fs: (write [^\n]*|FAIL[^\n]*)\n')
-            return out and 'FAIL' not in out or self.fail(where, 'no hold file')
-        if op == 'release':
-            start = self.phone.size()
-            out = self.cmd(f'fs rm {HOLD}', r'fs: (rm [^\n]*|FAIL[^\n]*)\n')
-            if not out or 'FAIL' in out:
-                return self.fail(where, 'the hold file stays')
-            m = self.phone.wait(HELD_LINE, start, 30)
-            if not m:
-                return self.fail(where, 'no "music: held read" line after the release')
-            print(f'player_test: {m.group(0).decode()}')
-            return True
         return self.fail(where, f'unknown action @{op}')
 
 
@@ -597,7 +612,7 @@ class BrokenRun(FolderRun):
 
 
 def folder_run(a, flash, card, failures):
-    """Files plays the first of three files outside the library; the folder follows."""
+    """Files plays the first of four files outside the library; the folder follows."""
     name = f'{a.name}-folder'
     run = FolderRun(a, name, {})
     ph = Phone(name, a.board)
@@ -639,9 +654,7 @@ class OpenRun(files_test.Run):
             return self.fail(where, f'no frame or no playback ({steps})')
         if flushed > OPEN_MAX_MS:
             self.fail(where, f'Now playing shown {flushed} ms after the key (max {OPEN_MAX_MS})')
-        if (steps.get('mediad') is not None) != (arg == 'queued'):
-            self.fail(where, f'the song should play {arg} ({steps})')
-        elif arg == 'queued' and flushed > playing:
+        if flushed > playing:
             self.fail(where, f'Now playing waited for the track to start ({flushed} ms, playing '
                              f'at {playing} ms)')
         if rebuilds > OPEN_REBUILDS:
@@ -680,7 +693,7 @@ def open_run(a, flash, card, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance prefix (default: player-test-<board>)')
     p.add_argument('--no-build', action='store_true',
@@ -694,19 +707,17 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'player_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     work = out / 'player-test'
     if not a.no_build:
-        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board, '--debug'])
+        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
         at.build_host_tools(['audiod_render'])
     elif not RENDER.exists():
         sys.exit(f'player_test: --no-build, but {RENDER.relative_to(ROOT)} does not exist')
     card = work / 'card'
     card_tone(card / 'Music' / CARD_TONE)
     folder_card = work / 'card-folder'
-    for f, seconds, hz in FOLDER_FILES:
-        tone(folder_card / '.loose' / f, seconds, hz)
-    (folder_card / '.loose' / 'notes.txt').write_text('not audio\n')
+    folder_files(folder_card / '.folder')
     for f, seconds, hz in BROKEN_PLAYABLE:
         tone(folder_card / BROKEN_DIR / f, seconds, hz)
     for i in range(BROKEN_FILES):
@@ -719,7 +730,7 @@ def main():
     refs = references(samples, work / 'ref')
     card_refs = references([card / 'Music' / CARD_TONE], work / 'ref')
     flash = work / 'flash.bin'
-    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
          '--base', Path(base).resolve(), '--data-dir', audio_dir, '--out', flash])
     failures = []
     if a.only in (None, 'play'):

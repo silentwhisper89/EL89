@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Run the same dsp-bench as on a handset, then read the FAT report and speaker capture."""
+"""Run the same dsp-bench as on a handset, then read the FAT report and audio capture.
+
+Without a cell: on a handset too the network settles first, and a packet channel through a whole
+play leaves the DSP nothing to do. aac_dsp_test.py --handover plays through packet channels.
+"""
 import argparse
 import os
 import sys
@@ -42,7 +46,11 @@ def check_report(path, wav, suite):
             for row in c['trace']:
                 if row['id'] in (55, 56, 57, 58, 59) and row['irq'] != row['threads'] + row['chain']:
                     raise ValueError(f'incomplete IRQ accounting {row}')
-    rate, samples = audio.read_wav(wav)
+    failures = []
+    capture = audio.read_capture(wav, failures, 'dsp-bench')
+    if capture is None:
+        raise ValueError(failures[0])
+    rate, samples = capture
     spans = [s for s in audio.tone_spans(samples, rate, 997) if s.end - s.start > 0.25]
     if len(spans) != len(durations):
         raise ValueError(f'{len(spans)} tones for {len(durations)} plays')
@@ -65,30 +73,30 @@ def check_report(path, wav, suite):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--board', choices=('el71', 's75'), required=True)
+    p.add_argument('--board', choices=('el71', 's75', 'c81'), required=True)
     p.add_argument('--no-build', action='store_true')
     p.add_argument('--name')
     p.add_argument('--suite', choices=CASES, default='quick')
     a = p.parse_args()
     os.environ['PMB887X_MEMORY_TIMING'] = '1'
     name = a.name or 'dsp-bench-' + a.board
-    work = ROOT / 'build' / (a.board + '-debug') / Path(name).name
+    work = ROOT / 'build' / (a.board) / Path(name).name
     flash, card = work / 'flash.bin', work / 'card.img'
     folder = ROOT / 'build/run' / name
     base = os.getenv('FW89_FULLFLASH_' + a.board.upper())
     if not base:
         return 77
     if not a.no_build:
-        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board, '--debug'])
+        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
     (work / 'empty').mkdir(parents=True, exist_ok=True)
     media.generate(work / 'media', True)
     v.make_card(card, work / 'empty')
     for src, dst in [('Audio', '::'), ('Videos/dsp', '::/Videos/')]:
         v.files_test.mtools(['mcopy', '-s', '-i', v.gen.part_spec(card), str(work / 'media' / src), dst])
-    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--debug', '--board', a.board,
+    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
          '--base', Path(base).resolve(), '--out', flash])
     try:
-        if not v.start(name, a.board, flash, card):
+        if not v.start(name, a.board, flash, card, ('--gsm', 'off')):
             raise ValueError('boot or card mount failed')
         if a.suite == 'quick':
             # Pausing or leaving Music doesn't release its track. Check the

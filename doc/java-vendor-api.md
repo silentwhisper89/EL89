@@ -3,23 +3,23 @@
 Most J2ME games were written for one maker's phones. They name that maker's classes and compare
 the key codes with that maker's numbers. A class the VM cannot find ends the MIDlet
 (`NoClassDefFoundError`). A game that waits for key codes it never gets cannot be played. This
-page lists what FW89's MIDP has for games written for other phones and where its behaviour
-comes from. For the Siemens API, see [java-siemens-api.md](java-siemens-api.md).
+page lists what FW89's MIDP has for games written for other phones, how it picks the key codes, and
+where its behaviour comes from. For the Siemens API, see [java-siemens-api.md](java-siemens-api.md).
 
 All of it is FW89's own code in `services/java/midp/src` (MIT), written from the makers'
 published API documentation and the MIDP 2.0 specification. No maker's code or data is in
 the tree.
 
-How much each class matters was counted over a corpus of 5,552 distinct MIDlet suites found in
-the workspace (`test/emu/java_corpus.py index` and `missing`; the jars stay in `tmp/`). The
-counts are numbers of suites that name the class or member.
+The "Suites" columns say how many of 5,552 distinct MIDlet suites name the class or member
+(`test/emu/java_corpus.py index` and `missing`; the jars are never committed).
 
 ## Key codes
 
 MIDP leaves the codes of keys other than the digits, `*` and `#` to the phone. Games compare
-`keyPressed`'s code with their phone's numbers instead of calling `getGameAction`. FW89
-therefore has three sets (`fw89.midp.Keys`). It picks one per suite before the MIDlet is
-made.
+`keyPressed`'s code with their phone's numbers instead of calling `getGameAction`. No single set
+serves them all, because the sets overlap: -1 is the Siemens left soft key and the Nokia up key.
+FW89 therefore has three sets (`fw89.midp.Keys`) and picks one per suite before the MIDlet is made
+([D73](decisions.md)). Sending several codes per key would make games act twice.
 
 | Key | Siemens | Nokia (and Sony Ericsson, Samsung) | Motorola |
 |---|---|---|---|
@@ -28,28 +28,36 @@ made.
 | up, down | -59, -60 | -1, -2 | -1, -6 |
 | left, right | -61, -62 | -3, -4 | -2, -5 |
 | centre (select) | -26 | -5 | -20 |
+| Send | -11 | -10 | -10 |
 
-`getGameAction` maps the set's arrows and centre key to UP, DOWN, LEFT, RIGHT and FIRE. It
-also maps the digits as before: 2, 4, 6 and 8 are the arrows, 5 is FIRE, and 1, 3, 7 and 9
-are GAME_A to GAME_D. `getKeyCode` gives the set's code for an action. `getKeyName` names
-the set's keys and gives other codes as their number. A canvas with no commands passes the
-soft keys to `keyPressed`. A canvas with commands keeps them for its commands.
+The Siemens set also has the volume keys' codes (-13, -14), but FW89's UI keeps those keys for the
+phone's volume.
+
+`getGameAction` maps the set's arrows and centre key to UP, DOWN, LEFT, RIGHT and FIRE. It also maps
+the digits: 2, 4, 6 and 8 are the arrows, 5 is FIRE, and 1, 3, 7 and 9 are GAME_A to GAME_D. In the
+Siemens set the soft keys are FIRE too. `getKeyCode` gives the set's code for an action.
+`getKeyName` names the set's keys and gives other codes as their number. A canvas with no commands
+passes the soft keys to `keyPressed`. A canvas with commands keeps them for its commands.
 
 **The choice** (`services/java/src/keyscan.c`, then `Keys.choose`). javad reads the suite's
 classes and looks for two things: the int constants the code pushes or switches on, and the
 vendor packages its constant pools name. The rules are applied in order:
 
-1. The code compares with three of the four Siemens arrows (-59 to -62): **Siemens**.
+1. The code compares with three of the four Siemens arrows (-59 to -62): **Siemens**. So does a
+   suite whose `keyPressed`, `keyReleased` or `keyRepeated` compare the key with -1 and -4 and have
+   no other low code: those are the Siemens soft keys, and a -6 and -7 elsewhere are something else
+   (Tower Bloxx).
 2. The suite names the Siemens API and no other maker's: **Siemens**. It was written for
    Siemens phones, which gave it their codes; a -6 and -7 or -20 to -22 in its code are
-   something else (Softex Digital's apps push -6 and -7 as error codes).
+   something else (error codes in Softex Digital's apps, layout offsets in Emergency Phone Book).
 3. It compares with both Nokia soft keys (-6 and -7): **Nokia**.
 4. It compares with all three of Motorola's -20, -21 and -22: **Motorola**.
 5. Otherwise the API decides. The Siemens API gives Siemens. The Nokia, Sony Ericsson,
    MascotCapsule and Samsung APIs give Nokia. Motorola's gives Motorola.
-6. With none of these, the phone's own set applies: **Siemens**.
+6. With none of these, or when the classes can't be read, the phone's own set applies: **Siemens**.
 
 The manifest or `.jad` attribute `FW89-Keys: siemens|nokia|motorola` overrides the choice.
+Bombus and its mods get the Siemens set ([java.md](java.md#system-properties)).
 The console prints the chosen set (`MIDP: keys nokia`).
 
 Over the corpus, 1,272 suites name the Siemens API and 1,278 name Nokia's. Of the generic
@@ -64,10 +72,10 @@ developer documentation.
 
 | Class | Suites | FW89 |
 |---|---|---|
-| `FullCanvas` | 960 | A `Canvas` in full-screen mode. `addCommand` and `setCommandListener` are ignored, as on Nokia's phones. The `KEY_*` constants are Nokia's codes. |
-| `Sound`, `SoundListener` | 790 | Data that is an SMF plays through the DSP's synth, whatever the type ([java.md](java.md), "Sound"): PLAYING, then STOPPED at its end; `play(0)` loops for ever. Tones play through audiod's tone. Other data is silent: `play(n)` with n > 0 reports PLAYING, then STOPPED at once; `play(0)` stays playing until `stop()`. Listeners hear the changes through `Display.callSerially`. |
-| `DeviceControl` | 518 | `setLights` and `flashLights` light the backlight through powerd. `startVibra` uses the vibrator request. |
-| `DirectUtils` | 421 | `getDirectGraphics(Graphics)`. `createImage(w, h, argb)` is a mutable image filled with the colour, transparency included. `createImage(byte[], …)` is MIDP's. |
+| `FullCanvas` | 960 | A `Canvas` in full-screen mode. `addCommand` and `setCommandListener` are ignored; Nokia's throw. The `KEY_*` constants are Nokia's codes. |
+| `Sound`, `SoundListener` | 790 | Data that is an SMF plays through the DSP's synth, whatever the type ([java.md](java.md), "Sound"): PLAYING, then STOPPED at its end; `play(0)` loops for ever. Tones play once through audiod's tone, 4095 ms at most, and report STOPPED after their length. Other data is silent: `play(n)` with n > 0 reports PLAYING, then STOPPED after a second; `play(0)` stays playing until `stop()`. Listeners hear the changes through `Display.callSerially`. |
+| `DeviceControl` | 518 | `setLights` and `flashLights` light the backlight through powerd. `startVibra` vibrates [in the beat of the stock's Java](hw/vibra.md#the-same-midlet-on-both). |
+| `DirectUtils` | 421 | `getDirectGraphics(Graphics)`. `createImage(w, h, argb)` is a mutable image filled with the colour, transparency included. `createImage(byte[], …)` gives a mutable copy; bad data is an `IllegalArgumentException`. |
 | `DirectGraphics` | 409 | `fw89.midp.NokiaGraphics`, below. |
 
 **DirectGraphics** draws through the MIDP `Graphics` it wraps:
@@ -100,7 +108,7 @@ developer documentation.
 | `com.motorola.multimedia.Vibrator` | | The vibrator. |
 | `mmpp.media.BackLight` (LG) | 22 | `on(ms)` lights the screen. |
 
-## MIDP 2.0 and Siemens members the corpus named
+## MIDP 2.0 and Siemens members that games name
 
 | Member | Suites |
 |---|---|
@@ -116,13 +124,12 @@ developer documentation.
 | Siemens `wireless.messaging` (`MessagePart`, `MultipartMessage`, `MessageConnection`). These are copies of JSR-205's. Nothing sends them, and `Connector.open("mms:…")` fails. | 74 |
 | Siemens `misc.Debug`, `DebugPrint`, `StringConverter` (the GSM 7-bit alphabet of 3GPP TS 23.038), `Security` (allows everything), `NativeMem` | |
 
-## Absent or without a backend
+## Absent or without a provider
 
 - **JSR-82 Bluetooth** (`javax.bluetooth`, 77 suites): the classes are there, the Java radio
-  backend is not. `LocalDevice.getLocalDevice()` throws `BluetoothStateException`
+  provider isn't. `LocalDevice.getLocalDevice()` throws `BluetoothStateException`
   ([java-siemens-api.md](java-siemens-api.md)).
-- **M3G** (`javax.microedition.m3g`, 123 suites, 70 titles) is there since D81
-  ([java.md](java.md), "M3G"). **MascotCapsule** 3D is absent: a suite that needs it fails with
-  `NoClassDefFoundError`.
-- **`PushRegistry`** (24) has no registrations and refuses new ones, and `HttpConnection` (39
-  suites name members the VM's lacked) opens nothing: `ConnectionNotFoundException`.
+- **MascotCapsule** 3D: a suite that needs it fails with `NoClassDefFoundError`. M3G is there
+  ([java.md](java.md), "M3G").
+- **`PushRegistry`** (24) has no registrations and refuses new ones. `HttpConnection` (39) opens
+  nothing: `ConnectionNotFoundException`.

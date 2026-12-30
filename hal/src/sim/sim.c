@@ -43,6 +43,10 @@
 /* The stock's 13.8 ms (three 4.615 ms ticks), rounded up: a longer reset does no harm. */
 #define RESET_LOW_MS 14u
 #define OFF_STEP_US 10u
+/* doc/hw/stock-sim.md facts 3.4 and 3.6: 1860 and 744 card clocks at least (GSM 11.11 5.6). */
+#define CLOCK_LEVEL_US 900u
+#define CLOCK_ON_READS 100u /* of SIM_CLC, at a crash: the module's clock is on by the next read */
+#define CLOCK_START_US 255u
 
 static volatile unsigned int parity_errors, line_overruns, ring_overruns;
 static volatile uint8_t rx[RX_SIZE];
@@ -149,6 +153,10 @@ void hal_sim_init(void) {
 		irq_on = hal_irq_attach(VIC_SIM_OK_IRQ, sim_irq, 0) == 0 &&
 		         hal_irq_attach(VIC_SIM_ERR_IRQ, sim_irq, 0) == 0;
 		if (irq_on) {
+			/* A fast card can fill RXB again in 118 us. Service it ahead of
+			 * bulk I/O (1), below the frame scheduler (8). */
+			hal_irq_set_prio(VIC_SIM_OK_IRQ, HAL_IRQ_PRIO_LOW_LATENCY);
+			hal_irq_set_prio(VIC_SIM_ERR_IRQ, HAL_IRQ_PRIO_LOW_LATENCY);
 			hal_irq_enable(VIC_SIM_OK_IRQ);
 			hal_irq_enable(VIC_SIM_ERR_IRQ);
 		}
@@ -390,10 +398,35 @@ uint32_t hal_sim_ris(void) {
 	return SIM_RIS;
 }
 
+/* The clock is stopped with the contacts up (hal_sim_clock_stop()). */
+static volatile bool stopped;
+
+void hal_sim_clock_stop(bool high) {
+	if (high)
+		SIM_CON |= SIM_CON_CLKHIGH;
+	else
+		SIM_CON &= ~SIM_CON_CLKHIGH;
+	hal_udelay(CLOCK_LEVEL_US);
+	SIM_CON &= ~SIM_CON_SIMON;
+	stopped = true;
+	SIM_CLC = (4u << MOD_CLC_RMC_SHIFT) | MOD_CLC_DISR;
+}
+
+void hal_sim_clock_start(void) {
+	SIM_CLC = 4u << MOD_CLC_RMC_SHIFT;
+	stopped = false;
+	SIM_CON |= SIM_CON_SIMON;
+	hal_udelay(CLOCK_START_US);
+	flush();
+}
+
 static int deactivate(void) {
+	SIM_CLC = 4u << MOD_CLC_RMC_SHIFT; /* off while the clock is stopped */
+	stopped = false;
 	SIM_CON &= ~SIM_CON_UARTON;
 	SIM_CON &= ~SIM_CON_SIMRST;
 	hal_udelay(OFF_STEP_US);
+	SIM_CON &= ~SIM_CON_CLKHIGH;
 	SIM_CON &= ~SIM_CON_SIMON;
 	hal_udelay(OFF_STEP_US);
 	SIM_CON &= ~SIM_CON_SIMIOL;
@@ -404,16 +437,35 @@ static int deactivate(void) {
 	return ret;
 }
 
+bool hal_sim_crash_off(void) {
+	if (stopped)
+		SIM_CLC = 4u << MOD_CLC_RMC_SHIFT;
+	/* Its other registers only with its clock on: without it an access may never end. */
+	for (unsigned int i = 0; stopped && i < CLOCK_ON_READS && (SIM_CLC & MOD_CLC_DISS); i++)
+		;
+	if ((SIM_CLC & MOD_CLC_DISS) || !(SIM_CON & SIM_CON_SIMEN))
+		return false;
+	SIM_CON &= ~SIM_CON_UARTON;
+	SIM_CON &= ~SIM_CON_SIMRST;
+	hal_udelay(OFF_STEP_US);
+	SIM_CON &= ~SIM_CON_CLKHIGH;
+	SIM_CON &= ~SIM_CON_SIMON;
+	hal_udelay(OFF_STEP_US);
+	SIM_CON &= ~SIM_CON_SIMIOL;
+	return true;
+}
+
 void hal_sim_off(void) {
 	deactivate();
 }
 
 int hal_sim_prepare_reset(void) {
+	bool deactivate_needed = stopped || !(SIM_CLC & MOD_CLC_DISR);
 #ifdef SIM_SGOLD
-	return deactivate();
+	return deactivate_needed ? deactivate() : 0;
 #else
 	int ret = hal_pmic_inhibit_sim();
-	if (ret == 0)
+	if (ret == 0 && deactivate_needed)
 		ret = deactivate();
 	if (ret < 0)
 		return ret;

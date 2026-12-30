@@ -3,12 +3,11 @@
 """powerd's charging in the emulator against the stock EL71v45's writes (doc/powerd.md,
 "Charging supervision"; doc/hw/charging.md facts 15-17, 37, 44, 48; D98), one board.
 
-The emulator has no charger, no PMIC interrupt and a fixed battery voltage and temperature
-(doc/emu-gaps/2026-12-14-charging-supervision.md), and it can't run the stock firmware with a
-charger, so the expected writes are the documented stock ones, not a stock trace. The supply, the
-board temperature and the PMIC's events are faked ("fw89 powerd fake-charger / fake-temp /
-fake-events"); the fake supply reaches platform/power too, so its CHARGE_CONTROL writes and
-PM_CHARGE_UC (GPIO 44) are the real ones, read from the emulator's PMIC and GPIO traces.
+The expected writes are the documented stock ones, not a stock trace. The supply, the board
+temperature and the PMIC's events are faked in powerd, not by the emulator's own charger ("fw89
+powerd fake-charger / fake-temp / fake-events"); the fake supply reaches platform/power too, so its
+CHARGE_CONTROL writes and PM_CHARGE_UC (GPIO 44) are the real ones, read from the emulator's PMIC
+and GPIO traces.
 
 Every phone (EL71, S75, S68; their stocks' charging is decoded, charging.md facts 28-66):
   1. A wall charger at 25 C on the board (fake-temp 2980): "state=active path=pulsed", then
@@ -22,14 +21,19 @@ Every phone (EL71, S75, S68; their stocks' charging is decoded, charging.md fact
   3. Too hot (fake-temp 3300): "state=inhibited reason=temperature", GPIO 44 low, no write.
   4. The PMIC's overvoltage (fake-events 0x40): ignored as the stock does (D107): logged,
      "state=active" stays and GPIO 44 goes on pulsing.
-  5. A USB supply (fake-charger usb): "reason=unsupported", GPIO 44 never high.
+  5. The charge's end (D208) at a calibrated 3950 mV: no pulses, "path=steady" with code 2
+     twice and a check without current between, then code 4 (CHARGE_CONTROL & 0x93 = 0x81, 0x83),
+     GPIO 44 high and staying high; at 4255 mV codes 3 and
+     2, then full with GPIO 44 low; at 4150 mV "ended full", the status full and 100 %; at 3950 mV no
+     new start after so short a charge ("starts again below"), at 3800 mV one, the status unchanged.
+  5b. A USB supply (fake-charger usb): "reason=unsupported", GPIO 44 never high.
   6. The diagnostics: the dialler's *#2427# opens them (screenshot "charge-diag").
   7. Charge-only mode: the charging screen's centre key opens the diagnostics (screenshot
      "charge-diag-charging"), the right softkey goes back to the charging screen.
 The EL71's stock clears, then sets (two writes); the S75's and S68's writes its shadow's value
 once (charging.md fact 66). Both end with the same bits and the same GPIO 44 sequence.
 
-  test/emu/charge_test.py --board el71|e71|s75|s68 [--name PREFIX] [--no-build] [--shots DIR]
+  test/emu/charge_test.py --board el71|e71|s75|s68|c81 [--name PREFIX] [--no-build] [--shots DIR]
 """
 import argparse
 import os
@@ -42,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_image  # noqa: E402
+from gauge_follow_test import BATTERY, mon  # noqa: E402
 from powerd_test import (EMU, FW89IMG, NL, ROOT, TRACE, Phone, emu_ok, field, run,  # noqa: E402
                          status)
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/emu'))
@@ -52,12 +57,20 @@ CHARGE_CONTROL = 0x10
 UC = re.compile(r'^\[\s*([0-9.]+)\]\s+\[GPIO\]\s+WRITE\[\d\]\s+\S+\s+\S+\s+\(GPIO_PIN44_\w*\):'
                 r'.*DATA\((HIGH|LOW)\)')
 TICK_S = 60 / 13 / 1000  # the stock's OS tick (charging.md fact 55)
+SLIP_TICKS = 0.002 / TICK_S
 
 
 def trace(phone):
     emu.phone_sleep(phone.name, 1)  # the emulator writes its trace in blocks
     p = phone.dir / 'trace.log'
     return p.read_text(errors='replace').splitlines() if p.exists() else []
+
+
+def push_trace(phone):
+    """While no pulse is traced the emulator can hold a few lines back for minutes: the audit's reads
+    of the PMIC push them into the file."""
+    for _ in range(2):
+        phone.command('power audit', rb'(?s)(?:power-audit: battery .*?){5}' + NL)
 
 
 def marks(phone):
@@ -102,7 +115,11 @@ def check_pulse_timing(phone, since, failures, what):
           f'{sorted(off)[len(off) // 2]:.2f} ticks (median of {len(lows)})', flush=True)
     if abs(hi / TICK_S - 21) > 0.3:
         failures.append(f'{what}: pulse {hi * 1000:.1f} ms, expected 21 ticks (96.9 ms)')
-    if any(abs(t - round(t)) > 0.3 or round(t) < 1 for t in off[1:]):
+    odd = [t for t in off[1:] if abs(t - round(t)) > 0.3 or round(t) < 1]
+    # A battery sample in a transmit burst (the phone registers meanwhile) shortens one tick
+    # (hal/src/pmic/pmic_charge_tick.c, SLIP_US).
+    slips = [t for t in odd if t > 1 and abs(round(t + SLIP_TICKS) - t - SLIP_TICKS) < 0.06]
+    if len(odd) > len(slips) or len(slips) > 3:
         failures.append(f'{what}: off periods {[round(t, 2) for t in off]} ticks, expected whole')
 
 
@@ -139,7 +156,7 @@ def press(phone, *keys):
 
 
 def check_charge(phone, failures):
-    steps = 1 if phone.board in ('s75', 's68') else 2
+    steps = 1 if phone.board in ('s75', 's68', 'c81') else 2
     if not phone.command('test-cfg trace=1', rb'test-cfg: (OK|FAIL)[^\r\n]*' + NL):
         failures.append('test-cfg: no answer')
     # 1. pulsed, code 5
@@ -151,8 +168,8 @@ def check_charge(phone, failures):
         emu.phone_sleep(phone.name, 3)
         w = control_writes(phone, t0)
         print(f'pulsed: CHARGE_CONTROL writes {[hex(v) for v in w]}', flush=True)
-        # The EL71: the clear and the empty set, two read-modify-writes; the S75 and S68: their
-        # shadow's value once (charging.md fact 66)
+        # The EL71: the clear and the empty set, two read-modify-writes; the S75, S68 and C81:
+        # their shadow's value once (charging.md fact 66)
         if len(w) != steps or any(v & 0x90 for v in w):
             failures.append(f'pulsed: CHARGE_CONTROL {w}, expected {steps} write(s) '
                             'with bits 7 and 4 clear (code 5)')
@@ -166,7 +183,7 @@ def check_charge(phone, failures):
     start, t0 = len(phone.log()), marks(phone)
     send(phone, 'powerd fake-temp 3150', failures)
     if charge_line(phone, start, failures, 'stepped', 'active', path='stepped', code=4):
-        emu.phone_sleep(phone.name, 1)
+        push_trace(phone)
         w = control_writes(phone, t0)
         print(f'stepped: CHARGE_CONTROL writes {[hex(v) for v in w]}', flush=True)
         if len(w) != steps or (w[-1] & 0x93) != 0x83:
@@ -179,9 +196,11 @@ def check_charge(phone, failures):
             failures.append(f'stepped: GPIO 44 {lv[-4:]}, expected high and steady')
 
     # 3. too hot
+    push_trace(phone)
     start, t0 = len(phone.log()), marks(phone)
     send(phone, 'powerd fake-temp 3300', failures)
     if charge_line(phone, start, failures, 'hot', 'inhibited', reason='temperature'):
+        push_trace(phone)
         lv = uc_levels(phone, t0)
         if not lv or lv[-1] != 'LOW' or control_writes(phone, t0):
             failures.append(f'hot: GPIO 44 {lv[-3:]}, writes {control_writes(phone, t0)}')
@@ -199,13 +218,17 @@ def check_charge(phone, failures):
     if re.search(rb'powerd: charge state=fault', phone.log()[start:]):
         failures.append('overvoltage: a fault after the PMIC event')
     lv = uc_levels(phone, t0)
-    if 'HIGH' not in lv or 'LOW' not in lv:
+    # At a duty of 100 the pulses follow each other without a low phase.
+    full = re.findall(rb'powerd: charge state=active [^\r\n]*duty=(\d+)', phone.log())[-1:] == [b'100']
+    if 'HIGH' not in lv or ('LOW' not in lv and not full):
         failures.append(f'overvoltage: GPIO 44 {lv[-3:]}, expected pulses on')
     line = status(phone, failures, 'overvoltage status')
     if field(line, 'charge') != 'active':
         failures.append(f'overvoltage status: {line}')
 
-    # 5. USB: refused
+    check_end(phone, failures, steps)
+
+    # 5b. USB: refused
     send(phone, 'powerd fake-charger none', failures)
     start, t0 = len(phone.log()), marks(phone)
     send(phone, 'powerd fake-charger usb', failures)
@@ -231,8 +254,83 @@ def check_charge(phone, failures):
     send(phone, 'powerd fake-charger off', failures)
 
 
+def battery(phone, mv, failures):
+    err = mon(phone.name, f'qom-set {BATTERY} voltage {mv}')
+    if err:
+        failures.append(f'end: battery {mv}: {err}')
+
+
+def said(phone, pattern, start, timeout, failures, what):
+    m = phone.wait(pattern, start, timeout)
+    if m:
+        print(f'{what}: {m.group(0).decode().strip()}', flush=True)
+    else:
+        failures.append(f'{what}: no {pattern.decode()!r}')
+    return m
+
+
+def check_end(phone, failures, steps):
+    """5: the steady path, the verdict at rest and the next start."""
+    send(phone, 'powerd fake-charger none', failures)
+    # Base the voltage steps on the phone's calibration. On an S68, 3800 mV can read as 3716.
+    first = re.search(rb'powerd: first reading 1 mv=(\d+)', phone.log())
+    if not first:
+        failures.append('end: no initial battery reading')
+        return
+    correction = emu.BATTERY_MV - int(first.group(1))
+    battery(phone, 3950 + correction, failures)
+    emu.phone_sleep(phone.name, 3)
+    push_trace(phone)
+    start, t0 = len(phone.log()), marks(phone)
+    send(phone, 'powerd fake-charger charger', failures)
+    for code in (2, 4):
+        charge_line(phone, start, failures, 'end', 'active', path='steady', code=code)
+    said(phone, rb'powerd: charge steady current limited rest=\d+ code2=\d+ code4=\d+' + NL, start, 30,
+         failures, 'end')
+    push_trace(phone)
+    w = [v & 0x93 for v in control_writes(phone, t0)]
+    if len(w) != 2 * steps or w[steps - 1::steps] != [0x81, 0x83]:
+        failures.append(f'end: CHARGE_CONTROL & 0x93 {[hex(v) for v in w]}, expected codes 2 and 4')
+    if [lv for _, lv in uc_edges(phone, t0)][-1:] != ['HIGH'] or \
+            [lv for _, lv in uc_edges(phone, t0)].count('HIGH') != 2:
+        failures.append(f'end: GPIO 44 {uc_edges(phone, t0)}, expected high twice, no pulses')
+
+    start = len(phone.log())
+    battery(phone, 4255 + correction, failures)
+    for code in (3, 2):
+        charge_line(phone, start, failures, 'end', 'active', path='steady', code=code)
+    charge_line(phone, start, failures, 'end', 'full')
+    battery(phone, 4150 + correction, failures)  # within the 10 s before a reading counts as rested
+    push_trace(phone)
+    if uc_levels(phone, t0)[-1:] != ['LOW']:
+        failures.append('end: GPIO 44 high after full')
+    m = said(phone, rb'powerd: charge ended full rest=(\d+)' + NL, start, 90, failures, 'end')
+    # 105 mV lower, by the phone's own calibration
+    loaded = re.findall(rb'powerd: charge state=full .* low=(\d+)', phone.log()[start:])
+    if m and loaded and int(loaded[0]) - int(m.group(1)) < 80:
+        failures.append(f'end: verdict at {m.group(1).decode()} mV, before the battery rested')
+    if m:
+        line = status(phone, failures, 'end status')
+        if (field(line, 'charge'), field(line, 'percent')) != ('full', '100'):
+            failures.append(f'end status: {line}')
+    # A short charge's end: not again at once, however late the voltage falls (up to 30 minutes).
+    start = len(phone.log())
+    battery(phone, 3950 + correction, failures)
+    if said(phone, rb'powerd: charge starts again below \d+' + NL, start, 90, failures, 'short'):
+        at = len(phone.log())
+        emu.phone_sleep(phone.name, 12)
+        if re.search(rb'powerd: charge state=(wait|active)', phone.log()[at:]):
+            failures.append('short: a new start at once')
+    start = len(phone.log())
+    battery(phone, 3800 + correction, failures)
+    charge_line(phone, start, failures, 'restart', 'active', path='pulsed', timeout=90)
+    line = status(phone, failures, 'restart status')
+    if (field(line, 'charge'), field(line, 'percent')) != ('full', '100'):
+        failures.append(f'restart status: {line}')
+
+
 STEP = rb'powerd: charge step q=(\d+) target=(-?\d+) e=(-?\d+) duty=(-?\d+)>(-?\d+) ' \
-       rb'samples=(\d+) in-pulse=(\d+) rest=(-?\d+) low-rest=(-?\d+)'
+       rb'samples=(\d+) in-pulse=(\d+) bursts=\d+ rest=(-?\d+) low-rest=(-?\d+)'
 
 
 def check_steps(phone, start, failures, what, checks=5):
@@ -315,7 +413,7 @@ def boot(phone, flash, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='instance name (default: charge-test-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -324,9 +422,9 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'charge_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     name = a.name or f'charge-test-{a.board}'
     work = out / name
     work.mkdir(exist_ok=True)
@@ -343,13 +441,13 @@ def main():
         (data / 'fw89var' / 'powerd-test.cfg').write_text('start=charger\n')
         (data / 'fw89var' / 'fw89-test.cfg').write_text('trace=1\n')
         charge = work / 'flash-charge.bin'
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board, '--debug',
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board,
              '--base', Path(base).resolve(), '--data-dir', data, '--out', charge])
         runs.append(('charge', charge, check_charge_mode))
         # Keep the simulated charger attached across reset without forcing a boot mode.
         (data / 'fw89var' / 'powerd-test.cfg').write_text('charger=charger\nmv=3900\n')
         offline = work / 'flash-offline.bin'
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board, '--debug',
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board,
              '--base', Path(base).resolve(), '--data-dir', data, '--out', offline])
         runs.append(('offline', offline, check_shutdown_charging))
 

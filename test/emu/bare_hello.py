@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Acceptance run of the bare-metal first light (doc/tasks/T1.3-bare-hello.md) in the emulator.
+"""Acceptance run of the bare-metal first light (doc/ramboot.md) in the emulator.
 
 For one board: builds the image (os/bare/build.sh) and a flash from the user's fullflash, boots
 it with the serial console and a GPIO trace, and checks
@@ -118,7 +118,7 @@ def check(board, heartbeats, base, name, banner_timeout, build):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--heartbeats', type=int, default=120)
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: bare-hello-<board>)')

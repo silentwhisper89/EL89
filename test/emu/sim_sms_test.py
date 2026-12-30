@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Check read-only browsing or confirmed copies on a disposable virtual SIM."""
-import argparse
 import json
 import re
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'third_party/siegsm/test/emu'))
-from gsmnet_pair import Phone, Failure, check, emu, flash_for  # noqa: E402
+from sim_phone import Phone, Failure, check, emu, device, flash_for, options, parse
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/emu'))
 from emu import PhoneDeadline, phone_sleep  # noqa: E402
 
@@ -57,10 +54,15 @@ def copy_text(phone, multipart):
     phone.await_line('ui: shown messages/messages keys', timeout=12)
     phone.press('down:180', 'kp_enter:180')
     phone.await_line('ui: shown messages/message keys', timeout=12)
+    # A failed message offers "Send again" before New SMS, Delete and Copy to SIM.
+    downs = ['down:180'] * (3 if match[2] == '3' else 2)
     for key in ('f2', 'f1'):
-        phone.press('kp_enter:180', 'down:180', 'down:180', 'kp_enter:180')
+        phone.press('kp_enter:180', *downs, 'kp_enter:180')
         phone.shot(phone.log.parent, 'confirm')
+        phone.pos = phone.log.stat().st_size
         phone.press(key + ':180')
+        if key == 'f1':
+            phone.await_line(r'ui: shown messages/message\+toast', timeout=20)
         phone_sleep(phone.name, 1)
         phone.shot(phone.log.parent, key)
         if key == 'f2':
@@ -111,7 +113,7 @@ def exercise(args, storage):
                                       files={SMS: dict(invalidated=False, records=records)})))
     flash = args.flash.resolve() if args.flash else flash_for(args.board, args.name)
     phone = Phone(args.name, args.board, '1000', flash)
-    check(emu, 'start', phone.name, '--device', 'siemens-' + args.board,
+    check(emu, 'start', phone.name, '--device', device(args),
           '--flash', flash, '--serial', '--sim', 'virtual', '--sim-storage', str(storage),
           '--gsm', 'cell')
     try:
@@ -161,15 +163,10 @@ def exercise(args, storage):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', required=True, choices=['el71', 'e71', 's75'])
-    parser.add_argument('--name', default='sim-sms')
+    parser = options(__doc__, 'sim-sms')
     parser.add_argument('--copy', action='store_true')
     parser.add_argument('--multipart', action='store_true', help='copy two segments across occupied slots')
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument('--flash', type=Path)
-    source.add_argument('--no-build', action='store_true')
-    args = parser.parse_args()
+    args = parse(parser)
     if args.multipart:
         args.copy = True
     try:

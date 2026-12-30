@@ -1,8 +1,8 @@
 # App store
 
-In EL89 open **Apps → App store** (left softkey) or **Extras → App store**. The store uses
-the phone's Internet connection. Set the clock before connecting so TLS can check certificate
-dates.
+On E71, EL71, S75, S68 and C81 open **Apps → App store** (left softkey) or
+**App store** in the main menu (6). The store uses the phone's Internet connection. Set
+the clock before connecting so TLS can check certificate dates.
 
 **Browse apps** lists ten packages at a time, each in its newest version that runs on
 this firmware. **Search** uses the same catalog
@@ -11,7 +11,10 @@ even when there are no matches. Choose a result to see its version, download siz
 description. Options includes screenshots when available. Pictures opens a
 preview on demand.
 
-**System updates** has the latest stable and testing releases, each channel's
+**System updates** offers [Update system, Firmware only and Update apps](system-updates.md).
+The Store checks space before requesting any payloads. It streams changed default
+packages straight to flash and can reopen after reboot to finish an approved update.
+The manual lists have the latest stable and testing releases, each channel's
 history and a list of one-off builds. A different Git revision can be older.
 Check the release and version before installing. A release can offer a
 matching bundle of apps as a separate package under Options. The details
@@ -19,40 +22,175 @@ show its size separately. One-off builds show the uploaded filename so
 you can distinguish builds in the same folder. Installing the
 firmware alone leaves the installed apps in place for the new core to relink.
 
+## Store settings
+
+Open **App store → Settings → Store URL** to change the store, even while
+offline. The default is `https://fw89.siepatch.dev`. Enter an HTTPS URL or a
+hostname, such as `store.example.org`. A port and path prefix are optional,
+for example `https://store.example.org:8443/fw89`. A path prefix can be up to
+128 characters and applies to every store request. The URL accepts DNS names
+and IPv4 addresses. Leave out credentials, queries and fragments.
+
+The Store saves the address when you confirm the editor. **Reset URL** restores
+the default. Both addresses use HTTPS with the phone's normal certificate checks.
+
+## Upload logs
+
+**Upload logs** asks before sending the contents of `/data/fw89var/logs` to
+the configured store and shows the destination in the confirmation. Review
+[the logs](logs.md) first. They may contain
+device identifiers, crash reports and saved SIM details. The store sends all
+regular files in that tree, including subfolders, without redaction. It leaves
+the originals in place. Memory card logs and lines still buffered in RAM are
+outside this snapshot.
+
+The worker compresses the files in memory with miniz, so the Archives package
+is optional. The ZIP is limited to 2 MiB. Cancel stops packing or transmission.
+Once the server has received the body, cancelling cannot recall it.
+
 ## Downloads
+
+For [system updates](system-updates.md), open **Options** to choose **Install
+directly** or **Download, then install**. The following choices apply to
+individual catalog downloads and manual firmware installs.
 
 - **Download only** keeps a file in Downloads with its name, version and a
   digest prefix. Open it later in Files. Saving again to the same destination
   shows where the file is. The store never deletes that copy.
-- **Install** downloads a temporary copy, checks it and asks
-  before installing. Cancel removes that copy. The [package installer](apps-store.md)
-  removes its temporary copy when its job finishes, even if the store closed.
-- A [firmware update](updates.md) needs its source across shutdown. The store
-  hands the file to the phone's updater. The next boot removes the staging
-  file when its volume mounts.
+- **Install** uses a temporary file on disk. The store checks it and asks
+  before installing. Cancel removes the file. The [package installer](apps-store.md)
+  removes it when its job finishes, even if the store closed. For a
+  [firmware update](updates.md), the updater needs the file across shutdown.
+  The next boot removes it when its volume mounts.
+- **Install from RAM** downloads an app, matching bundle or system update
+  directly into memory. It asks for the same confirmation and installs to
+  flash as usual. Cancelling releases the buffer. This option never creates
+  a download file or falls back to disk.
 
-The phone tries the mounted memory card first, then internal storage if
+Before requesting the archive, the store checks both free heap and the
+largest free block and allocates the full download. It leaves 512 KiB for
+the system, TLS and UI. Firmware also reserves space next to the archive
+for the updater's request and screens, with the same [limits as ADB](updates.md#ram-uploads-over-adb).
+For packages, the store initially budgets another archive's worth of RAM.
+Before writing flash, it checks the ZIP directory against the remaining heap
+for the expanded members and the largest estimated linked module or set
+of shared files. A bundle needs workspace for one package at a time.
+If there isn't enough RAM, close other apps or choose **Install**.
+
+For disk downloads the phone tries the mounted memory card first, then internal storage if
 space or access prevents starting there. A transfer interrupted after it
 starts must be retried. The names .fw89-install.pkg89, .fw89-install.upd89
 and .fw89-preview.png plus .fw89-transfer.part in Downloads are reserved.
+The store replaces one that stayed behind, for example because its card was
+pulled during a transfer.
 
 ## Protocol
 
-The built-in app in apps/market uses the browser's HTTP worker with the
-SDK's TLS client. It contacts https://fw89-store.siepatch.dev only. The
-server project is fw89-swouta. The service uses schema 1.
+The built-in app in apps/market uses its own HTTP client (below) with the
+SDK's TLS client ([browser.md](browser.md#https-the-sdks-tls-client-sdksrctlsc-fw89tlsh)).
+The server project is fw89-store-backend. The service uses schema 1. The paths
+below are relative to the configured store's base URL, with any prefix preserved.
 
-- GET `/v1/apps?platform=PLATFORM&sdk=0.86&page=1&limit=10&q=TEXT` returns apps
-  and the total number of matches. `sdk` is the phone's `FW89_API_VERSION`. The
+- GET `/v1/PLATFORM/CHANNEL/release.json` returns the complete update inventory.
+  The target export table at `/files/<sha256>.exports.json` is fetched for a firmware change.
+  A retry uses the approved local copy or `/files/<sha256>.json` with its pinned hash.
+  The core and changed package files use the same download paths as manual installs.
+- POST `/v1/logs` sends the ZIP as the request body with `Content-Type: application/zip`
+  and a fixed Content-Length. Entries start with `logs/`. The server returns HTTP 200
+  after storing the archive privately. The client does not follow redirects or retry.
+- GET `/v1/apps?platform=PLATFORM&screen=WIDTHxHEIGHT&sdk=0.90&page=1&limit=10&q=TEXT` returns apps
+  and the total number of matches. `screen` gives the active panel size in pixels.
+  The shared `sgold` platform can have a 132×176, 130×130 or 128×160 panel.
+  An app can list supported sizes in its optional `screens` field. Firmware feeds
+  use the image name alone. `sdk` is the phone's `FW89_API_VERSION`. The
   server answers with the newest version of each app that runs on it, and leaves out
   apps with none ([limits](../sdk/guide.md#sdk-versions-in-the-app-store)).
 - GET `/v1/PLATFORM/{stable,testing}/{latest,history}.json` and
   `/v1/PLATFORM/one-offs.json` return updates. PLATFORM is sgold2-240x320
-  for E71 and EL71, sgold2-132x176 for S75 and S68. The store checks both
+  for E71 and EL71, sgold2-132x176 for S75, S68 and C81, and sgold for SGOLD.
+  The store checks both
   the build and the model list. The updater also checks the actual image.
-- JSON responses must fit the browser's 64 KiB page buffer. The client
+- JSON responses must fit the client's 64 KiB buffer. The client
   reads up to eight screenshot links per entry. Archive and image requests
   use `/files/<sha256>.<extension>`. They require a fixed Content-Length.
-  The worker streams the response to disk and checks SHA-256 before the
-  file becomes visible under its final name. The digest is supplied by the
+  The worker streams the response to disk or the reserved RAM buffer.
+  It checks SHA-256 before renaming the file or handing over the buffer. The digest is supplied by the
   same HTTPS service as the file.
+
+## The HTTP client (`apps/market/fetch.c`)
+
+A GET or log POST on a thread of its own (`fetch_start`, `fetch_get`, `fetch_cancel`, `fetch_finish`, and
+`fetch_drop`, which cancels without waiting: the thread frees the fetch when it ends, so leaving
+a page, loading another or closing the app never waits on the UI thread for a connect or a name
+being resolved; the package's code stays until the thread ends: see
+[sdk/guide.md](../sdk/guide.md)),
+32 KiB of stack (the TLS handshake runs on it), written for POSIX sockets and the SDK's TLS
+client because `apps/` sees only `sdk/include/fw89` and libc (NuttX-Apps' `webclient` is not an
+allowed include there):
+
+- The host is a number or a name (`getaddrinfo`, IPv4; `fw89 net`'s DNS client resolves it);
+  nothing found is `-ENOENT`.
+- `connect()` non-blocking with `poll()` in 250 ms steps, Cancel heard between them, and a 60 s
+  limit (NuttX's blocking connect waits for the stack's own 120 s timeout), the result read with
+  `SO_ERROR`.
+- For `https`, the session is made before the connect (`fw89_tls_new`: the first one parses the
+  root certificates, and a server counts its handshake time from the connect) and the handshake
+  follows the connect (`fw89_tls_open` until it no longer says `-EAGAIN`, Cancel and the limit
+  heard between the steps); everything after it, the request and the answer, goes through
+  `fw89_tls_read` and `fw89_tls_write`. A failure
+  of the handshake or of the certificate ends the fetch with the TLS client's reason
+  (`tls_error`, `tls_text` in the result).
+- A download request is `GET path HTTP/1.1`, `Host`, `User-Agent: FW89/0.1`, an `Accept` for
+  text and `Connection: close`. Buffered GETs advertise `Accept-Encoding: gzip`
+  and also accept plain responses. After HTTP dechunking, the client checks
+  the gzip member, CRC and decoded length within 64 KiB. Fixed-size binary
+  downloads request `identity` and reject additional content encodings.
+- The answer: the status line and headers up to 4 KiB (Content-Length, Transfer-Encoding:
+  chunked, Location, Content-Type); the body to Content-Length, chunked, or to the end of the
+  connection, whichever comes first (a server may keep it open); at most 64 KiB (`FETCH_MAX`, `truncated` says so). A connection that ends before
+  the length or the last chunk sets `incomplete`. Something that isn't HTTP is
+  shown as it came (`status` 0).
+- Timeouts: `SO_RCVTIMEO` in 250 ms waits, so that Cancel is heard within one, and 60 s without
+  a byte from the server (`FETCH_TIMEOUT_MS`) is `-ETIMEDOUT` (*No answer in time*); a reset
+  after data is the end of that answer. Cancel is `-ECANCELED`. The handshake's time and the
+  answer's are each counted from their own start (the answer's from the request sent), and over
+  TLS every byte the client takes from the socket counts (`fw89_tls_received`), not only whole
+  records: a record is up to 16 KiB, a minute of GPRS. The 60 s are for GPRS: in the emulator's
+  cell a 1440-byte segment takes about 3.7 s of air, and the server's TCP, whose retransmission
+  timer is shorter than that round trip, sends segments again that queue in the cell ahead of
+  the new ones; 22 s without a new byte were measured in an 8 KiB download that then completed.
+
+`fetch_finish` joins the thread and returns the answer (`status`, `reason`, `location`,
+`content_type`, `content_length`, `chunked`, `truncated`, `err`, `tls_error`, `tls_text`,
+`body`). The thread's result body is the caller's to free.
+
+Images print `fetch: timeline dns <ms> connect <ms> tls <ms> request <ms> answer <ms> end <ms>
+(err <n>)` for each (from the fetch's start, -1 when not reached).
+
+## Testing
+
+- `apps.test_url` (`test/host/market/test_url.c`): parsing and joining URLs (`http` and `https`, the
+  default ports, the scheme kept across links and redirects), plus Store URL validation and
+  request construction with a custom prefix and port, with ASan and UBSan.
+- `apps.test_fetch` (`test/host/market/test_fetch.c`): the client against a server of the
+  test's own (Content-Length, chunked, 302, 404, HTTP/1.0 to the end of the connection, 80 KiB
+  cut at 64 KiB, connections that end early, not HTTP, a timeout) and against the phone's test server (`httpd.c`, the
+  same code), plus connection refused, a name that resolves to nothing, Cancel, and Cancel and
+  `fetch_drop` while connecting (a loopback listener with a full backlog). Over
+  TLS, against a Python TLS server (`test/host/market/tls_server.py`) with the test
+  certificates `test/fixtures/tls/gen.py` makes at build time with the openssl command: TLS
+  1.3 and TLS 1.2, by name and by address, an EC and an RSA certificate, RSA-PSS and an
+  ECDSA P-384 in the chain, every answer shape over TLS, the phone's test server with `--tls`
+  both ways round (and `https://` at the plain one); and refused, each for its reason: an
+  unknown CA, a self-signed certificate, an expired one, one not yet valid, one for another
+  host, a TLS 1.1-only server, a plain HTTP server on the TLS port; the clock (the link's
+  `--wrap=time` at 2 January 1970, and the RTC reporting `reset` and `not-set`); Cancel and
+  the timeout while the handshake waits for a server that never speaks; the longest
+  certificate text (a self-signed, expired, SHA-1, RSA-1024 one for another host: the
+  reasons cut to fit, the bracket closed); the SDK's calls
+  alone. `TEST_VERBOSE=1` prints each GET's result.
+- `test_catalog` and `test_download` in the same folder: the catalog's answers, disk downloads, RAM limits, cancellation and verification.
+- The HTTPS test also opens the ZIP received from the client and checks the contents
+  against a synthetic log larger than the response buffer.
+- **Emulator:** `emu_test market` (`test/emu/market_test.py`) walks the Store offline,
+  including editing and resetting the URL.

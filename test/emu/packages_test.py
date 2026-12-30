@@ -2,15 +2,21 @@
 # SPDX-License-Identifier: MIT
 """Installed packages (D111 step 4): the store, the installer and their UI in the emulator.
 
-Builds build/<board>-debug/ and boots it twice.
+Builds build/<board>/ and boots it twice.
 
 First, with the SDK's examples in /data/pkg (--rw, so what the phone writes stays):
   - the store mounts an empty apps area, cut into writable and flasher-only pieces;
   - the terminal installs shout.pkg89 (the textutil library, shout, and its share/ file) and
     runs shout from the PATH (also as shout.elf), which reads /app/share/shout/motd.txt; installs hot.elf and runs
-    its hot function from the hot window; installs the documents app, built from apps/documents
+    its hot function from the hot window; installs the archives app, built from apps/archives
     with the SDK as an outside developer would, opens it, closes it and uninstalls it;
-  - /app/bin lists the programs (shout.elf, hot.elf), /app/lib textutil.elf, /app/packages a
+  - the terminal installs all.pkg89, a collection of shout, hot and spin (fw89pkg.py collect), twice
+    as those three packages. The first install removes hot's old share/ file and it still runs.
+    The second writes nothing;
+  - an app shows a large icon that only the icons package has, at the menu's size without it;
+  - a new version of a 1.2 MB library is written over the installed one, two erase blocks of it, and
+    the program that uses it isn't written (test/arm/appstore/modules/big.c);
+  - /app/bin lists the programs (shout.elf, hot.elf), /app/lib textutil.so, /app/packages a
     .pkg89 per package (shout.pkg89 with textutil in it, hot.pkg89);
   - Files installs counter.elf (Install, then the dialog's left key), Files shows it in /app/bin
     and opens it as an app; the terminal's install of hot while it runs closes it first and says
@@ -25,7 +31,7 @@ First, with the SDK's examples in /data/pkg (--rw, so what the phone writes stay
     package) with no app open, Files' install screen says it stops the music
     (goldens/packages-install-stops.png); the install stops it where it was and succeeds, the
     queue resumes from there, and the terminal's uninstall says "Stopped music";
-  - the terminal refuses to uninstall textutil (shout uses it) and uninstalls hot; Files
+  - the terminal names what uses textutil (shout) and leaves it and uninstalls hot; Files
     uninstalls the package shout from /app/packages, textutil with it;
   - Files's install and the power cut run with the emulator's NOR times (the chip's):
     the UI answers during the install (its progress dialog: files-installing.png), no heartbeat
@@ -57,9 +63,10 @@ import tempfile
 import time
 import tomllib
 import wave
+import zipfile
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
@@ -69,7 +76,7 @@ from key_log import QEMU_KEYS  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/emu'))
 from emu import PhoneDeadline, phone_sleep  # noqa: E402
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
-GEN = {'el71': 'sgold2-240x320', 's75': 'sgold2-132x176', 's68': 'sgold2-132x176'}
+GEN = {'el71': 'sgold2-240x320', 's75': 'sgold2-132x176', 's68': 'sgold2-132x176', 'c81': 'sgold2-132x176'}
 BAD = re.compile(r'assert|unclaimed|PANIC|up_assert|did not reach its own code|'
                  r'wdt: .*(missed|late|ran out)')
 # The kit's packages for "another core" (tools/appstore/storetool.c --shift).
@@ -98,9 +105,19 @@ def golden_ok(emu, name, shot, golden, update):
     return shot_ok and same_below_status(shot, golden)
 
 
+def icon_height(shot):
+    """The rows with ink in the middle of the screen, first to last."""
+    with Image.open(shot) as im:
+        w, h = im.size
+        box = im.convert('RGB').crop((w // 8, h // 5, w * 7 // 8, h * 4 // 5))
+        back = Image.new('RGB', box.size, box.getpixel((0, 0)))
+        ink = ImageChops.difference(box, back).getbbox()
+        return ink[3] - ink[1] if ink else 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 's75', 'c81', 's68', 'c81'))
     p.add_argument('--name', help='emulator instance (default: packages-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
     p.add_argument('--update-goldens', action='store_true',
@@ -189,9 +206,9 @@ def main():
         check(not bad, f'{what}: no assertion or unclaimed fault' + (f' ({bad[0]})' if bad else ''))
 
     if not a.no_build:
-        if run([PY, 'tools/fw89.py', 'build', '--board', board, '--debug']).returncode != 0:
+        if run([PY, 'tools/fw89.py', 'build', '--board', board]).returncode != 0:
             sys.exit(f'FAIL {board}: packages: the build failed')
-    examples = ROOT / f'build/{GEN[board]}-debug/sdk/examples'
+    examples = ROOT / f'build/{GEN[board]}/sdk/examples'
     roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
     keys = {role: QEMU_KEYS[roles[role]] for role in ('center', 'soft_left', 'soft_right')}
     pkgs = {n: examples / n for n in ('shout.pkg89', 'hot.elf', 'counter.elf', 'spin.elf')}
@@ -200,24 +217,27 @@ def main():
             sys.exit(f'FAIL {board}: packages: no {f}')
     data = Path(tempfile.mkdtemp(prefix='packages-data-'))
     try:
-        # The documents app, built outside the firmware with the SDK as a developer would, with
-        # an id of its own (test/emu/packages/docs.c): the built-in one holds "documents".
-        sdk = ROOT / f'build/{GEN[board]}-debug/sdk'
+        # The archives app, built outside the firmware with the SDK as a developer would, with
+        # an id of its own (test/emu/packages/docs.c): the built-in one holds "archives".
+        sdk = ROOT / f'build/{GEN[board]}/sdk'
         objs = []
         for src in ['test/emu/packages/docs.c',
-                    *sorted(str(f.relative_to(ROOT)) for f in (ROOT / 'apps/documents').glob('*.c'))]:
+                    *sorted(str(f.relative_to(ROOT)) for f in (ROOT / 'apps/archives').glob('*.c'))]:
             objs.append(data / f'{Path(src).stem}.o')
             if run([PY, 'tools/sdk/fw89pkg.py', 'cc', '--sdk', sdk, '-Wall', '-Wextra', '-Werror',
                     '-c', src, '-o', objs[-1]]).returncode:
-                sys.exit(f'FAIL {board}: packages: the documents app does not build with the SDK')
+                sys.exit(f'FAIL {board}: packages: the archives app does not build with the SDK')
         pkgs['docs.elf'] = data / 'docs.elf'
         if run([PY, 'tools/sdk/fw89pkg.py', 'elf', '--sdk', sdk, '-o', pkgs['docs.elf'],
                 *objs]).returncode:
-            sys.exit(f'FAIL {board}: packages: the documents module does not link')
-        # The image's own documents package carries its components' licence texts (D131).
-        pkgs['documents.pkg89'] = ROOT / f'build/{GEN[board]}-debug/packages/documents.pkg89'
+            sys.exit(f'FAIL {board}: packages: the archives module does not link')
+        # The image's archives package has no installed notice record.
+        pkgs['archives.pkg89'] = ROOT / f'build/{GEN[board]}/packages/archives.pkg89'
+        with zipfile.ZipFile(pkgs['archives.pkg89']) as z:
+            if 'share/LICENSES.txt' in z.namelist():
+                sys.exit(f'FAIL {board}: archives contains installed licence text')
         # The codecs package (Vorbis) and a minute of Ogg for mediad: playback that holds it.
-        pkgs['codecs.pkg89'] = ROOT / f'build/{GEN[board]}-debug/packages/codecs.pkg89'
+        pkgs['codecs.pkg89'] = ROOT / f'build/{GEN[board]}/packages/codecs.pkg89'
         (data / 'music').mkdir()
         tone = data / 'tone.wav'
         with wave.open(str(tone), 'wb') as w:
@@ -228,6 +248,11 @@ def main():
                                    for i in range(8000 * 60)))
         if run(['oggenc', '-Q', '-q', '0', tone, '-o', data / 'music/tone.ogg']).returncode:
             sys.exit(f'FAIL {board}: packages: oggenc failed')
+        # What the image decodes itself (AAC-LC) and what it leaves to the codecs package.
+        for f in ('lc.m4a', 'lc.aac', 'v25.mp3', 'tone.flac', 'tone.ogg'):
+            if run(['ffmpeg', '-v', 'error', '-t', '2', '-i', tone,
+                    *(['-ar', '44100', '-b:a', '64k'] if f.startswith('lc') else []), data / f]).returncode:
+                sys.exit(f'FAIL {board}: packages: ffmpeg does not make {f}')
         tone.unlink()
         # hot with 1.5 MiB of incompressible data: its write takes seconds on the chip's times,
         # so the power cut can fall inside it.
@@ -237,11 +262,53 @@ def main():
         if run([PY, 'tools/sdk/fw89pkg.py', 'pkg', '-o', pkgs['hot-big.pkg89'], '--name', 'hot',
                 '--version', '1.0', '--res', f'filler.bin={filler}', pkgs['hot.elf']]).returncode:
             sys.exit(f'FAIL {board}: packages: hot-big.pkg89 does not build')
+        pkgs['all.pkg89'] = data / 'all.pkg89'
+        if run([PY, 'tools/sdk/fw89pkg.py', 'collect', '-o', pkgs['all.pkg89'], '--name', 'all',
+                '--version', '1.0', pkgs['shout.pkg89'], pkgs['hot.elf'], pkgs['spin.elf']]).returncode:
+            sys.exit(f'FAIL {board}: packages: all.pkg89 does not build')
+        # Not in /data/pkg, whose files the screenshots count.
+        (data / 'big').mkdir()
+        shutil.copyfile(pkgs['shout.pkg89'], data / 'big/sample.ZIP')
+        # A desktop ZIP with a compressed manifest at the end, a comment and no block table.
+        with zipfile.ZipFile(pkgs['shout.pkg89']) as src, zipfile.ZipFile(
+                data / 'big/plain.ZIP', 'w', zipfile.ZIP_DEFLATED) as dst:
+            for member in src.namelist()[2:] + ['manifest']:
+                dst.writestr(member, src.read(member))
+            dst.comment = b'FW89 disk install'
+        legacy = data / 'legacy.txt'
+        legacy.write_text('old resource')
+        if run([PY, 'tools/sdk/fw89pkg.py', 'pkg', '-o', data / 'big/hot-with-files.pkg89',
+                '--name', 'hot', '--version', '1.0', '--res', f'legacy.txt={legacy}',
+                pkgs['hot.elf']]).returncode:
+            sys.exit(f'FAIL {board}: packages: hot-with-files.pkg89 does not build')
+        legacy.unlink()
+        big = ROOT / 'test/arm/appstore/modules/big.c'
+        for what, defs, opts in (
+                ('big-1.0', ['-DVER="1.0"', '-DMARK=1', '-DPAD=1200000'], []),
+                ('big-1.1', ['-DVER="1.1"', '-DMARK=2', '-DPAD=1200000'], []),
+                ('caller', ['-DCALLER'], ['--lib', data / 'big-1.0.elf'])):
+            if run([PY, 'tools/sdk/fw89pkg.py', 'cc', '--sdk', sdk, *defs, '-c', big, '-o',
+                    data / f'{what}.o']).returncode or \
+                    run([PY, 'tools/sdk/fw89pkg.py', 'elf', '--sdk', sdk, *opts, '-o',
+                         data / f'{what}.elf', data / f'{what}.o']).returncode or \
+                    run([PY, 'tools/sdk/fw89pkg.py', 'pkg', '--name', what.split('-')[0], '--version',
+                         '1.0', '-o', data / f'big/{what}.pkg89', data / f'{what}.elf']).returncode:
+                sys.exit(f'FAIL {board}: packages: {what} does not build')
+        # An app with a large icon that only the icons package has.
+        if run([PY, 'tools/sdk/fw89pkg.py', 'cc', '--sdk', sdk, '-Wall', '-Wextra', '-Werror', '-c',
+                'test/emu/packages/large.c', '-o', data / 'large.o']).returncode or \
+                run([PY, 'tools/sdk/fw89pkg.py', 'elf', '--sdk', sdk, '-o', data / 'big/large.elf',
+                     data / 'large.o']).returncode:
+            sys.exit(f'FAIL {board}: packages: large.elf does not build')
+        shutil.copyfile(ROOT / f'build/{GEN[board]}/packages/icons.pkg89',
+                        data / 'big/icons.pkg89')
+        for f in data.glob('big-*.*'):
+            f.unlink()
         (data / 'pkg').mkdir()
         for n, f in pkgs.items():
             shutil.copyfile(f, data / 'pkg' / n)
         flash = out / 'flash.bin'
-        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
                 '--no-samples', '--no-default-packages', '--out', flash]).returncode != 0:
             sys.exit(f'FAIL {board}: packages: the flash failed (is FW89_FULLFLASH_'
                      f'{board.upper()} set?)')
@@ -259,6 +326,8 @@ def main():
 
             check(term('install /data/pkg/shout.pkg89', r'terminal\| shout installed'),
                   'the terminal installs shout.pkg89')
+            check(term('install /data/big/plain.ZIP', r'terminal\| shout installed'),
+                  'ordinary ZIP with the same modules installs from disk')
             ok = term('shout hi there', r'terminal\| EREHT')
             check(ok and wait(r'terminal\| Shout is a sample package', 0, 5),
                   'shout runs from the PATH with textutil and reads /app/share/shout')
@@ -269,33 +338,97 @@ def main():
             check(term('hot 100', r'terminal\| hot: sum 5050 calls 1 at 0x9f[89a-f]'),
                   'hot runs its hot function from the hot window')
             check(term('install /data/pkg/docs.elf', r'terminal\| docs installed'),
-                  'the terminal installs the documents app built with the SDK')
+                  'the terminal installs the archives app built with the SDK')
+            check(send('fw89 files open /data/big/sample.ZIP', r'files: OK', 5) and
+                  send('fw89 ui-state', r'ui-state: docs/', 5),
+                  'Files starts a cold installed handler by extension')
+            # This SDK-only handler has no bundled archive readers. The core stub
+            # returns ENOSYS, so dismiss its error before closing the app.
+            deadline = PhoneDeadline(name, 10)
+            error = False
+            while not deadline.expired():
+                start = mark()
+                send('fw89 ui-state', r'ui-state: [^\r\n]+', 3)
+                if any('ui-state: docs/archives+error' in x for x in since(start)):
+                    error = True
+                    break
+            check(error, 'the SDK handler reports the missing archive readers')
+            if error:
+                key('soft_right', 1)
+            start = mark()
+            key('soft_right', 1)
+            check(wait(r'program: docs unloaded', start, 10), 'the file handler closes')
             check(send('fw89 files open /app/bin/docs.elf', r'files: OK', 5) and
                   send('fw89 ui-state', r'ui-state: docs/', 5),
-                  'the installed documents app opens')
+                  'the installed archives app opens')
             start = mark()
             key('soft_right', 1)
             check(wait(r'program: docs unloaded', start, 10), 'and is unloaded when closed')
             check(term('uninstall docs', r'terminal\| docs uninstalled'), 'and uninstalls')
-            check(send('fw89 about licenses', r'about: OK licenses \d+, packages 0', 5),
-                  'About lists no package licences while none is installed')
-            key('soft_right', 1)
-            key('soft_right', 1)
-            check(term('install /data/pkg/documents.pkg89', r'terminal\| documents installed', 60),
-                  'the terminal installs the image\'s documents.pkg89')
-            check(term('ls /app/share/documents', r'terminal\| .*LICENSES\.txt'),
-                  'its licence texts are in /app/share/documents')
-            check(send('fw89 about licenses', r'about: OK licenses \d+, packages 1', 5),
-                  'About lists them after the image\'s own')
-            key('soft_right', 1)
-            key('soft_right', 1)
-            check(term('uninstall documents', r'terminal\| documents uninstalled'),
+            check(term('install /data/pkg/archives.pkg89', r'terminal\| archives installed', 60),
+                  'the terminal installs the image\'s archives.pkg89')
+            check(term('uninstall archives', r'terminal\| archives uninstalled'),
                   'and it uninstalls')
+
+            def large_icon(what):
+                shot = out / f'large-icon-{what}.png'
+                shown = send('fw89 files open /app/bin/large.elf', r'files: OK', 5) and \
+                    send('fw89 ui-state', r'ui-state: large/main', 5)
+                no_toast()
+                height = icon_height(shot) if shown and emu('shot', name, shot) else 0
+                begin = mark()
+                key('soft_right', 1)
+                wait(r'program: large unloaded', begin, 10)
+                return height
+
+            menu, hero = (26, 56) if board == 'el71' else (18, 32)
+            check(term('install /data/big/large.elf', r'terminal\| large installed'),
+                  'an app with a large icon of the icons package installs')
+            height = large_icon('without')
+            check(0 < height <= menu, f'without that package it has the menu\'s size: {height} pixels')
+            check(term('install /data/big/icons.pkg89', r'terminal\| icons installed', 60),
+                  'the icons package installs')
+            height = large_icon('with')
+            check(menu < height <= hero, f'and the icon is large: {height} pixels')
+            check(term('uninstall icons', r'terminal\| icons uninstalled'), 'the package uninstalls')
+            check(term('uninstall large', r'terminal\| large uninstalled'), 'the app uninstalls')
+            check(term('install /data/big/hot-with-files.pkg89', r'terminal\| hot installed') and
+                  'legacy.txt' in ls('/app/share/hot'), 'hot installs its resource')
+            start = mark()
+            check(term('install /data/pkg/all.pkg89', r'terminal\| all installed', 60) and
+                  all(wait(rf'store: package {n} \(0\)', start, 1) for n in ('shout', 'hot', 'spin')),
+                  'a .pkg89 of packages installs each of them')
+            share = {entry.rstrip('/') for entry in ls('/app/share')}
+            check('shout' in share and 'hot' not in share and term('hot 10', r'terminal\| hot: sum 55'),
+                  'updating to a package without resources removes its share files and hot still runs')
+            start = mark()
+            check(term('install /data/pkg/all.pkg89', r'terminal\| all installed', 60) and
+                  not wait(r'store: step (room|write)', start, 1), 'and again, unchanged, writes nothing')
+            start = mark()
+            check(term('install /data/big/big-1.0.pkg89', r'terminal\| big installed', 60) and
+                  term('install /data/big/caller.pkg89', r'terminal\| caller installed', 60) and
+                  term('caller', r'terminal\| mark 100 101'), 'a library of 1.2 MB and its user')
+            shown = next((x for x in since(start) if re.search(r'terminal\| .*: \d+%', x)), '')
+            check(shown.rstrip().endswith(': 0%'),
+                  f'after a .pkg89 of packages the next progress starts at 0 ({shown.strip()})')
+            start = mark()
+            check(term('install /data/big/big-1.1.pkg89', r'terminal\| big installed', 60) and
+                  wait(r'store: step write \d+ ms, 2 erases', start, 1) and
+                  not any(re.search(r'store: step \w+ \d+ ms, \d+ erases, (\d{4,}|[6-9]\d\d) KiB', x)
+                          for x in since(start)),
+                  'its new version is written over it, two erase blocks')
+            check(term('caller', r'terminal\| mark 200 201'), 'its user calls the new one')
+            check(term('uninstall caller', r'terminal\| caller uninstalled') and
+                  term('uninstall big', r'terminal\| big uninstalled'), 'and both uninstall')
+            names = ls('/app/packages')
+            check({'shout.pkg89', 'hot.pkg89', 'spin.pkg89'} <= names and 'all.pkg89' not in names,
+                  f'and they are packages of their own ({names})')
+            check(term('shout again', r'terminal\| NIAGA'), 'shout runs after it')
             names = ls('/app/bin')
             check({'shout.elf', 'hot.elf'} <= names and not any(n.endswith('.pkg89') for n in names),
                   f'/app/bin has the programs shout.elf and hot.elf, and no .pkg89 ({names})')
             names = ls('/app/lib')
-            check('textutil.elf' in names, f'/app/lib has textutil.elf ({names})')
+            check('textutil.so' in names, f'/app/lib has textutil.so ({names})')
             names = ls('/app/packages')
             check({'shout.pkg89', 'hot.pkg89'} <= names and 'textutil.pkg89' not in names,
                   f'/app/packages has a .pkg89 per package, a bundle\'s and a lone module\'s '
@@ -374,8 +507,29 @@ def main():
             # Music playing in the background (no app open) holds the codecs package: a write
             # stops it where it is (owner 2026-12-19: "just stop the music"), the install goes
             # ahead, and the queue resumes from there.
+            def decoded(f, *backend):
+                start = mark()
+                send(f'fw89 decode /data/{f} {" ".join(backend)}', r'decode: (backend=|error)', 30)
+                pcm = by = None
+                for x in since(start):
+                    if m := re.search(r'PCM (\d+ [0-9a-f]{64})', x):
+                        pcm = m[1]
+                    if m := re.search(r'decode: backend=(\S+)', x):
+                        by = m[1]
+                return pcm, by
+
+            lc = decoded('lc.m4a')
+            check(lc[0] and lc[1] == 'm4a-dsp', f'AAC-LC plays without the codecs package ({lc[1]})')
+            rare = (('v25.mp3',), ('tone.flac', '--backend', 'dr_flac'),
+                    ('tone.ogg', '--backend', 'tremor'), ('lc.aac', '--backend', 'pvaac'))
+            for f in rare:
+                check(decoded(*f) == (None, None), f'{" ".join(f)}: refused without it')
             check(term('install /data/pkg/codecs.pkg89', r'terminal\| codecs installed', 60),
                   'the terminal installs codecs.pkg89')
+            check(decoded('lc.m4a') == lc, 'AAC-LC decodes to the same samples with it')
+            for f in rare:
+                pcm, by = decoded(*f)
+                check(pcm is not None, f'{" ".join(f)}: decoded with it ({by})')
 
             def media_now():
                 start = mark()
@@ -423,8 +577,8 @@ def main():
                   wait(r'terminal\| Stopped music$', start, 1),
                   'the terminal\'s uninstall stops the music too, and says so')
 
-            check(term('uninstall textutil', r'terminal\| textutil is a library other packages'),
-                  'the terminal refuses to uninstall a library in use')
+            check(term('uninstall textutil', r'terminal\| uninstall -a textutil'),
+                  'the terminal says what uses a library, and how to uninstall them together')
             check(term('uninstall hot', r'terminal\| hot uninstalled'),
                   'the terminal uninstalls hot')
             check(term('hot', r'terminal\| .*unknown command'), 'hot is gone')
@@ -472,7 +626,7 @@ def main():
             stop('cut')
 
         # --- A new core: the kit's packages linked against another core --------------------
-        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
                 '--no-samples', '--no-default-packages', '--out', flash,
                 '--package', pkgs['counter.elf'],
                 '--package', pkgs['shout.pkg89'], '--package', pkgs['hot.elf'],
@@ -521,7 +675,7 @@ def main():
             stop('new-core')
 
         # --- The kit's packages for this core: uninstalled from flash the phone doesn't write ---
-        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+        if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
                 '--no-samples', '--no-default-packages', '--out', flash,
                 '--package', pkgs['counter.elf'],
                 '--package', pkgs['shout.pkg89']]).returncode != 0:
@@ -529,15 +683,31 @@ def main():
         begin = 0
         try:
             boot(flash, 'kit packages')
+            check(wait(r'store: \d+ modules, .*mounted in \d+ ms \(flash \d+ ms, 0 erases, 0 KiB '
+                       r'programmed\)', begin, 30),
+                  'packages linked to this core\'s fixed slots start without a relink')
+            check(wait(r'store: [1-9]\d* records summed', begin, 1),
+                  'the first start sums every record')
+            check(wait(r'store: [1-9]\d* records listed', begin, 60), 'and lists them')
+            clean(begin, 'kit packages')
+        finally:
+            stop('kit')
+        listed = out / 'flash-listed.bin'
+        shutil.copyfile(run_dir / 'flash.bin', listed)
+        begin = 0
+        try:
+            boot(listed, 'kit packages again')
+            check(wait(r'store: 0 records summed', begin, 30), 'the next start sums none')
+            check(term('shout ok', r'terminal\| KO'), 'the listed shout runs')
             check(term('uninstall counter', r'terminal\| counter uninstalled'),
                   'the terminal uninstalls a package the kit put in (a tombstone)')
             check(term('uninstall shout', r'terminal\| shout uninstalled'),
                   'and shout, with its bundle')
             check(not term('packages', r'terminal\| (counter|shout|textutil) ', 5),
                   'none of them is left')
-            clean(begin, 'kit packages')
+            clean(begin, 'kit packages again')
         finally:
-            stop('kit')
+            stop('kit-again')
     finally:
         shutil.rmtree(data, ignore_errors=True)
 

@@ -28,6 +28,11 @@ class FlashVariant(unittest.TestCase):
             for src in (alias, flash, self.boards / 'missing'):
                 with self.assertRaises(emu.EmuError):
                     emu.start('board', 'siemens-el71', src)
+            other = Path(self.tmp.name) / 'flash.bin'
+            other.write_bytes(b'flash')
+            for kind, arg in (('sdcard', str(flash)), ('mic', str(flash)), ('camera', f'video:{flash}')):
+                with self.subTest(kind=kind), self.assertRaisesRegex(emu.EmuError, 'outside the run dir'):
+                    emu.start('board', 'siemens-el71', other, **{kind: arg})
             stop.assert_not_called()
             self.assertEqual(flash.read_bytes(), b'keep')
 
@@ -56,9 +61,25 @@ class FlashVariant(unittest.TestCase):
 
     def test_pair(self):
         text = self.board('siemens-el71+flash-0089.880d-0001.227e')
-        self.assertIn('[peripheral.FLASH0]\nprops = { vid = 0x0089, pid = 0x880D }', text)
-        self.assertIn('[peripheral.FLASH1]\ntype = "cfi-flash"\npins = { CE = "EBU_CS2" }\n'
+        self.assertIn('[peripheral.FLASH0]\nprops = { vid = 0x0089, pid = 0x880D, pid2 = 0, pid3 = 0 }', text)
+        self.assertIn('[peripheral.FLASH1]\ntype = "cfi-flash"\n' + emu.FLASH1_PINS + '\n'
                       'props = { vid = 0x0001, pid = 0x227E, pid2 = 0x2230, pid3 = 0x2200 }', text)
+
+    def test_first_die_address_lines(self):
+        src = self.boards / 'siemens-el71.toml'
+        wide = '"A[0..24]" = "EBU_A[0..24]"'
+        src.write_text(f'[peripheral.FLASH0]\npins = {{ {wide} }}\n')
+        for chip in ('0001.227e', '0089.880d', '0089.8819', '0089.881c'):
+            with self.subTest(chip=chip):
+                text = self.board(f'siemens-el71+flash-{chip}-0001.227e')
+                self.assertIn('extends = "boards/siemens-el71.toml"', text)
+                board = Path(self.tmp.name) / 'run/boards' / src.name
+                self.assertIn('"A[0..23]" = "EBU_A[0..23]"', board.read_text())
+        for chip in ('0020.8819', '0089.887e'):
+            with self.subTest(chip=chip):
+                text = self.board(f'siemens-el71+flash-{chip}')
+                self.assertIn('extends = "../board/siemens-el71.toml"', text)
+        self.assertIn(wide, src.read_text())
 
     def test_named_variant(self):
         self.assertEqual(emu.flash_peripherals(self.boards / 'siemens-s75.toml'), ['FLASH0', 'FLASH1'])
@@ -68,7 +89,7 @@ class FlashVariant(unittest.TestCase):
 
     def test_single(self):
         text = self.board('siemens-el71+flash-0089.887e')
-        self.assertIn('props = { vid = 0x0089, pid = 0x887E }', text)
+        self.assertIn('props = { vid = 0x0089, pid = 0x887E, pid2 = 0, pid3 = 0 }', text)
         self.assertNotIn('FLASH1', text)
         with self.assertRaisesRegex(emu.EmuError, 'second flash'):
             self.board('siemens-s75+flash-0089.887e')
@@ -114,7 +135,7 @@ class Battery(unittest.TestCase):
         self.assertIn('[peripheral.BATTERY]\nprops = { voltage = 3900 }', text)
         _, text = self.board('siemens-s75+flash-0089.887e')
         self.assertIn(f'[peripheral.BATTERY]\nprops = {{ voltage = {emu.BATTERY_MV} }}', text)
-        self.assertIn('props = { vid = 0x0089, pid = 0x887E }', text)
+        self.assertIn('props = { vid = 0x0089, pid = 0x887E, pid2 = 0, pid3 = 0 }', text)
 
     def test_none(self):
         self.assertEqual(self.board('siemens-s75', 0), ('siemens-s75', None))

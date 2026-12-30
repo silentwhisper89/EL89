@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The stock DSP startup stream bundled into every FW89 image (doc/decisions.md D12, amended
-2026-12-14).
+"""The stock DSP startup stream bundled into every FW89 image (doc/decisions.md D12).
 
 At build time the stream is taken from the phone's fullflash (FW89_AUDIO_<PHONE>, else
 FW89_FULLFLASH_<PHONE>, as tools/embedded_audio.py), checked against the board's accepted hashes
@@ -8,8 +7,8 @@ FW89_FULLFLASH_<PHONE>, as tools/embedded_audio.py), checked against the board's
 into gen/fw89_dsp_stream.h, which platform/dsp/manager.c boots the DSP from. The phone's flash is
 never searched at run time. The header is private data: it lives in build/ only.
 
-A phone without a fullflash gets no stream: the build says so loudly and the image runs without
-the DSP. A fullflash without an accepted stream fails the build.
+Application builds use a verified vendor stream for phones without backups. Bare bring-up
+builds may run without the DSP. A supplied fullflash must contain an accepted stream.
 """
 import hashlib
 import json
@@ -114,7 +113,7 @@ def header(streams):
     return '\n'.join(lines).encode()
 
 
-def generate(phones, gen, log=print, required=False):
+def generate(phones, gen, log=print, required=False, fallback=None):
     """Writes gen/fw89_dsp_stream.h for PHONES (one image's). Returns the phones left without a
     stream; raises ValueError when a given fullflash has no accepted one, or (REQUIRED, every
     fw89 image and RAM payload) when a phone has no fullflash."""
@@ -124,6 +123,13 @@ def generate(phones, gen, log=print, required=False):
         dsp = flashmap(gen, phone, phones)['dsp']
         if not dsp.get('stream_sha256'):
             missing.append(phone)
+            continue
+        if fallback and phone in fallback:
+            address, stream = fallback[phone]
+            if hashlib.sha256(stream).hexdigest() not in dsp['stream_sha256']:
+                raise ValueError(f'{phone}: unapproved vendor DSP stream')
+            streams.append((phone, dsp['mask'], address, stream))
+            log(f'dsp stream: {phone} from third_party/stock-resources')
             continue
         if not path:
             if required:

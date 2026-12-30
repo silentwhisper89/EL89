@@ -62,16 +62,9 @@ def exercise(name, flash, payload=None):
         emu.phone_sleep(name, 3)
         press(name, con, 'kp_enter')
         emu.phone_sleep(name, 2)  # the menu ignores # until its apps are listed
-        # The RAM image's menu opens on Java, Settings the gear at the bottom right; # opens
-        # the last of the installed one's, Settings.
-        for key in (('down', 'right', 'right') if payload else ('kp_divide',)):
-            press(name, con, key)
-        if payload:
-            press(name, con, 'kp_enter')
-        # Date and time follows Display in the RAM image's rows, Sound and Display otherwise.
-        for _ in range(1 if payload else 2):
-            press(name, con, 'down')
-        press(name, con, 'kp_enter')  # Date and time
+        press(name, con, 'kp_divide')  # the menu's last item, Settings
+        press(name, con, '5' if payload else '9')  # Date and time
+        press(name, con, 'down')  # below Automatic
         press(name, con, 'kp_enter')  # Date
         for digit in '01012030':
             press(name, con, digit)
@@ -100,16 +93,16 @@ def main():
     parser.add_argument('--ram', action='store_true')
     args = parser.parse_args()
     if not args.no_build:
-        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold-132x176',
+        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold',
             *(['--ram'] if args.ram else []))
     base = Path(os.environ['FW89_FULLFLASH_S66'])
     with tempfile.TemporaryDirectory(dir=ROOT / 'build') as tmp:
         flash = Path(tmp) / f'{args.name}.bin'
         if args.ram:
             shutil.copyfile(base, flash)
-            exercise(args.name, flash, ROOT / 'build/sgold-132x176-ram/fw89-s66.bin')
+            exercise(args.name, flash, ROOT / 'build/sgold-ram/fw89-s66.bin')
         else:
-            image = (ROOT / 'build/sgold-132x176/fw89-sgold-132x176.img').read_bytes()
+            image = (ROOT / 'build/sgold/fw89-sgold.img').read_bytes()
             package('s66', base.read_bytes(), image, flash)
             exercise(args.name, flash)
     print(f'PASS S66 {"RAM boot " if args.ram else ""}time set in Settings survives a reset')

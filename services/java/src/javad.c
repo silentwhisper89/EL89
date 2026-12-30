@@ -3,7 +3,6 @@
  * javad (java/java.h): one VM at a time on a thread of its own, driven by the bus.
  */
 #include <errno.h>
-#include <malloc.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -27,6 +26,7 @@
 static struct bus *bus;
 static struct java_status status;
 static atomic_bool running;
+static bool front = true; /* JAVA_REQ_FRONT */
 static bool midlet; /* the running suite is a MIDlet: it ends through its event loop */
 static char jar[JAVA_PATH_MAX + 1];
 static char main_class[16];
@@ -55,16 +55,6 @@ static struct {
 } stopping;
 
 #ifdef __NuttX__
-/* The free memory and the largest hole while a block of BYTES is held. */
-static struct java_heap_room heap_probe(size_t bytes) {
-	void *block = malloc(bytes);
-	if (!block)
-		return (struct java_heap_room){0};
-	struct mallinfo mi = mallinfo();
-	free(block);
-	return (struct java_heap_room){.free_bytes = mi.fordblks, .largest = mi.mxordblk};
-}
-
 size_t java_midp_heap_bytes(void) {
 	return java_heap_capacity(0, heap_probe);
 }
@@ -77,6 +67,11 @@ struct bus *javad_bus(void) {
 void java_output_notify(struct bus *b) {
 	if (java_output_pending())
 		bus_publish(b, BUS_TOPIC_JAVA, JAVA_EVT_OUTPUT, NULL, 0);
+}
+
+void java_frame_announce(void) {
+	if (java_frame_due() && bus_publish(bus, BUS_TOPIC_JAVA, JAVA_EVT_FRAME, NULL, 0) <= 0)
+		java_frame_announced();
 }
 
 static void publish_state(void) {
@@ -98,6 +93,7 @@ static void *vm_main(void *arg) {
 	status.code = (int16_t)code;
 	status.state = code < 0 ? JAVA_FAILED : JAVA_EXITED;
 	running = false;
+	java_run_jar_set("");
 	pthread_mutex_unlock(&ended_lock);
 	printf("javad: %s %s%s %s %d in %lu ms\n", jar, midlet ? "MIDlet " : "", main_class,
 	        code < 0 ? "failed" : "exited", code, (unsigned long)status.ms);
@@ -199,6 +195,11 @@ static bool text(const char *s, size_t n) {
 	return memchr(s, 0, n) != NULL;
 }
 
+static void front_post(void) {
+	const struct midp_event ev = {.type = MIDP_EV_FRONT, .a = front, .b = -1};
+	midp_event_post(&ev);
+}
+
 static void handle(struct bus *b, const struct bus_msg *m, size_t size) {
 	struct java_req req;
 	int ret;
@@ -216,9 +217,9 @@ static void handle(struct bus *b, const struct bus_msg *m, size_t size) {
 				reply(b, m, -EINVAL, NULL);
 				return;
 			}
-			if (strcmp(req.path, JAVA_REQ_PATH) == 0) {
+			if (req.path[0] == '/') {
 				/* A jar anywhere: its path was staged before the request (java/java.h). */
-				if (!java_run_path_take(path, sizeof(path))) {
+				if (!java_run_path_take(req.path, path, sizeof(path))) {
 					reply(b, m, -EINVAL, NULL);
 					return;
 				}
@@ -267,10 +268,14 @@ static void handle(struct bus *b, const struct bus_msg *m, size_t size) {
 				(void)java_frame_prepare();
 			}
 			strcpy(jar, path);
+			java_run_jar_set(path);
 			strcpy(main_class, req.main);
 			midlet = is_midlet;
 			/* Before the reply: a JAVA_REQ_SHOWN the starter sends after it is not undone. */
 			vm_shown(true);
+			vm_prepare();
+			if (!front)
+				front_post();
 			/* The run is RUNNING before its thread exists: the VM draws and prints at
 			 * once, and a reader of the status (the Java app, on its first event)
 			 * must not get the state of the run before. */
@@ -289,6 +294,7 @@ static void handle(struct bus *b, const struct bus_msg *m, size_t size) {
 				java_frame_ended();
 				vm_alive = false;
 				running = false;
+				java_run_jar_set("");
 				status.state = JAVA_FAILED;
 				pthread_mutex_unlock(&ended_lock);
 				reply(b, m, -ret, &status);
@@ -339,6 +345,18 @@ static void handle(struct bus *b, const struct bus_msg *m, size_t size) {
 			vm_shown(shown.shown != 0);
 			printf("javad: %s\n", shown.shown ? "shown" : "hidden");
 			fflush(stdout);
+			return;
+		}
+		case JAVA_REQ_FRONT: {
+			struct java_shown shown;
+			if (m->h.kind == BUS_K_REQUEST || m->h.kind == BUS_K_CALL)
+				return;
+			if (size < sizeof(shown))
+				return;
+			memcpy(&shown, m->data, sizeof(shown));
+			front = shown.shown != 0;
+			if (running && midlet)
+				front_post();
 			return;
 		}
 		default:

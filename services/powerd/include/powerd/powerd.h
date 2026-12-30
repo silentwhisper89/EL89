@@ -13,9 +13,20 @@
  *   POWERD_EVT_SCREEN   struct powerd_screen, when the backlight state changes
  *   POWERD_EVT_AUTOLOCK no payload: the keypad lock's time without keys has passed
  *   POWERD_EVT_ALERT    struct powerd_alert: show the low-battery or battery-empty dialog
- *   POWERD_EVT_MODE     struct powerd_mode: charge-only mode left (END held) or entered
+ *   POWERD_EVT_MODE     struct powerd_mode: another mode, enum powerd_mode_id
  *   POWERD_EVT_SHUTDOWN struct powerd_shutdown: switching off now
  * Requests (payload struct powerd_req unless noted; replies carry status 0 or a negative errno):
+ *   POWERD_REQ_VIBRATE .id strength 0..100, .value milliseconds (-1 until cancelled).
+ *                      Zero in either field cancels this sender's pulse. With
+ *                      POWERD_VIBRATE_JAVA in .id it follows the stock's rules for a MIDlet
+ *                      (doc/hw/vibra.md, "The same MIDlet on both"). The reply's .value is the
+ *                      motor's drive, 0..84. A plain pulse is cut into the stock's plainest
+ *                      rhythm (doc/hw/vibra.md, "The limit"). With POWERD_VIBRATE_PATTERN .id is
+ *                      an enum powerd_pattern, repeated for .value ms; asked again by the same
+ *                      sender while it plays, it goes on without a break. Other requests get
+ *                      -EBUSY until it is over.
+ *   POWERD_REQ_PATTERNS  reply .id the pattern this phone's stock rings with, .value the ones it
+ *                        offers, bit N for number N
  *   POWERD_REQ_STATUS    reply struct powerd_status
  *   POWERD_REQ_POWEROFF  the clean switch-off (one-way is fine; it doesn't return)
  *   POWERD_REQ_ACTIVITY  a key was pressed: restarts the timers, lights the screen (the
@@ -23,13 +34,19 @@
  *   POWERD_REQ_GET, _SET a setting (enum powerd_setting) in .id/.value; reply struct powerd_req
  *   POWERD_REQ_INHIBIT   .value 1: no backlight or lock timeouts (the UI's test hold and its
  *                        pause), 0: back to normal
- *   POWERD_REQ_SWITCH_ON leave charge-only mode for the normal start
+ *   POWERD_REQ_SWITCH_ON leave charge-only or alarm mode for the normal start
+ *   POWERD_REQ_ALARM     .value 1: an alarm rings in charge-only mode, which becomes alarm mode;
+ *                        0: alarm mode is over: charge-only with a charger in, else a switch-off
  *   POWERD_REQ_FAKE      debug builds: .id POWERD_FAKE_MV (mV, 0 off), POWERD_FAKE_CHARGER
  *                        (enum power_charger, 0 off), POWERD_FAKE_TEMP (0.1 K, -1 failed, 0 off)
  *                        or POWERD_FAKE_EVENTS (charger event bits, once)
  *   POWERD_REQ_SCREEN_OFF the backlight off now, as its timeout does (END held on the idle
  *                        screen); the next key lights it, the keypad lock's timer goes on.
  *                        .value > 0: that many ms from now, unless activity comes first
+ *   POWERD_REQ_MAIN      .value 1: the idle screen is in front with nothing over it (SGOLD reduces
+ *                        the panel 30 s after the light then), 0: it isn't
+ *   POWERD_REQ_SLIDER    .value 1: the slider is closed, the keypad's light stays off; 0: it isn't,
+ *                        and as POWERD_REQ_ACTIVITY (the EL71 and the SL65)
  *   POWERD_REQ_RESTART   the clean switch-off's steps, then a reset (one-way; doesn't return)
  *   POWERD_REQ_UPDATE    writes the update powerd_update_set() has: reply 0, -EAGAIN if the battery
  *                        is too low, or -EINVAL; after 0 the restart's steps, then the updater
@@ -37,20 +54,29 @@
  *   POWERD_REQ_CHARGE_HISTORY reply struct powerd_charge_history: the last state changes
  *
  * Console lines (test/emu/powerd_test.py):
- *   powerd: start mode=<normal|charge> reason=<key|charger|alarm|none> mv=<mV>
+ *   powerd: start mode=<normal|charge|alarm> reason=<key|charger|alarm|none> mv=<mV>
  *   powerd: battery mv=<estimate> raw=<reading> offset=<mV> load=<0|1> capacity=<0-100>
  *           percent=<0-100> charger=<..> alert=<none|low|empty> [fake]
- *   powerd: switch on               (charge-only mode left)
+ *   powerd: switch on               (charge-only or alarm mode left)
+ *   powerd: alarm <rings|over>      (POWERD_REQ_ALARM)
  *   powerd: screen <on|dim|off> level=<0-5>
+ *   powerd: slider <open|closed>
+ *   powerd: panel <reduced|full> <0|-errno>   (POWERD_REQ_MAIN; SGOLD, panels that have the mode)
  *   powerd: backlight level=<0-5> error <-errno>[, again]   (a write failed; "again": tried
  *                                   again in 100 ms, up to 5 times)
  *   powerd: autolock
  *   powerd: alert <low|empty> percent=<n>
  *   powerd: charge state=<none|wait|active|full|fault|inhibited> reason=<..>
- *           path=<none|stepped|pulsed|on-off> code=<0-5> current=<mA> duty=<0-100> high=<mV>
- *           low=<mV> temp=<board 0.1 K|-> battery=<0.1 K|-> ticks=<n> deadline=<n> q=<0-100>
- *           busy=<0|1> request=<mA> ret=<0|-errno>
- *                                   (every check, 5 s, while a supply is in, and on a change)
+ *           path=<none|stepped|pulsed|on-off|steady> code=<0-5> current=<mA> duty=<0-100> high=<mV>
+ *           low=<mV> temp=<board 0.1 K|-> battery=<0.1 K|->   (on a change; on the
+ *           steady path at each step of the current too)
+ *   powerd: charge steady current <limited|NOT limited> rest=<mV> code2=<mV> code4=<mV>
+ *   powerd: charge steady current stays at 150 rest=<mV> code2=<mV>
+ *   powerd: charge ended <early|full> rest=<mV>
+ *   powerd: charge starts again below <mV>
+ *   powerd: charge timer ticks=<n> deadline=<n> q=<0-100> busy=<0|1> request=<mA> ret=<0|-errno>
+ *   powerd: charge step q=<n> ...   (both after the state's line when something is wrong)
+ *                                   SGOLD phones have one line of their own (sgold_charge.c)
  *   powerd: dsp <gated|busy|error> <ret>
  *   powerd: shutdown <reason>      powerd: restart <reason>      powerd: sync
  */
@@ -67,11 +93,12 @@
 enum powerd_mode_id {
 	POWERD_MODE_NORMAL = 0,
 	POWERD_MODE_CHARGE = 1, /* started by the charger alone: charging screen only */
+	POWERD_MODE_ALARM = 2,  /* started by the RTC's alarm: the sound and the dialog only */
 };
 
 enum powerd_alert_id {
 	POWERD_ALERT_NONE = 0,
-	POWERD_ALERT_LOW = 1,   /* 10 % or less: "Battery low" once */
+	POWERD_ALERT_LOW = 1,   /* 10 % or less: "Battery low", once more after 5 min */
 	POWERD_ALERT_EMPTY = 2, /* at the cut-off voltage: the switch-off countdown, cancelled when it
 	                           clears (a charger, the voltage back above the cut-off) */
 };
@@ -86,10 +113,30 @@ enum powerd_setting {
 	POWERD_SET_BRIGHTNESS = 1,  /* 1 .. 5 */
 	POWERD_SET_BACKLIGHT_S = 2, /* seconds the backlight stays on */
 	POWERD_SET_AUTOLOCK_S = 3,  /* seconds without keys before the keypad locks, 0 never */
+	POWERD_SET_ERASE_SUSPEND = 4, /* 1: reads and short writes can suspend a disk erase */
 };
 
 /* POWERD_REQ_SET's value for the setting's default (Settings' reset). */
 #define POWERD_VALUE_DEFAULT INT32_MIN
+#define POWERD_VIBRATE_JAVA    0x100
+#define POWERD_VIBRATE_PATTERN 0x200
+#define POWERD_VIBRATE_NOTE    0x400 /* an alert's: not with a charger or a cable in */
+#define POWERD_VIBRATE_ONCE    (-2) /* .value with a pattern: play it once */
+
+/* The stock's vibration patterns. An image has those its build found in the fullflash. */
+enum powerd_pattern {
+	POWERD_PATTERN_STANDARD = 2, /* EL71, E71, S75, S68: the stock's own numbers */
+	POWERD_PATTERN_CHOPPER = 3,
+	POWERD_PATTERN_UFO = 4,
+	POWERD_PATTERN_SHOCK = 5,
+	POWERD_PATTERN_MOSQUITO = 6,
+	POWERD_PATTERN_TRAIN = 7,
+	POWERD_PATTERN_PULSE = 8, /* SGOLD: the tunes its stocks ring with (doc/hw/vibra.md) */
+	POWERD_PATTERN_SWELL = 9,
+	POWERD_PATTERN_QUICK = 10,
+	POWERD_PATTERN_END,
+	POWERD_PATTERN_TEST = 31, /* the stock's own test: 1 s on, 1 s off; SGOLD: as it rings */
+};
 
 enum powerd_fake {
 	POWERD_FAKE_MV = 1,
@@ -114,10 +161,10 @@ enum powerd_charge_state {
 /* Why the supervision is in FAULT or INHIBITED. */
 enum powerd_charge_reason {
 	POWERD_CHARGE_OK = 0,
-	POWERD_CHARGE_PMIC_OVERVOLTAGE = 1, /* IRQ_STATUS_2 bit 5 (fault) */
+	POWERD_CHARGE_PMIC_OVERVOLTAGE = 1, /* IRQ_STATUS_2 bit 5; only logged (D107) */
 	POWERD_CHARGE_OVERVOLTAGE = 2,      /* the battery above 4250 mV for 11 checks (fault) */
-	POWERD_CHARGE_SHORT = 3,            /* IRQ_STATUS_2 bit 1 (fault) */
-	POWERD_CHARGE_UNEXPECTED = 4,       /* IRQ_STATUS_2 bit 2 (fault) */
+	POWERD_CHARGE_SHORT = 3,            /* IRQ_STATUS_2 bit 1; only logged */
+	POWERD_CHARGE_UNEXPECTED = 4,       /* IRQ_STATUS_2 bit 2; only logged */
 	POWERD_CHARGE_TIMEOUT = 5,          /* 3 hours of charging without full (fault) */
 	POWERD_CHARGE_TEMPERATURE = 6,      /* outside the battery's window, or the board too hot */
 	POWERD_CHARGE_NO_TEMPERATURE = 7,   /* no fresh temperature reading */
@@ -131,6 +178,7 @@ enum powerd_charge_path {
 	POWERD_PATH_STEPPED = 1, /* the board outside 20-40 C: 450 mA steps, code 4 */
 	POWERD_PATH_PULSED = 2,  /* idle: code 5 for 97 ms of every 10000/duty ms */
 	POWERD_PATH_ONOFF = 3,   /* in a call: code 5 on below 4100 mV, off above 4200 */
+	POWERD_PATH_STEADY = 4,  /* FW89's own (D208), the charge's end: codes 4, 3, 2 without pulses */
 };
 
 struct powerd_battery {
@@ -242,12 +290,18 @@ static_assert(sizeof(struct powerd_shutdown) <= BUS_PAYLOAD_MAX, "powerd shutdow
 
 /*
  * Opens the endpoint, reads the settings, takes the first battery readings and decides the start
- * mode (normal or charge-only; a battery too low to start switches off here), then starts the
- * thread. Call before the UI. Returns the mode, or a negative errno (then the mode is normal and
- * the backlight is left to the caller).
+ * mode (normal, charge-only or alarm; a battery too low to start switches off here), then starts
+ * the thread. Call before the UI. Returns the mode, or a negative errno (then the mode is normal
+ * and the backlight is left to the caller).
  */
 int powerd_start(void);
-/* Blocks while the phone is in charge-only mode (fw89_main: the rest of the start waits). */
+#ifdef FW89_SGOLD_FULL
+/* The same for the storage's setup screen: normal mode whatever started the phone. */
+int powerd_start_setup(void);
+#endif
+/* Block while the phone is in charge-only mode, and until it is in the normal one (fw89_main: the
+   sound's start and the rest of the start wait). */
+void powerd_wait_sound(void);
 void powerd_wait_normal(void);
 /* The clean switch-off from any thread: audio stop, sync, platform power_off(). */
 void powerd_shutdown(const char *reason) __attribute__((noreturn));
@@ -265,7 +319,11 @@ struct powerd_update {
 	int fd;
 };
 void powerd_update_set(const struct powerd_update *u);
-/* Without a charger, the least battery level an update starts at. */
+/* The least battery level an update starts at, with a charger too: nothing charges during it. An
+ * SGOLD phone whose battery FW89 can't read (powerd_reads_battery) starts one at any level. */
 #define POWERD_UPDATE_PERCENT 30
+#ifdef FW89_SGOLD_FULL
+bool powerd_reads_battery(void);
+#endif
 
 #endif

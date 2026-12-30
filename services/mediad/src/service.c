@@ -89,6 +89,8 @@ struct mediad *mediad_create(const struct mediad_config *cfg) {
 	snprintf(md->pack_path, sizeof(md->pack_path), "%s/thumbs.pack", md->cache_dir);
 	snprintf(md->queue_path, sizeof(md->queue_path), "%s/queue.m3u8", md->cache_dir);
 	snprintf(md->state_path, sizeof(md->state_path), "%s/queue.state", md->cache_dir);
+	snprintf(md->state_path2, sizeof(md->state_path2), "%s/queue.state2", md->cache_dir);
+	md_writer_init(&md->state_writer, md->state_path, md->state_path2);
 	memcpy(md->tc.sizes, cfg->thumb_sizes, sizeof(md->tc.sizes));
 	md->tc.bg = cfg->thumb_bg;
 	md->tc.png_max_pixels = cfg->thumb_png_max_pixels;
@@ -110,6 +112,7 @@ struct mediad *mediad_create(const struct mediad_config *cfg) {
 		remove(md->pack_path);
 		mdt_open(&md->thumbs, md->pack_path);
 	}
+	md_folder_init(md);
 	md_queue_load(md);
 	return md;
 }
@@ -120,6 +123,8 @@ void mediad_destroy(struct mediad *md) {
 	md_scan_abort(md);
 	if (md->qlen)
 		mediad_save_state(md);
+	md_writer_wait(&md->state_writer);
+	md_folder_destroy(md);
 	mdx_close(&md->idx);
 	mdt_close(&md->thumbs);
 	md_free(md->items);
@@ -137,6 +142,10 @@ void mediad_set_legacy(struct mediad *md, uint8_t legacy, bool reparse) {
 
 int mediad_scan_start(struct mediad *md) {
 	return md_scan_start(md);
+}
+
+void mediad_scan_abort(struct mediad *md) {
+	md_scan_abort(md);
 }
 
 int mediad_scan_step(struct mediad *md, unsigned budget) {
@@ -181,12 +190,14 @@ static bool load_playlist(struct mediad *md, uint32_t id) {
 			return false;
 	}
 	md->pl_n = 0;
-	md->pl_id = id;
-	md->pl_gen = md->generation;
 	if (md_playlist_read(path, md->cfg.legacy, pl_cb, md) < 0) {
+		md_free(md->pl_ids);
+		md->pl_ids = NULL;
 		md->pl_n = 0;
 		return false;
 	}
+	md->pl_id = id;
+	md->pl_gen = md->generation;
 	return true;
 }
 
@@ -216,6 +227,33 @@ uint32_t mediad_view_page(struct mediad *md, uint32_t view, uint32_t parent, uin
 	if (view >= MDX_V_COUNT)
 		return 0;
 	return mdx_view_page(&md->idx, (enum mdx_view)view, parent, offset, n, ids);
+}
+
+static void fill_now(struct mediad *md, struct mediad_msg *reply) {
+	struct mediad_now now;
+
+	mediad_now(md, &now);
+	reply->u.now.generation = now.generation;
+	reply->u.now.track = now.track;
+	reply->u.now.pos = now.pos;
+	reply->u.now.len = now.len;
+	reply->u.now.position_ms = now.position_ms;
+	reply->u.now.state = now.state;
+	reply->u.now.shuffle = now.shuffle;
+	reply->u.now.repeat = now.repeat;
+}
+
+static int path_part(struct mediad *md, const struct mediad_msg *req) {
+	uint32_t at = req->u.part.offset;
+	size_t n = strnlen(req->u.part.text, sizeof(req->u.part.text));
+
+	if (!at)
+		md->asked[0] = '\0';
+	if (strlen(md->asked) != at || at + n >= sizeof(md->asked))
+		return MEDIAD_EINVAL;
+	memcpy(md->asked + at, req->u.part.text, n);
+	md->asked[at + n] = '\0';
+	return MEDIAD_EOK;
 }
 
 void mediad_handle(struct mediad *md, const struct mediad_msg *req, struct mediad_msg *reply) {
@@ -277,19 +315,25 @@ void mediad_handle(struct mediad *md, const struct mediad_msg *req, struct media
 				mediad_set_repeat(md, (enum mediad_repeat)req->u.item.flag);
 			break;
 		case MEDIAD_REQ_NOW:
-			mediad_now(md, &now);
-			reply->u.now.generation = now.generation;
-			reply->u.now.track = now.track;
-			reply->u.now.pos = now.pos;
-			reply->u.now.len = now.len;
-			reply->u.now.position_ms = now.position_ms;
-			reply->u.now.state = now.state;
-			reply->u.now.shuffle = now.shuffle;
-			reply->u.now.repeat = now.repeat;
+			fill_now(md, reply);
+			break;
+		case MEDIAD_REQ_PATH:
+			r = path_part(md, req);
+			break;
+		case MEDIAD_REQ_PLAY_FILE:
+			/* Another client's parts may have come between. */
+			r = req->u.item.id == mdx_path_hash(md->asked, MDX_HASH_INIT)
+			            ? mediad_play_file(md, md->asked)
+			            : MEDIAD_EBUSY;
+			if (r == MEDIAD_EOK)
+				fill_now(md, reply);
 			break;
 		case MEDIAD_REQ_PLAY:
 			mediad_now(md, &now);
-			r = now.track == MDX_NONE ? MEDIAD_ERANGE : mediad_resume(md);
+			/* The scan may bring the held queue's songs back: not another queue meanwhile. */
+			r = now.track != MDX_NONE        ? mediad_resume(md)
+			    : md->queue_held && md->scan ? MEDIAD_EBUSY
+			                                 : MEDIAD_ERANGE;
 			break;
 		case MEDIAD_REQ_QUEUE_SAVE: {
 			char name[MEDIAD_NAME_MAX];

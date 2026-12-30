@@ -19,7 +19,21 @@
 enum updater_source {
 	UPDATER_SOURCE_FLASH, /* runs are flash addresses: a file in /data */
 	UPDATER_SOURCE_CARD,  /* runs start at sectors of the memory card */
+	UPDATER_SOURCE_RAM,   /* the aligned payload immediately precedes the request */
 };
+
+/* The updater caches a RAM upload before reusing the heap for .bss. */
+#ifdef FW89_SGOLD_FULL
+#define UPDATER_RAM_RESERVE (384u * 1024u)
+#define UPDATER_RAM_LIMIT (6u * 1024u * 1024u)
+#else
+/* The full screen and six status strips can exceed 384 KiB on 240x320. */
+#define UPDATER_RAM_RESERVE UPDATER_REQUEST_MAX
+#define UPDATER_RAM_LIMIT (14u * 1024u * 1024u)
+#endif
+static inline uint32_t updater_ram_span(uint32_t size) {
+	return (size + 31u) & ~31u;
+}
 
 struct updater_run {
 	uint32_t at;  /* address, or sector */
@@ -56,12 +70,34 @@ struct updater_picture {
 	uint32_t px;         /* offset of w x h RGB565 pixels, 4-byte aligned */
 };
 
+/* What the updater counts while it writes, in tenths of a MB. WRITTEN and SAME are on the pictures
+   WRITING and DONE only. */
+enum updater_number_id {
+	UPDATER_NUMBER_CHECKED, /* of the update: written or already there */
+	UPDATER_NUMBER_WRITTEN,
+	UPDATER_NUMBER_SAME, /* already there */
+	UPDATER_NUMBERS,
+};
+
+struct updater_number {
+	uint16_t x, y, w; /* where it goes, right-aligned */
+};
+
+/* 0 to 9 and the decimal point, one below the other: w x h RGB565 pixels each. */
+#define UPDATER_GLYPHS 11
+struct updater_digits {
+	uint16_t w, h; /* w 0: none */
+	uint8_t advance[UPDATER_GLYPHS];
+	uint32_t px; /* offset, 4-byte aligned */
+};
+
 struct updater_request {
 	uint32_t magic;
 	uint32_t size;  /* of the whole request */
 	uint32_t crc;   /* CRC-32 of all that follows this field */
 	uint32_t phone; /* enum fw89_phone */
-	uint32_t panel_strap;
+	char layout[8]; /* SGOLD: the flash layout found on the phone (struct fw89_sgold_map) */
+	uint32_t panel_strap; /* SGOLD: hal_sgold_display_state() */
 	uint32_t reset_busap;  /* hal_boot_ebu_reset_busap() */
 	uint32_t reset_record; /* hal_reset_record() */
 	uint32_t card_serial; /* the card's CID serial number */
@@ -73,17 +109,27 @@ struct updater_request {
 	struct updater_picture picture[UPDATER_PICTURES];
 	uint16_t bar_x, bar_y, bar_w, bar_h;
 	uint16_t bar_on, bar_off; /* RGB565 */
+	uint16_t number_bg;       /* RGB565 */
+	struct updater_number number[UPDATER_NUMBERS];
+	struct updater_digits digits;
 };
 
 /* What an update may hold on this phone (upd89/upd89.h). */
 struct updater_phone {
 	char image[9]; /* the board id in the header of its flash image */
+	char layout[8]; /* the flash layout found on it, "" for an image with one only */
 	uint32_t fw_start, fw_size;
+	uint32_t gap_start, gap_end; /* what the image leaves out of it (upd89_phone) */
 	uint32_t end; /* of the apps area */
 	uint32_t kept[8][2]; /* {start, size} */
 	unsigned nkept;
 };
-void updater_phone(struct updater_phone *out);
+/* 0, or -ENOTSUP on a phone FW89 can't update: an SGOLD whose flash or layout it doesn't know. */
+int updater_phone(struct updater_phone *out);
+#ifdef FW89_SGOLD_FULL
+/* Read the header of the installed SGOLD Start for a body-only update. */
+void updater_start_header(uint8_t head[256]);
+#endif
 
 /*
  * Finds the bytes of the update file open as FD on the media, without a file system: up to MAX
@@ -97,7 +143,7 @@ int updater_locate(int fd, struct updater_run *runs, uint32_t max, struct update
  * SIM and charging stopped, the update file located, then interrupts masked for good. REQUEST has
  * CAPACITY bytes, its runs last; where, runs, size and crc are filled in here. Files must be synced
  * and the services stopped before (powerd_update()). Restarts the phone if the file can't be
- * located. Never returns.
+ * located, and switches an SGOLD off. Never returns.
  */
 void updater_run(const void *program, size_t size, struct updater_request *request, size_t capacity,
         int fd) __attribute__((noreturn));

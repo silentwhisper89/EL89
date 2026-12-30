@@ -98,34 +98,58 @@ def check_keys(con, name):
     print('keys: 24 S66 keys, press, long, release and repeat policy passed', flush=True)
 
 
+def without_start_image(trace):
+    """The trace after the PMIC's start image (doc/hw/sgold-board-facts.md fact 42), which has to come
+    first, after the chip's identity and turn-off reason are read: 07, the radio's supplies with VRF3 as
+    the phone has it (doc/hw/gsm-l1-sgold.md "Supplies"), and 40-5C."""
+    lines = [line for line in trace.splitlines() if '[PMIC]' in line]
+    if len(lines) > 1 and 'READ[1] 00: ' in lines[0] and 'READ[1] 05: ' in lines[1]:
+        lines = lines[2:]
+    require(len(lines) > 1 and 'READ[1] 07: 09' in lines[0] and 'WRITE[1] 07: 09' in lines[1],
+            f'no PMIC start image: {lines[:2]}')
+    radio = re.findall(r'WRITE\[1\] (\w\w: \w\w)', '\n'.join(lines[2:4]))
+    require(radio in (['0B: 11', '08: 00'], ['0B: 01', '08: 20']), f'radio supplies in the PMIC start image: {radio}')
+    at = 4
+    while at < len(lines) and re.search(r'WRITE\[1\] [45]\w: ', lines[at]):
+        at += 1
+    require(at == 33, f'{at - 4} audio registers in the PMIC start image')
+    return '\n'.join(lines[at:])
+
+
 def check_light(trace):
     ids = re.findall(r'\[PMIC\] +READ\[1\] 00: (\w+)', trace)
-    writes = re.findall(r'\[PMIC\] WRITE\[1\] (\w+): (\w+)', trace)
+    pulse = without_start_image(trace)
+    writes = re.findall(r'\[PMIC\] WRITE\[1\] (\w+): (\w+)', pulse)
     require(ids and all(v == 'FC' for v in ids), f'unexpected PMIC identification: {ids}')
     dark = [('0C', '06'), ('12', '00'), ('13', '00'), ('14', '00')]
     if PULSE:
         require(writes == dark + [('14', '20'), ('07', '0D'), ('12', '40'), ('13', '40'),
                                   ('12', '00'), ('13', '00'), ('07', '09')],
                 f'unexpected pulse writes: {writes}')
-        levels = re.findall(r'\[PMIC\] +READ\[1\] 07: (\w+)', trace)
-        require(levels == ['09', '09', '0D', '09'], f'unexpected supply levels: {levels}')
-        times = re.findall(r'\[\s*([0-9.]+)\] \[PMIC\] WRITE\[1\] 07:', trace)
+        levels = re.findall(r'\[PMIC\] +READ\[1\] 07: (\w+)', pulse)
+        require(levels == ['09', '09', '09', '0D', '0D', '09'], f'unexpected supply levels: {levels}')
+        times = re.findall(r'\[\s*([0-9.]+)\] \[PMIC\] WRITE\[1\] 07:', pulse)
         require(len(times) == 2 and 2.98 < float(times[1]) - float(times[0]) < 3.1,
                 f'invalid boost duration: {times}')
         return
     check_s66_ram_light(trace)
 
 
-def check_s66_ram_light(trace, wake=False):
+def check_s66_ram_light(trace, wake=False, master=0x20, level=0x40, start_image=True):
+    """start_image False: the trace is without it already."""
+    if start_image:
+        trace = without_start_image(trace)
     writes = re.findall(r'\[PMIC\] WRITE\[1\] (\w+): (\w+)', trace)
     on = [('0C', '06'), ('12', '00'), ('13', '00'), ('14', '00'),
-          ('14', '20'), ('07', '0D'), ('12', '40'), ('13', '40')]
+          ('14', f'{master:02X}'), ('07', '0D'), ('12', f'{level:02X}'), ('13', f'{level:02X}')]
     off = [('12', '00'), ('13', '00'), ('07', '09')]
     cycles, tail = divmod(len(writes), len(on + off))
     require(cycles >= 1 and tail == (len(on) if wake else 0), 'missing idle transition')
     require(writes == (on + off) * cycles + (on if wake else []), f'wrong PMIC writes {writes}')
     levels = re.findall(r'\[PMIC\] +READ\[1\] 07: (\w+)', trace)
-    require(levels == ['09', '09', '0D', '09'] * cycles + (['09', '09', '0D'] if wake else []),
+    # Each write of the supply reads it first: USB has a bit of its own there.
+    require(levels == ['09', '09', '09', '0D', '0D', '09'] * cycles +
+            (['09', '09', '09', '0D'] if wake else []),
             f'wrong supply readbacks {levels}')
 
 

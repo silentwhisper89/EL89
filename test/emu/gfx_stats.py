@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Per-frame graphics cost by stage ("fw89 gfx-stats", debug image) in the emulator, for the
-display-path spike (doc/spikes/S-display-path.md). Boots the debug image with game.jar (a
+"""Per-frame graphics cost by stage ("fw89 gfx-stats", image) in the emulator, for the
+display-path spike (doc/display-path.md). Boots the image with game.jar (a
 GameCanvas redrawing the whole screen every 50 ms) and a card with view.mp4 (240 x 180, 15
 frames/s), then for each prototype setting ("fw89 gfx-proto"):
   - idle: the idle screen for IDLE_S (the clock's tick and the status bar);
@@ -20,7 +20,7 @@ the colour difference between them over the picture (yuvcmp-*.png).
 Prints each scenario's gfx-stats lines with the setting, and writes them to build/check/
 gfx-stats-<board>/stats.txt. Numbers are the emulator's: see the spike for what they mean.
 
-  test/emu/gfx_stats.py --board el71|s75|s68 [--protos off,dma2d,...] [--name N] [--no-build]
+  test/emu/gfx_stats.py --board el71|s75|s68|c81 [--protos off,dma2d,...] [--name N] [--no-build]
                         [--only idle,menu,list,java,javapop,heap,video,argb,yuvcmp]
                         [--jar PATH [--start-keys center,center,...]] [--run-s S]
 
@@ -75,7 +75,7 @@ class Phone:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: gfx-<board>)')
     p.add_argument('--no-build', action='store_true')
@@ -92,8 +92,7 @@ def main():
     if not base:
         sys.exit(f'gfx_stats: set FW89_FULLFLASH_{a.board.upper()} or --base')
     if not a.no_build:
-        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board,
-                    '--debug'])
+        uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
     out = ROOT / 'build/check' / f'gfx-stats-{a.board}'
     shutil.rmtree(out, ignore_errors=True)
     (out / 'clips').mkdir(parents=True)
@@ -116,7 +115,7 @@ def main():
     card = out / 'card.img'
     video_test.make_card(card, out / 'clips')
     flash = out / 'flash.bin'
-    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    uidemo.run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
                 '--base', Path(base).resolve(), '--data-dir', out / 'data', '--no-samples',
                 '--out', flash])
     import tomllib
@@ -261,7 +260,7 @@ def main():
                 emu.phone_sleep(name, 2)
                 if 'heap' in only:
                     # END alone minimises Java and leaves the last frame pinned.
-                    if 'j2me/midlet' in ph.cmd('ui-state', r'ui-state: [^\n]*\n'):
+                    if 'j2me/run' in ph.cmd('ui-state', r'ui-state: [^\n]*\n'):
                         ph.key('center', 1)
                     home('heap')
                     emu.phone_sleep(name, 2)

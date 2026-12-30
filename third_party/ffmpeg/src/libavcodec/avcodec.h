@@ -2070,6 +2070,7 @@ enum AVSubtitleType {
      * authoritative. pict and text fields may contain approximations.
      */
     SUBTITLE_ASS,
+    FW89_SUBTITLE_TYPE_INT = 0x7fffffff, ///< FW89: an AVOption writes it as an int
 };
 
 #define AV_SUBTITLE_FLAG_FORCED 0x00000001
@@ -2145,6 +2146,15 @@ AVCodecContext *avcodec_alloc_context3(const AVCodec *codec);
  * the provided pointer.
  */
 void avcodec_free_context(AVCodecContext **avctx);
+
+/**
+ * FW89: keep the codec's private data in mem, zeroed and aligned to 32 bytes, if it fits.
+ * Between avcodec_alloc_context3() and avcodec_open2(); mem stays the caller's and must last
+ * until avcodec_free_context().
+ *
+ * @return the bytes used, or 0 if the data doesn't fit and stays where it is
+ */
+size_t avcodec_lend_private(AVCodecContext *avctx, void *mem, size_t size);
 
 /**
  * Get the AVClass for AVCodecContext. It can be used in combination with

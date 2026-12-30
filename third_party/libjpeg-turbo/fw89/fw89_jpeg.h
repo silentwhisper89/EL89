@@ -42,6 +42,7 @@ struct fw89_jpeg_err {
 	size_t cap;        /* at most this much in all; 0: no cap */
 	size_t reserve;    /* the coefficient buffer must leave this much of the heap free */
 	bool over;         /* the decode needed more than the cap or the free heap: too large */
+	bool low;          /* with over: the free heap alone was the reason, for now */
 	/* The allocator (NULL: malloc and free). */
 	void *(*alloc)(size_t n);
 	void (*free)(void *p);
@@ -57,6 +58,11 @@ _Noreturn void fw89_jpeg_longjmp_(unsigned long *jump, int value);
 #else
 #define fw89_jpeg_setjmp(e) setjmp((e)->jump)
 #endif
+
+/* After jpeg_read_header, for a decode at a reduced scale: subsampled chroma is decoded at the
+   output's scale and doubled, as at full size, instead of at twice that scale. Faster, with the
+   colours at half the copy's resolution. */
+void fw89_jpeg_plain_chroma(j_decompress_ptr cinfo);
 
 /* Ends the decode from a callback (a source manager's): longjmps with msg_code code. */
 void fw89_jpeg_fail(j_common_ptr cinfo, int code);

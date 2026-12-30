@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""UI walks (test/ui/*.walk) in the emulator, with screenshot goldens (T4.2, T4.4).
+"""UI walks (test/ui/*.walk) in the emulator, with screenshot goldens.
 
-Builds FW89's debug image, makes a flash from the user's fullflash, boots it with the serial
+Builds FW89's image, makes a flash from the user's fullflash, boots it with the serial
 console and runs the walks one after the other (default test/ui/shell.walk): "cfg", "status"
 and "alert" become the console commands fw89 test-cfg / ui-status / ui-alert (the first cfg also turns on trace=1); "key" lines
 press keys through the board's role table (boards/<board>.toml [keys]); after each key the test
@@ -11,9 +11,13 @@ the result of the n-th released key. "expect" checks that path; "await PATH" wai
 for a "ui: shown PATH" line (a timer); "shot NAME" compares the screen with
 test/emu/<board>/goldens/<walk>-NAME.png exactly (--update-goldens writes them); "shot-settled
 NAME" does so for a screen that changes by itself for a while (the camera's first frames): it
-must come to equal the golden within 20 s (updating: three shots alike); "log REGEX" waits up to
+must come to equal the golden within 20 s (updating: three shots alike); "shot-frame NAME
+[untitled]" compares the title, the soft keys and how full the body is (screen.compare_frame).
+After "status-bar aside" the walk's shots are compared below the status bar.
+A walk of test/ui passes too with the host tests' golden, status bar aside: a change of such a
+screen is accepted there once, and --update-goldens keeps no copy here. "log REGEX" waits up to
 60 s for REGEX in the serial log after the last key. "max-pixels KEY N"
-checks the last press against the debug image's ui-stats pixel count. Other steps are
+checks the last press against the image's ui-stats pixel count. Other steps are
 emulator-only (test/emu/player.walk, test/emu/idle-apps.walk): "fw89 CMD SUB [ARGS]" runs an
 audio or media console command and wants "CMD: SUB 0" back, "ui CMD [ARGS]" a UI command
 (ui/appmgr/core.c) that answers "CMD: OK", and "sleep S" waits S seconds. "saw screen off"
@@ -43,9 +47,13 @@ import camera_input  # noqa: E402
 import data_image  # noqa: E402
 sys.path.insert(0, str(ROOT / 'tools/emu'))
 import emu  # noqa: E402
+import screen  # noqa: E402
 from key_log import QEMU_KEYS, qemu_keys  # noqa: E402
 
 SHORT_MS, LONG_MS = 120, 1500
+SGOLD_KEYS = {'soft_left': 'SOFT_LEFT', 'soft_right': 'SOFT_RIGHT', 'center': 'NAV_CENTER', 'up': 'NAV_UP',
+              'down': 'NAV_DOWN', 'left': 'NAV_LEFT', 'right': 'NAV_RIGHT', 'end': 'END_CALL', 'send': 'SEND',
+              'app_switcher': 'BROWSER'}
 SHOWN = re.compile(rb'ui: shown (\S+) keys (\d+)\r?\n')
 
 
@@ -77,6 +85,12 @@ def transmits(data):
     for last in TRANSMIT.finditer(data):
         pass
     return None if last is None else last.group(1) == b'on'
+
+
+def emulator_died(name):
+    """The emulator's own fatal error, if it ended with one."""
+    m = re.search(r'^qemu: fatal: .*$', (ROOT / 'build/run' / name / 'emu.log').read_text(errors='replace'), re.M)
+    return f': the emulator ended with "{m[0]}"' if m else ''
 
 
 def wait_registered(name, timeout=90):
@@ -139,13 +153,17 @@ class Phone:
         self.board = board
         self.name = name
         self.log = ROOT / 'build/run' / name / 'serial.log'
-        roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
-        self.keys = qemu_keys(board, roles)
+        overlay = ROOT / f'boards/{board}.toml'
+        if overlay.exists():
+            self.keys = qemu_keys(board, tomllib.loads(overlay.read_text())['keys'])
+        else:  # the SGOLD phones: tools/boardgen/boardgen.py's R65
+            self.keys = {role: QEMU_KEYS[key] for role, key in SGOLD_KEYS.items()}
         self.keys.update({str(n): str(n) for n in range(10)})
         self.keys.update({'star': QEMU_KEYS['STAR'], 'hash': QEMU_KEYS['HASH']})
         self.releases = 0
         self.path = None
         self.traced = False
+        self.bar_aside = False
 
     def size(self):
         return self.log.stat().st_size if self.log.exists() else 0
@@ -235,6 +253,8 @@ def shot_settled(name, out, golden, update, timeout=20):
     deadline = emu.PhoneDeadline(name, timeout)
     last = out.with_name(out.stem + '-last.png')
     diff = out.with_name(out.stem + '-diff.png')
+    mask = golden.with_suffix('.mask.png')
+    mask_args = ['--mask', mask] if mask.exists() else []
     same = 0
     while not deadline.expired():
         if update:
@@ -247,10 +267,80 @@ def shot_settled(name, out, golden, update, timeout=20):
                 last.unlink()
                 return None
             shutil.copyfile(out, last)
-        elif emu_ok('shot', name, out, '--compare', golden, '--diff', diff):
+        elif emu_ok('shot', name, out, '--compare', golden, '--diff', diff, *mask_args):
             return None
         time.sleep(0.5)
     return f'{out.name} did not settle on {golden.relative_to(ROOT)} in {timeout} s (diff: {diff})'
+
+
+def emu_golden(board, name, update=False):
+    """test/emu/<board>/goldens/NAME; for the C81, which has the S75's screen, the S75's unless it
+    has one of its own (update: always its own path)."""
+    own = ROOT / 'test/emu' / board / 'goldens' / name
+    return ROOT / 'test/emu/s75/goldens' / name if board == 'c81' and not (update or own.exists()) else own
+
+
+def host_golden(board, path, name):
+    """The host tests' golden of the same step, or None. The S68 and C81 have the S75's screen."""
+    golden = ROOT / 'test/host/ui/goldens' / {'s68': 's75', 'c81': 's75'}.get(board, board) / name
+    return golden if path.parent.name == 'ui' and golden.exists() else None
+
+
+def differs(out, golden, frame=False, titled=True, bar_aside=True):
+    """None if the screenshot OUT is GOLDEN, or how it differs; the picture of it goes beside OUT."""
+    if not golden.exists():
+        return f'{out.name} has no golden {golden.relative_to(ROOT)}'
+    actual, want = screen.load_rgb(out), screen.load_rgb(golden)
+    if frame:
+        result = screen.compare_frame(actual, want, titled)
+    else:
+        file = golden.with_suffix('.mask.png')
+        mask = screen.load_mask(file) if file.exists() else None
+        result = (screen.below_status if bar_aside else screen.compare)(actual, want, mask)
+    if result.ok:
+        return None
+    err = f'{out.name} differs from {golden.relative_to(ROOT)}: {result.message}'
+    if result.diff is not None:
+        diff = out.with_name(out.stem + '-diff.png')
+        screen.save_png(result.diff, diff)
+        err += f' (diff: {diff})'
+    return err
+
+
+def shot_below_bar(name, out, golden, update, frame=False):
+    """Takes a screenshot and compares it without the status bar (frame: as "shot-frame"); with
+    update, writes the golden if it differs. None, or what failed."""
+    if not emu_ok('shot', name, out):
+        return f'screenshot {out.name} failed'
+    err = differs(out, golden, frame)
+    if err and update:
+        golden.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out, golden)
+        return None
+    return err
+
+
+def shot(phone, a, out, golden, path, frame, titled):
+    """Takes a screenshot and compares it, or updates its golden. None, or what failed."""
+    if not emu_ok('shot', phone.name, out):
+        return f'screenshot {out.name} failed'
+    actual = screen.load_rgb(out)
+    host = host_golden(a.board, path, out.name)
+    if frame:
+        same = lambda g: screen.compare_frame(actual, screen.load_rgb(g), titled)  # noqa: E731
+    else:
+        same = lambda g: screen.below_status(actual, screen.load_rgb(g))  # noqa: E731
+    if host and same(host).ok:
+        if a.update_goldens:
+            golden.unlink(missing_ok=True)
+        return None
+    against = golden if golden.exists() or a.update_goldens or not host else host
+    err = differs(out, against, frame, titled, phone.bar_aside or against == host)
+    if err and a.update_goldens:
+        golden.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out, golden)
+        return None
+    return err
 
 
 def walk(phone, a, rundir, failures, path):
@@ -310,25 +400,19 @@ def walk(phone, a, rundir, failures, path):
         elif op == 'expect':
             if phone.path != args[0]:
                 err = f'front is {phone.path}, expected {args[0]}'
-        elif op in ('shot', 'shot-settled'):
+        elif op in ('shot', 'shot-settled', 'shot-frame'):
             if getattr(a, 'keys_only', False):
                 continue
             out = rundir / f'{prefix}-{args[0]}.png'
-            golden = ROOT / 'test/emu' / a.board / 'goldens' / f'{prefix}-{args[0]}.png'
+            golden = emu_golden(a.board, f'{prefix}-{args[0]}.png', a.update_goldens)
             if err := wait_registered(phone.name):
                 pass
             elif op == 'shot-settled':
                 err = shot_settled(phone.name, out, golden, a.update_goldens)
-            elif a.update_goldens:
-                if emu_ok('shot', phone.name, out):
-                    golden.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(out, golden)
-                else:
-                    err = f'screenshot {out.name} failed'
             else:
-                diff = out.with_name(out.stem + '-diff.png')
-                if not emu_ok('shot', phone.name, out, '--compare', golden, '--diff', diff):
-                    err = f'{out.name} differs from {golden.relative_to(ROOT)} (diff: {diff})'
+                err = shot(phone, a, out, golden, path, op == 'shot-frame', 'untitled' not in args)
+        elif op == 'status-bar' and args == ['aside']:
+            phone.bar_aside = True
         elif op == 'wait':
             pass  # host-only: the emulator's own time passes anyway
         elif op == 'log':
@@ -349,15 +433,15 @@ def walk(phone, a, rundir, failures, path):
             err = f'unknown step {op}'
         if err:
             failures.append(f'{where}: {err}')
-            if op not in ('shot', 'expect'):
+            if op not in ('shot', 'shot-frame', 'expect'):
                 return
 
 
-def check(a, base):
+def check(a, base, trace_io=None):
     failures = []
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     name = a.name or f'ui-uidemo-{a.board}'
     flash = out / f'flash-test-{Path(name).name}.bin'
     run([FW89IMG, 'build-flash', '--flashmap', out / 'gen/flashmap.json', '--base', base,
@@ -367,7 +451,8 @@ def check(a, base):
     rundir = ROOT / 'build/run' / name
     camera = a.camera and camera_input.resolve(a.camera, out / f'camera-{Path(name).name}')
     run(EMU + ['start', name, '--device', a.device or f'siemens-{a.board}', '--flash', flash, '--serial']
-        + (['--camera', camera] if camera else []) + (['--icount', a.icount] if a.icount else []))
+        + (['--trace-io', trace_io] if trace_io else [])
+        + (['--camera', camera] if camera else []))
     try:
         if not emu_ok('wait', name, '--serial', r'fw89_main: bus OK', '--timeout', 90):
             return ['no "fw89_main: bus OK"']
@@ -376,10 +461,11 @@ def check(a, base):
         # line, NAV_UP and SEND (doc/hw/keypad.md fact 6): start once it is up.
         if b'input: END held at start' in phone.log.read_bytes() and not phone.wait(
                 re.compile(rb'input: END released\r?\n'), 0, timeout=60):
-            return ['no "input: END released"']
+            return ['no "input: END released"' + emulator_died(name)]
         if not boot_screen_gone(name):
             return ['the boot screen stayed up, or "Battery low" came up']
         for path in a.walk:
+            phone.bar_aside = False
             walk(phone, a, rundir, failures, path)
         start = phone.size()
         if emu_ok('serial', name, '--send', r'fw89 ui-bench\r', '--expect',
@@ -400,23 +486,26 @@ def check(a, base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--walk', action='append', type=lambda s: Path(s).resolve(),
                    help='walk file, may be repeated (default: test/ui/shell.walk)')
     p.add_argument('--name', help='emulator instance (default: ui-uidemo-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
     p.add_argument('--camera', help='what the camera sees: image:PNG, video:FILE or webcam; '
-                   'image:bars, image:shapes and video:clip are made by test/emu/camera_input.py')
-    p.add_argument('--device', help="emulator board (default siemens-BOARD), e.g. siemens-el71+ov9650")
-    p.add_argument('--icount', help='the CPU clocked by instructions (emu.py --icount), e.g. '
-                   'shift=4,sleep=off: about the handset\'s speed on the phone\'s clock')
+                   'image:bars, image:shapes, image:spot and video:clip are made by '
+                   'test/emu/camera_input.py')
+    p.add_argument('--device', help="emulator board (default siemens-BOARD), e.g. siemens-el71")
+    p.add_argument('--memory-timing', action='store_true',
+                   help='with the emulator\'s memory cost model: the closest to the handset\'s speed')
     shots = p.add_mutually_exclusive_group()
     shots.add_argument('--keys-only', action='store_true',
                        help='check keys and screen transitions without taking screenshots')
     shots.add_argument('--update-goldens', action='store_true',
                        help='write the screenshots to the goldens instead of comparing')
     a = p.parse_args()
+    if a.memory_timing:
+        os.environ['PMB887X_MEMORY_TIMING'] = '1'
     a.walk = a.walk or [ROOT / 'test/ui/shell.walk']
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:

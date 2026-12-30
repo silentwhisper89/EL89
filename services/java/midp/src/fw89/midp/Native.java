@@ -5,7 +5,7 @@ package fw89.midp;
  * FW89's natives for MIDP (services/java/src/midp.c). The VM finds them by their JNI names at
  * their first call (doc/java.md): these classes are loaded from a jar, not ROMized.
  *
- * Screen: 24-bit RGB (0xRRGGBB) in an int[] the size of the screen; flush() puts a region on
+ * Screen: ARGB words (0xAARRGGBB) in an int[] the size of the screen; flush() puts a region on
  * the phone's display. Events: the phone's keys, as the UI reports them, and the host's exit
  * request. Files: the record stores' directory; the natives are the POSIX calls with the
  * errno negated.
@@ -29,10 +29,11 @@ public final class Native {
 	public static native boolean window(int w, int h, int x, int y, int dw, int dh, boolean smooth);
 
 	/* Event types (ev[0]). */
-	public static final int EV_PRESS = 1, EV_RELEASE = 2, EV_REPEAT = 3, EV_EXIT = 4;
+	public static final int EV_PRESS = 1, EV_RELEASE = 2, EV_REPEAT = 3, EV_EXIT = 4, EV_FRONT = 5;
 	/* Waits up to timeout ms (-1: forever) for an event and fills ev[0..3]: the type, the
-	   phone's game action (fw89_game), the digit (-1: none), the key's code. Returns 1, or 0
-	   when the wait ended without one. The wait is cooperative: other Java threads run. */
+	   phone's game action (fw89_game), the digit (-1: none), the key's role. Returns 1, or 0
+	   when the wait ended without one. EV_FRONT has 1 or 0 in the action's place: the user sees the
+	   MIDlet, or something covers it. The wait is cooperative: other Java threads run. */
 	public static native int getEvent(int[] ev, int timeout);
 
 	/* File modes. */
@@ -63,7 +64,7 @@ public final class Native {
 	/* The suite's record stores' directory, with the trailing slash. */
 	public static native String rmsDir();
 
-	public static native void vibrate(int ms);
+	public static native boolean vibrate(int ms, int strength);
 	/* Lights the screen as a key press would (powerd's timeout starts again). */
 	public static native void backlight(int ms);
 	/* playTone(): a MIDI note 0-127, ms, volume -1..100. */

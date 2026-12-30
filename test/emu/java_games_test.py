@@ -7,7 +7,7 @@ the tree, and the reference is an earlier run's results.csv (java_corpus.py run)
 tmp/java-corpus/ by default. Without a corpus the test is skipped (exit 77); scripts/check.sh
 does not run it.
 
-Each jar of the list runs from the card of a debug image (java_corpus.py run: screenshots at
+Each jar of the list runs from the card of a image (java_corpus.py run: screenshots at
 3, 10 and 20 s with keys between, closed from the switcher) and is classified again. A jar
 that drew and answered or animated in the reference and now fails, hangs or stops the phone
 is a regression; one that does better is reported. The summary counts every category.
@@ -40,7 +40,7 @@ def read(path):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', default='el71', choices=('el71', 's75', 's68'))
+    p.add_argument('--board', default='el71', choices=('el71', 's75', 'c81', 's68', 'c81'))
     p.add_argument('--list', default=str(OUT / 'games.txt'), help='jar paths, one a line')
     p.add_argument('--reference', default=str(OUT / 'games-reference.csv'))
     p.add_argument('--out', default=str(OUT / 'games-run'))

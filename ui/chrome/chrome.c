@@ -3,132 +3,215 @@
  * The chrome (doc/ui/README.md): status bar, header and softkey bar, as in the mockups' .sb,
  * .hd and .sk.
  */
-#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <fw89/bus.h>
 #include <fw89/bluetooth.h>
 #include <fw89/settings.h>
-#include <fw89/statusbar.h>
 #include <platform/cpu.h>
 
 #include "ui/core.h"
-#include "ui/icon_packages.h"
-#include "ui/theme_pack.h"
+#include "ui/sounds.h"
 
-static unsigned status_pack = 0;
-static unsigned status_bg;
+/* The battery (doc/ui/README.md, "Status bar"): a pack's picture for the level, or FW89's own drawn on the
+ * pixel grid, filled in proportion to the charge, with a bolt beside it while it charges. With the
+ * percentage in it (FW89_SYS_BATTERY_PERCENT) it is always FW89's own: larger, and the fill is soft, so that
+ * the digits stand out from the filled and from the empty part. */
 
-static const struct fw89_setting statusbar_keys[] = {
-        {1, FW89_SETTING_INT, "icon_set", 0, 127, 0, NULL},
-        {2, FW89_SETTING_INT, "background", 0, 4, 0, NULL},
-        {3, FW89_SETTING_INT, "schema", 0, 1, 0, NULL},
+#define BATTERY_LOW_PCT 20 /* in the critical colour up to here */
+
+enum {
+	BATTERY_W = UI_DENSITY_COMPACT ? 13 : 17,
+	BATTERY_H = UI_DENSITY_COMPACT ? 8 : 10,
+	BATTERY_NUB_W = UI_DENSITY_COMPACT ? 1 : 2,
+	BATTERY_NUB_H = 4,
+	BATTERY_FILL_W = BATTERY_W - 4, /* a line around it and a gap: a step per pixel */
+	NUMBERED_W = UI_DENSITY_COMPACT ? 13 : 23,
+	NUMBERED_H = UI_DENSITY_COMPACT ? 9 : 13,
+	NUMBERED_NUB_H = 5,
+	NUMBERED_FILL_OPA = 90,
+	DIGIT_H = UI_DENSITY_COMPACT ? 5 : 9,
+	BOLT_W = UI_DENSITY_COMPACT ? 4 : 5,
+	BOLT_H = 8,
+	BOLT_GAP = 1
 };
-static const struct fw89_settings_def statusbar_def = {
-        .name = "ui-statusbar", .version = 1, .keys = statusbar_keys, .count = 3};
+static const uint8_t bolt[BOLT_H] = { /* its rows, the leftmost pixel in bit BOLT_W - 1 */
+#if UI_DENSITY_COMPACT
+        0x1, 0x2, 0x6, 0xE, 0x7, 0x6, 0x4, 0x8
+#else
+        0x01, 0x03, 0x06, 0x0F, 0x1E, 0x0C, 0x18, 0x10
+#endif
+};
 
-void ui_statusbar_settings_restore(void) {
-	status_pack = 0;
-	status_bg = 0;
-	fw89_settings *st = fw89_settings_open(&statusbar_def);
-	if (!st)
-		return;
-	int pack = fw89_settings_get_int(st, 1);
-	int bg = fw89_settings_get_int(st, 2);
-	int schema = fw89_settings_get_int(st, 3);
-	unsigned ext_count = ui_icon_packs_count_kind(2);
-	unsigned count = UI_STATUS_BUILTIN_COUNT + ext_count;
-	if (schema < 1) {
-		/* 0.83 stored an index into the six compiled packs.  Preserve an
-		   external selection (6 + i); built-in selections now use S40v3. */
-		if (pack >= 6 && (unsigned)(pack - 6) < ext_count)
-			status_pack = UI_STATUS_BUILTIN_COUNT + (unsigned)(pack - 6);
-		fw89_settings_set_int(st, 1, (int32_t)status_pack);
-		fw89_settings_set_int(st, 3, 1);
-	} else if (pack >= 0 && (unsigned)pack < count) {
-		status_pack = (unsigned)pack;
-	}
-	if (bg >= 0 && bg < 5)
-		status_bg = (unsigned)bg;
-	fw89_settings_close(st);
+/* FW89's own digits for it, drawn here and not a font: only 0 to 9, and at most "100". */
+static const struct digit {
+	uint8_t w, rows[DIGIT_H]; /* the leftmost pixel in bit w - 1 */
+} digits[10] = {
+#if UI_DENSITY_COMPACT
+        {3, {0x07, 0x05, 0x05, 0x05, 0x07}},
+        {1, {0x01, 0x01, 0x01, 0x01, 0x01}},
+        {3, {0x07, 0x01, 0x07, 0x04, 0x07}},
+        {3, {0x07, 0x01, 0x07, 0x01, 0x07}},
+        {3, {0x05, 0x05, 0x07, 0x01, 0x01}},
+        {3, {0x07, 0x04, 0x07, 0x01, 0x07}},
+        {3, {0x07, 0x04, 0x07, 0x05, 0x07}},
+        {3, {0x07, 0x01, 0x01, 0x01, 0x01}},
+        {3, {0x07, 0x05, 0x07, 0x05, 0x07}},
+        {3, {0x07, 0x05, 0x07, 0x01, 0x07}},
+#else
+        {6, {0x1E, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x1E}},
+        {4, {0x03, 0x07, 0x0F, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03}},
+        {6, {0x1E, 0x33, 0x03, 0x03, 0x06, 0x0C, 0x18, 0x30, 0x3F}},
+        {6, {0x1E, 0x33, 0x03, 0x03, 0x0E, 0x03, 0x03, 0x33, 0x1E}},
+        {6, {0x06, 0x0E, 0x0E, 0x16, 0x16, 0x26, 0x3F, 0x06, 0x06}},
+        {6, {0x3F, 0x30, 0x30, 0x3E, 0x03, 0x03, 0x03, 0x33, 0x1E}},
+        {6, {0x0E, 0x18, 0x30, 0x3E, 0x33, 0x33, 0x33, 0x33, 0x1E}},
+        {6, {0x3F, 0x03, 0x03, 0x06, 0x06, 0x0C, 0x0C, 0x18, 0x18}},
+        {6, {0x1E, 0x33, 0x33, 0x33, 0x1E, 0x33, 0x33, 0x33, 0x1E}},
+        {6, {0x1E, 0x33, 0x33, 0x33, 0x1F, 0x03, 0x03, 0x06, 0x1C}},
+#endif
+};
+
+static enum ui_color battery_color(void) {
+	return ui_status.charging                      ? UI_C_SEMANTIC_SUCCESS
+	       : ui_status.battery <= BATTERY_LOW_PCT ? UI_C_STATUSBAR_CRITICAL
+	                                               : UI_C_STATUSBAR_FOREGROUND;
 }
 
-unsigned fw89_statusbar_icon_count(void) {
-	return UI_STATUS_BUILTIN_COUNT + ui_icon_packs_count_kind(2);
-}
-
-unsigned fw89_statusbar_icon_selected(void) {
-	return status_pack;
-}
-
-int fw89_statusbar_icon_select(unsigned index) {
-	if (index >= UI_STATUS_BUILTIN_COUNT + ui_icon_packs_count_kind(2))
-		return -EINVAL;
-	int rc = 0;
-	fw89_settings *st = fw89_settings_open(&statusbar_def);
-	if (!st)
-		rc = -errno ? -errno : -EIO;
-	else {
-		rc = fw89_settings_set_int(st, 1, (int32_t)index);
-		fw89_settings_close(st);
-	}
-	if (!rc) {
-		status_pack = index;
-		ui_rebuild_all();
-	}
-	return rc;
-}
-
-unsigned fw89_statusbar_bg_count(void) {
-	return 5;
-}
-
-unsigned fw89_statusbar_bg_selected(void) {
-	return status_bg;
-}
-
-int fw89_statusbar_bg_select(unsigned index) {
-	if (index >= 5)
-		return -EINVAL;
-	int rc = 0;
-	fw89_settings *st = fw89_settings_open(&statusbar_def);
-	if (!st)
-		rc = -errno ? -errno : -EIO;
-	else {
-		rc = fw89_settings_set_int(st, 2, (int32_t)index);
-		fw89_settings_close(st);
-	}
-	if (!rc) {
-		status_bg = index;
-		ui_rebuild_all();
-	}
-	return rc;
-}
-
-static uint16_t battery_icon(enum ui_color *c) {
+/* The icon packs' names for the level. */
+static uint16_t battery_icon(void) {
 	uint8_t b = ui_status.battery;
-	*c = UI_C_STATUSBAR_FOREGROUND;
-	if (ui_status.charging) {
-		*c = UI_C_SEMANTIC_SUCCESS;
-		return FW89_ICON_BATTERY_CHARGING | FW89_ICON_FILL;
+	return ui_status.charging ? FW89_ICON_BATTERY_CHARGING
+	       : b <= 10          ? FW89_ICON_BATTERY_WARNING
+	       : b <= 25          ? FW89_ICON_BATTERY_LOW
+	       : b <= 50          ? FW89_ICON_BATTERY_MEDIUM
+	       : b <= 80          ? FW89_ICON_BATTERY_HIGH
+	                          : FW89_ICON_BATTERY_FULL;
+}
+
+/* Of the inside's columns those that are filled: none only at 0 %, all of them only from 95 %. */
+static int32_t battery_fill(unsigned pct, int32_t inside) {
+	int32_t w = ((int32_t)pct * inside + 50) / 100;
+	if (!w && pct)
+		return 1;
+	return w >= inside && pct < 95 ? inside - 1 : LV_MIN(w, inside);
+}
+
+static void pixels(lv_event_t *e, const lv_draw_rect_dsc_t *d, int32_t x, int32_t y, int32_t w, int32_t h) {
+	lv_area_t a;
+	if (w <= 0 || h <= 0)
+		return;
+	lv_obj_get_coords(lv_event_get_current_target_obj(e), &a);
+	a.x1 += x;
+	a.y1 += y;
+	a.x2 = a.x1 + w - 1;
+	a.y2 = a.y1 + h - 1;
+	lv_draw_rect(lv_event_get_layer(e), d, &a);
+}
+
+static void outline(lv_event_t *e, const lv_draw_rect_dsc_t *d, int32_t x, int32_t y, int32_t w, int32_t h) {
+	pixels(e, d, x, y, w, 1);
+	pixels(e, d, x, y + h - 1, w, 1);
+	pixels(e, d, x, y + 1, 1, h - 2);
+	pixels(e, d, x + w - 1, y + 1, 1, h - 2);
+}
+
+static void pixel_paint(lv_event_t *e, lv_draw_rect_dsc_t *d) {
+	lv_draw_rect_dsc_init(d);
+	d->bg_color = lv_obj_get_style_text_color(lv_event_get_current_target_obj(e), 0);
+}
+
+static void bitmap(lv_event_t *e, const lv_draw_rect_dsc_t *d, int32_t x, int32_t y, const uint8_t *rows,
+        int32_t w, int32_t h) {
+	for (int32_t row = 0; row < h; row++)
+		for (int32_t col = 0, end; col < w; col = end + 1) {
+			for (end = col; end < w && rows[row] >> (w - 1 - end) & 1; end++)
+				;
+			pixels(e, d, x + col, y + row, end - col, 1);
+		}
+}
+
+static void battery_number(lv_event_t *e, const lv_draw_rect_dsc_t *d, int32_t x, unsigned pct) {
+	const struct digit *g[3];
+	int n = 0;
+	int32_t w = -1;
+	for (unsigned v = LV_MIN(pct, 100u), more = 1; more; v /= 10, more = v) {
+		g[n] = &digits[v % 10];
+		w += g[n++]->w + 1;
 	}
-	if (b <= 10) {
-		*c = UI_C_STATUSBAR_CRITICAL;
-		return FW89_ICON_BATTERY_WARNING | FW89_ICON_FILL;
+	x += (NUMBERED_W - w + 1) / 2;
+	while (n--) {
+		bitmap(e, d, x, (NUMBERED_H - DIGIT_H) / 2, g[n]->rows, g[n]->w, DIGIT_H);
+		x += g[n]->w + 1;
 	}
-	if (b <= 25)
-		return FW89_ICON_BATTERY_LOW | FW89_ICON_FILL;
-	if (b <= 50)
-		return FW89_ICON_BATTERY_MEDIUM | FW89_ICON_FILL;
-	if (b <= 80)
-		return FW89_ICON_BATTERY_HIGH | FW89_ICON_FILL;
-	return FW89_ICON_BATTERY_FULL | FW89_ICON_FILL;
+}
+
+enum { /* battery_draw()'s state, above the level */
+	BATTERY_BOLT = 0x100,
+	BATTERY_NUMBERED = 0x200
+};
+
+static void battery_draw(lv_event_t *e) {
+	lv_draw_rect_dsc_t d;
+	const unsigned state = (unsigned)(uintptr_t)lv_event_get_user_data(e);
+	const bool numbered = state & BATTERY_NUMBERED;
+	const unsigned pct = state & 0xFF;
+	const int32_t w = numbered ? NUMBERED_W : BATTERY_W, h = numbered ? NUMBERED_H : BATTERY_H;
+	const int32_t nub = numbered ? NUMBERED_NUB_H : BATTERY_NUB_H;
+	int32_t x = 0;
+	pixel_paint(e, &d);
+	if (state & BATTERY_BOLT) {
+		bitmap(e, &d, 0, (h - BOLT_H) / 2, bolt, BOLT_W, BOLT_H);
+		x = BOLT_W + BOLT_GAP;
+	}
+	outline(e, &d, x, 0, w, h);
+	pixels(e, &d, x + w, (h - nub) / 2, BATTERY_NUB_W, nub);
+	if (pct == FW89_BATTERY_UNKNOWN)
+		return;
+	if (!numbered) {
+		pixels(e, &d, x + 2, 2, battery_fill(pct, BATTERY_FILL_W), h - 4);
+		return;
+	}
+	lv_draw_rect_dsc_t soft = d;
+	soft.bg_opa = NUMBERED_FILL_OPA;
+	pixels(e, &soft, x + 1, 1, battery_fill(pct, w - 2), h - 2);
+	battery_number(e, &d, x, pct);
+}
+
+static bool battery_shown(void) {
+	return ui_status.charging || ui_status.battery != FW89_BATTERY_UNKNOWN;
+}
+
+static int32_t battery_width(bool numbered, bool with_bolt) {
+	return !numbered && ui_icon_in_pack(battery_icon(), UI_IS_STATUS)
+	               ? ui_icon_art_px(UI_IS_STATUS)
+	               : (numbered ? NUMBERED_W : BATTERY_W) + BATTERY_NUB_W +
+	                         (with_bolt ? BOLT_W + BOLT_GAP : 0);
+}
+
+static void battery(lv_obj_t *bar, bool numbered, bool with_bolt) {
+	if (!numbered && ui_icon_in_pack(battery_icon(), UI_IS_STATUS)) {
+		ui_icon(bar, battery_icon() | FW89_ICON_FILL, UI_IS_STATUS,
+		        ui_status.charging || ui_status.battery <= 10 ? battery_color()
+		                                                       : UI_C_STATUSBAR_FOREGROUND);
+		return;
+	}
+	lv_obj_t *o = ui_box(bar);
+	lv_obj_set_size(o, battery_width(numbered, with_bolt), numbered ? NUMBERED_H : BATTERY_H);
+	ui_set_text_color(o, battery_color(), LV_OPA_COVER);
+	lv_obj_add_event_cb(o, battery_draw, LV_EVENT_DRAW_MAIN,
+	        (void *)(uintptr_t)(ui_status.battery | (with_bolt ? BATTERY_BOLT : 0u) |
+	                            (numbered ? BATTERY_NUMBERED : 0u)));
 }
 
 void ui_clock_text(char *buf, size_t len) {
 	int h, m, wd, md, mo, y;
 	ui_now(&h, &m, &wd, &md, &mo, &y);
+	ui_time_text(buf, len, h, m);
+}
+
+void ui_time_text(char *buf, size_t len, int h, int m) {
 	if (ui_status.h24)
 		snprintf(buf, len, "%02d:%02d", h, m);
 	else
@@ -137,41 +220,62 @@ void ui_clock_text(char *buf, size_t len) {
 
 /* The status bar's children are rebuilt on every update: it has at most seven. */
 /* The signal (doc/ui/README.md, "Status bar"): four bars, the first ui_status.signal of them in
- * the text colour, the rest dim; all dim without service (a cell camped on without a
- * registration: limited service, or a phone that may not transmit). Only while the stack runs:
- * no SIM, no bars. GSM turned off: the airplane instead. */
-static bool status_image(lv_obj_t *parent, const lv_image_dsc_t *src) {
-	if (!src)
-		return false;
-	lv_obj_t *img = lv_image_create(parent);
-	lv_image_set_src(img, src);
-	lv_obj_set_size(img, src->header.w, src->header.h);
-	return true;
+ * the text colour, the rest dim. Without service (no SIM, searching, or a cell camped on without a
+ * registration: limited service, or a phone that may not transmit) an empty triangle as large as the bars,
+ * so that nothing moves when the phone registers. GSM turned off: the airplane instead. Nothing
+ * without GSM in this build. */
+static bool in_service(void) {
+	return ui_status.registration == FW89_REG_REGISTERED || ui_status.registration == FW89_REG_ROAMING;
+}
+
+static int32_t signal_bar_h(int i) {
+	return ui_icon_px(UI_IS_STATUS) * (5 + 3 * i) / 14;
+}
+
+static int32_t signal_width(void) {
+	return !ui_status.gsm                                 ? 0
+	       : ui_status.registration == FW89_REG_RADIO_OFF ? ui_icon_art_px(UI_IS_STATUS)
+	       : 4 * ((ui_icon_px(UI_IS_STATUS) - 3) / 4) + 3;
+}
+
+static void no_signal_draw(lv_event_t *e) {
+	const int32_t w = signal_width(), h = ui_icon_px(UI_IS_STATUS);
+	lv_draw_rect_dsc_t d;
+	pixel_paint(e, &d);
+	for (int32_t x = 0, below = 0; x < w - 1; x++) {
+		int32_t top = ((x + 1) * h + w / 2) / w;
+		pixels(e, &d, x, h - top, 1, LV_MAX(top - below, 1));
+		below = top;
+	}
+	pixels(e, &d, w - 1, 0, 1, h);
+	pixels(e, &d, 0, h - 1, w, 1);
 }
 
 static void signal_bars(lv_obj_t *bar) {
 	int32_t px = ui_icon_px(UI_IS_STATUS);
-	int32_t w = (px - 3) / 4;
-	bool service = ui_status.registration == FW89_REG_REGISTERED ||
-	               ui_status.registration == FW89_REG_ROAMING;
 
-	if (ui_status.registration == FW89_REG_OFF)
+	if (!ui_status.gsm)
 		return;
 	if (ui_status.registration == FW89_REG_RADIO_OFF) {
-		ui_status_icon(bar, FW89_ICON_AIRPLANE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
+		ui_icon(bar, FW89_ICON_AIRPLANE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
 		return;
 	}
-	unsigned level = service ? (ui_status.signal > 4 ? 4 : ui_status.signal) : 0;
-	const lv_image_dsc_t *src = ui_pack_signal(status_pack, false, level, false, false);
-	if (src && status_image(bar, src))
+	if (!in_service()) {
+		lv_obj_t *o = ui_box(bar);
+		lv_obj_set_size(o, signal_width(), px);
+		ui_set_text_color(o, UI_C_STATUSBAR_FOREGROUND, LV_OPA_COVER);
+		lv_obj_add_event_cb(o, no_signal_draw, LV_EVENT_DRAW_MAIN, NULL);
 		return;
+	}
 	lv_obj_t *g = ui_row(bar, 1);
-	lv_obj_set_size(g, 4 * w + 3, px);
-	lv_obj_set_flex_align(g, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END);
+	lv_obj_set_size(g, signal_width(), px);
+	lv_obj_set_flex_align(g, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
 	for (int i = 0; i < 4; i++) {
 		lv_obj_t *b = ui_box(g);
-		lv_obj_set_size(b, w, px * (5 + 3 * i) / 14);
-		ui_set_bg(b, service && i < ui_status.signal ? UI_C_STATUSBAR_FOREGROUND : UI_C_STATUSBAR_FOREGROUND_MUTED, LV_OPA_COVER);
+		lv_obj_set_size(b, (px - 3) / 4, signal_bar_h(i));
+		ui_set_bg(b,
+		        i < ui_status.signal ? UI_C_STATUSBAR_FOREGROUND : UI_C_STATUSBAR_FOREGROUND_MUTED,
+		        LV_OPA_COVER);
 	}
 }
 
@@ -287,16 +391,6 @@ static unsigned bt_icon;
 
 /* Polled while Bluetooth is on and the screen lit: the service publishes no events. Off, it
    changes only from the UI (Settings), which is awake then. */
-static bool status_battery_image(lv_obj_t *bar) {
-	unsigned percent = ui_status.battery > 100 ? 100 : ui_status.battery;
-	unsigned color = percent <= 10 ? 2 : percent <= 20 ? 1 : 0;
-	unsigned level = (percent + 9) / 10;
-	if (level > 10)
-		level = 10;
-	const lv_image_dsc_t *src = ui_pack_battery(status_pack, color, level);
-	return status_image(bar, src);
-}
-
 static uint32_t bluetooth_tick(void) {
 	static uint32_t last;
 	static struct fw89_bluetooth_status bt;
@@ -323,7 +417,8 @@ static void bluetooth_symbol(lv_obj_t *bar, int32_t px) {
 	lv_obj_t *line = lv_line_create(box);
 	lv_line_set_points(line, points, sizeof(points) / sizeof(points[0]));
 	lv_obj_set_style_line_width(line, px >= 14 ? 2 : 1, 0);
-	lv_obj_set_style_line_color(line, ui_color(bt_icon == 2 ? UI_C_ACCENT_SECONDARY : UI_C_STATUSBAR_FOREGROUND), 0);
+	lv_obj_set_style_line_color(
+	        line, ui_color(bt_icon == 2 ? UI_C_ACCENT_SECONDARY : UI_C_STATUSBAR_FOREGROUND), 0);
 	lv_obj_center(line);
 }
 
@@ -362,10 +457,12 @@ uint32_t ui_stats_tick(void) {
 }
 
 void ui_statusbar_update(lv_obj_t *bar) {
-	bool clock = lv_obj_get_user_data(bar) != NULL;
+	const fw89_screen *screen = lv_obj_get_user_data(bar);
+	bool clock = !screen->noclock;
+	bool network = screen->home || !clock;
 	char buf[16];
-	int32_t used = 0, px = ui_icon_px(UI_IS_STATUS);
-	lv_obj_t *left;
+	int32_t used = 0, name_w = 0, px = ui_icon_px(UI_IS_STATUS);
+	lv_obj_t *left = NULL, *time_label = NULL;
 
 	lv_obj_clean(bar);
 	if (UI_SHELL_ONLY) {
@@ -379,9 +476,10 @@ void ui_statusbar_update(lv_obj_t *bar) {
 	signal_bars(bar);
 	if (clock) {
 		ui_clock_text(buf, sizeof(buf));
-		left = ui_label(bar, UI_T_CAPTION_STRONG, UI_C_STATUSBAR_FOREGROUND, buf);
+		left = time_label = ui_label(bar, UI_T_CAPTION_STRONG, UI_C_STATUSBAR_FOREGROUND, buf);
 		used += text_w(UI_T_CAPTION_STRONG, buf);
-	} else if (ui_status.registration == FW89_REG_UNREGISTERED && ui_status.limit) {
+	}
+	if (network && ui_status.registration == FW89_REG_UNREGISTERED && ui_status.limit) {
 		/* Camped without a registration: what the phone can do instead of a name it isn't
 		 * on, as the stock's "Network search" there (doc/ui/README.md, "Status bar"). */
 		static const char *const keys[] = {"", "ui.net_registering", "ui.net_limited",
@@ -389,41 +487,76 @@ void ui_statusbar_update(lv_obj_t *bar) {
 		const char *text = ui_tr(keys[ui_status.limit < 4 ? ui_status.limit : 2]);
 
 		left = ui_label(bar, UI_T_CAPTION, UI_C_STATUSBAR_FOREGROUND_MUTED, text);
-		used += text_w(UI_T_CAPTION, text);
-	} else if (ui_status.registration != FW89_REG_OFF && ui_status.operator[0]) {
-		/* The idle screen: the network's name where the clock is elsewhere. */
-		left = ui_label(bar, UI_T_CAPTION_STRONG, UI_C_STATUSBAR_FOREGROUND, ui_status.operator);
-		used += text_w(UI_T_CAPTION_STRONG, ui_status.operator);
-	} else {
+		used += name_w = text_w(UI_T_CAPTION, text);
+	} else if (network && ui_status.registration != FW89_REG_OFF && ui_status.network[0]) {
+		/* The network label yields space to the clock and icons. */
+		left = ui_label(bar, UI_T_CAPTION_STRONG, UI_C_STATUSBAR_FOREGROUND, ui_status.network);
+		used += name_w = text_w(UI_T_CAPTION_STRONG, ui_status.network);
+	} else if (!left) {
 		left = ui_box(bar);
 	}
 	lv_obj_set_flex_grow(left, 1);
 	lv_obj_t *label = (ui_status.cpu || ui_status.ram)
 	                          ? ui_label(bar, UI_T_CAPTION, UI_C_STATUSBAR_FOREGROUND_MUTED, "")
 	                          : NULL;
-	if (ui_status.registration != FW89_REG_OFF)
-		used += 4 * ((px - 3) / 4) + 3;
+	used += signal_width();
 	if (bt_icon) {
 		bluetooth_symbol(bar, px);
 		used += px;
 	}
+	if (ui_status.usb)
+		ui_icon(bar, FW89_ICON_USB | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
 	if (ui_status.playing >= 0)
-		ui_status_icon(bar, (ui_status.playing ? FW89_ICON_PLAY : FW89_ICON_PAUSE) |
-		                           FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
+		ui_icon(bar, (ui_status.playing ? FW89_ICON_PLAY : FW89_ICON_PAUSE) | FW89_ICON_FILL,
+		        UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
+	if (ui_status.voicemail)
+		ui_icon(bar, FW89_ICON_VOICEMAIL | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
+	uint16_t profile = ui_profile_icon();
+	bool alarm = ui_alarm_set();
+	bool message = ui_status.message || ui_status.message_full;
+	if (message)
+		ui_icon(bar, FW89_ICON_ENVELOPE_SIMPLE | FW89_ICON_FILL, UI_IS_STATUS,
+		        ui_status.message_full ? UI_C_STATUSBAR_CRITICAL : UI_C_STATUSBAR_FOREGROUND);
+	if (alarm)
+		ui_icon(bar, FW89_ICON_ALARM | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
+	if (profile != FW89_ICON_NONE)
+		ui_icon(bar, profile | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
 	if (ui_status.locked)
-		ui_status_icon(bar, FW89_ICON_LOCK_SIMPLE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
+		ui_icon(bar, FW89_ICON_LOCK_SIMPLE | FW89_ICON_FILL, UI_IS_STATUS,
+		        UI_C_STATUSBAR_FOREGROUND);
 	if (ui_status.card)
-		ui_status_icon(bar, FW89_ICON_SIM_CARD | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
-	used += px * ((ui_status.playing >= 0) + ui_status.locked + ui_status.card + 1);
-	if (!UI_DENSITY_COMPACT) {
+		ui_icon(bar, FW89_ICON_SIM_CARD | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
+	used += ui_icon_art_px(UI_IS_STATUS) *
+	        ((ui_status.playing >= 0) + ui_status.locked + ui_status.card + ui_status.usb +
+	         ui_status.voicemail + message + alarm + (profile != FW89_ICON_NONE));
+	if (battery_shown()) {
+		/* What the others leave it; a network's name gives way. */
+		int32_t room = UI_SCREEN_W - 2 * UI_PAD - (used - name_w) -
+		               (int32_t)(lv_obj_get_child_count(bar) - (label != NULL)) * UI_SPACE_XS;
+		unsigned percent =
+		        ui_status.battery != FW89_BATTERY_UNKNOWN ? ui_status.battery_percent : FW89_PERCENT_OFF;
+		bool with_bolt = ui_status.charging;
 		snprintf(buf, sizeof(buf), "%u%%", ui_status.battery);
-		ui_label(bar, UI_T_CAPTION_STRONG, UI_C_STATUSBAR_FOREGROUND, buf);
-		used += text_w(UI_T_CAPTION_STRONG, buf);
-	}
-	if (!status_battery_image(bar)) {
-		enum ui_color bc;
-		uint16_t bi = battery_icon(&bc);
-		ui_status_icon(bar, bi, UI_IS_STATUS, bc);
+		int32_t text = text_w(UI_T_CAPTION_STRONG, buf);
+		if (percent == FW89_PERCENT_BESIDE && room < text + UI_SPACE_XS + battery_width(false, with_bolt))
+			percent = FW89_PERCENT_INSIDE;
+		if (percent == FW89_PERCENT_BESIDE) {
+			ui_label(bar, UI_T_CAPTION_STRONG, UI_C_STATUSBAR_FOREGROUND, buf);
+			used += text;
+			room -= text + UI_SPACE_XS;
+		}
+		/* A bar too full for all of it does without the bolt (the battery is green) and AM or PM. */
+		bool numbered = percent == FW89_PERCENT_INSIDE;
+		with_bolt = with_bolt && room >= battery_width(numbered, true);
+		if (clock && !ui_status.h24 && room < battery_width(numbered, with_bolt)) {
+			ui_clock_text(buf, sizeof(buf));
+			used -= text_w(UI_T_CAPTION_STRONG, buf);
+			buf[strcspn(buf, " ")] = '\0';
+			used += text_w(UI_T_CAPTION_STRONG, buf);
+			lv_label_set_text(time_label, buf);
+		}
+		battery(bar, numbered, with_bolt);
+		used += battery_width(numbered, with_bolt);
 	}
 	if (!label)
 		return;
@@ -442,47 +575,22 @@ void ui_statusbar_update(lv_obj_t *bar) {
 	stats_show();
 }
 
-lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock, bool wallpaper) {
-	lv_obj_t *bar = ui_row(parent, UI_SPACE_XS);
+lv_obj_t *ui_statusbar_create(fw89_screen *s) {
+	lv_obj_t *bar = ui_row(s->obj, UI_SPACE_XS);
 	lv_obj_set_size(bar, UI_SCREEN_W, UI_BAR_STATUS);
 	lv_obj_set_pos(bar, 0, 0);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
-	lv_opa_t alpha = LV_OPA_COVER;
-	bool grad = true;
-	switch (status_bg) {
-	case 0: alpha = wallpaper ? LV_OPA_80 : LV_OPA_COVER; break;
-	case 1: alpha = LV_OPA_TRANSP; grad = false; break;
-	case 2: alpha = LV_OPA_60; break;
-	case 3: alpha = LV_OPA_COVER; break;
-	case 4: alpha = LV_OPA_COVER; grad = false; break;
-	}
-	const lv_image_dsc_t *theme_img = ui_theme_pack_image(UI_TP_STATUS);
-	if (theme_img && status_bg != 1 && status_bg != 4) {
-		ui_set_bg(bar, UI_C_STATUSBAR_BACKGROUND, LV_OPA_TRANSP);
-		lv_obj_set_style_bg_image_src(bar, theme_img, 0);
-		lv_obj_set_style_bg_image_opa(bar, status_bg == 2 ? LV_OPA_60 : LV_OPA_COVER, 0);
-	} else {
-		ui_set_bg(bar, UI_C_STATUSBAR_BACKGROUND, alpha);
-		if (grad)
-			ui_panel_gradient(bar);
-	}
-	lv_obj_set_user_data(bar, clock ? bar : NULL);
+	lv_obj_set_user_data(bar, s);
 	ui_statusbar_update(bar);
 	return bar;
 }
 
 lv_obj_t *ui_header_create(lv_obj_t *parent, const char *title, bool data, const char *pill,
         lv_obj_t **counter) {
-	lv_obj_t *hd = ui_row(parent, UI_SPACE_S);
+	lv_obj_t *hd = ui_row(parent, UI_SQUARE ? UI_SPACE_XS : UI_SPACE_S);
 	lv_obj_set_size(hd, UI_SCREEN_W, UI_BAR_HEADER);
-	lv_obj_set_pos(hd, 0, UI_BAR_STATUS);
-	ui_set_bg(hd, UI_C_HEADER_BACKGROUND, LV_OPA_COVER);
-	const lv_image_dsc_t *theme_head = ui_theme_pack_image(UI_TP_HEADER);
-	if (theme_head) {
-		ui_set_bg(hd, UI_C_HEADER_BACKGROUND, LV_OPA_TRANSP);
-		lv_obj_set_style_bg_image_src(hd, theme_head, 0);
-	}
-	lv_obj_set_style_pad_hor(hd, UI_PAD, 0);
+	lv_obj_set_pos(hd, 0, UI_SQUARE ? 0 : UI_BAR_STATUS);
+	lv_obj_set_style_pad_hor(hd, UI_PAD - (UI_MAX_W - UI_SCREEN_W) / 2, 0);
 	lv_obj_set_style_border_side(hd, LV_BORDER_SIDE_BOTTOM, 0);
 	lv_obj_set_style_border_width(hd, 1, 0);
 	lv_obj_set_style_border_color(hd, ui_color(UI_C_HEADER_SEPARATOR), 0);
@@ -494,89 +602,92 @@ lv_obj_t *ui_header_create(lv_obj_t *parent, const char *title, bool data, const
 	lv_obj_set_hidden(cnt, true);
 	if (counter)
 		*counter = cnt;
-	if (pill) {
+	if (pill && *pill) {
 		lv_obj_t *p = ui_label(hd, UI_T_CAPTION_STRONG, UI_C_HEADER_BADGE_FOREGROUND, pill);
 		ui_set_bg(p, UI_C_HEADER_BADGE_BACKGROUND, LV_OPA_COVER);
 		lv_obj_set_style_radius(p, UI_RADIUS_S, 0);
-		lv_obj_set_style_pad_hor(p, UI_SPACE_S, 0);
+		lv_obj_set_style_pad_hor(p, UI_SQUARE ? UI_SPACE_XS : UI_SPACE_S, 0);
 	}
 	return hd;
 }
 
-static void softkey_seams(lv_event_t *event) {
-	if (!ui_relief_enabled())
-		return;
-	lv_area_t bar;
-	lv_obj_get_coords(lv_event_get_target(event), &bar);
-	lv_layer_t *layer = lv_event_get_layer(event);
-	lv_draw_rect_dsc_t edge;
-	lv_draw_rect_dsc_init(&edge);
-	edge.bg_opa = 72;
-	int center = bar.x1 + lv_area_get_width(&bar) / 2;
-	for (int side = -1; side <= 1; side += 2) {
-		int x = center - 1 + side * (UI_ICON_INLINE / 2 + UI_SPACE_S);
-		lv_area_t line = {x, bar.y1 + 2, x, bar.y2 - 2};
-		edge.bg_color = lv_color_black();
-		lv_draw_rect(layer, &edge, &line);
-		line.x1++;
-		line.x2++;
-		edge.bg_color = lv_color_white();
-		lv_draw_rect(layer, &edge, &line);
-	}
+static int32_t softkey_width(const char *text) {
+	lv_point_t size;
+	lv_text_get_size(&size, text, ui_font(UI_T_CAPTION_STRONG), 0, 0, LV_COORD_MAX,
+	        LV_TEXT_FLAG_NONE);
+	return size.x;
 }
 
 void ui_softkeys_set(lv_obj_t *bar, const char *left, uint16_t icon, const char *right) {
-	ui_label_update(lv_obj_get_child(bar, 0), left ? left : "");
-	lv_obj_t *ic = lv_obj_get_child(bar, 1);
+	lv_obj_t *l = lv_obj_get_child(bar, 0), *ic = lv_obj_get_child(bar, 1);
+	lv_obj_t *r = lv_obj_get_child(bar, 2);
+	left = left ? left : "";
+	right = right ? right : "";
+	ui_label_update(l, left);
+	ui_label_update(r, right);
+	int32_t wl = (UI_SCREEN_W - 2 * UI_PAD - UI_ICON_INLINE - 2 * UI_SPACE_S) / 2, wr = wl;
 	if (icon == FW89_ICON_NONE) {
 		ui_label_update(ic, "");
+		/* Without the icon a long label takes the room that the other one leaves. */
+		int32_t room = UI_SCREEN_W - 2 * UI_PAD - UI_SPACE_S, nl = softkey_width(left);
+		int32_t nr = softkey_width(right);
+		wl = nl <= room / 2 ? nl : nr <= room / 2 ? LV_MIN(nl, room - nr) : room / 2;
+		wr = room - wl;
 	} else {
 		ui_icon_set(ic, icon | FW89_ICON_FILL);
 	}
-	ui_label_update(lv_obj_get_child(bar, 2), right ? right : "");
+	lv_obj_set_hidden(ic, icon == FW89_ICON_NONE);
+	lv_obj_set_width(l, wl);
+	lv_obj_set_width(r, wr);
 }
 
 lv_obj_t *ui_softkeys_create(lv_obj_t *parent, const char *left, uint16_t icon, const char *right) {
-	int32_t col = (UI_SCREEN_W - 2 * UI_PAD - UI_ICON_INLINE - 2 * UI_SPACE_S) / 2;
 	lv_obj_t *bar = ui_row(parent, UI_SPACE_S);
 	lv_obj_set_size(bar, UI_SCREEN_W, UI_BAR_SOFTKEY);
 	lv_obj_set_pos(bar, 0, UI_SCREEN_H - UI_BAR_SOFTKEY);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
 	ui_set_bg(bar, UI_C_SOFTBAR_BACKGROUND, LV_OPA_COVER);
-	const lv_image_dsc_t *theme_soft = ui_theme_pack_image(UI_TP_SOFTKEY);
-	if (theme_soft) {
-		ui_set_bg(bar, UI_C_SOFTBAR_BACKGROUND, LV_OPA_TRANSP);
-		lv_obj_set_style_bg_image_src(bar, theme_soft, 0);
-	}
-	lv_obj_add_event_cb(bar, softkey_seams, LV_EVENT_DRAW_MAIN_END, NULL);
 	lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_TOP, 0);
 	lv_obj_set_style_border_width(bar, 1, 0);
 	lv_obj_set_style_border_color(bar, ui_color(UI_C_SOFTBAR_SEPARATOR), 0);
-	lv_obj_t *l = ui_label(bar, UI_T_CAPTION_STRONG, UI_C_SOFTBAR_FOREGROUND, "");
-	lv_obj_set_width(l, col);
+	ui_label(bar, UI_T_CAPTION_STRONG, UI_C_SOFTBAR_FOREGROUND, "");
 	ui_icon(bar, FW89_ICON_NONE, UI_IS_INLINE, UI_C_SOFTBAR_CENTER_ICON);
 	lv_obj_t *r = ui_label(bar, UI_T_CAPTION_STRONG, UI_C_SOFTBAR_FOREGROUND, "");
-	lv_obj_set_width(r, col);
 	lv_obj_set_style_text_align(r, LV_TEXT_ALIGN_RIGHT, 0);
 	ui_softkeys_set(bar, left, icon, right);
 	return bar;
 }
 
 lv_obj_t *ui_keycap(lv_obj_t *parent, const char *text, bool hold) {
-	lv_obj_t *k = ui_label(parent, UI_T_CAPTION_STRONG, UI_C_TEXT_PRIMARY, text);
-	lv_obj_set_style_min_width(k, (UI_TYPE_CAPTION_SIZE * 3 + 1) / 2, 0);
-	lv_obj_set_style_pad_hor(k, (UI_TYPE_CAPTION_SIZE + 2) / 4, 0);
+	/* Centre the ink, not the baseline. In particular * and # have very different
+	 * ascenders. A separate frame also keeps the border out of the label's padding. */
+	lv_obj_t *k = ui_box(parent);
+	const lv_font_t *font = ui_font(UI_T_CAPTION_STRONG);
+	int height = UI_TYPE_CAPTION_LINE + 3;
+	lv_point_t size;
+	lv_text_get_size(&size, text, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+	int width = size.x + 4;
+	if (width < (UI_TYPE_CAPTION_SIZE * 3 + 1) / 2)
+		width = (UI_TYPE_CAPTION_SIZE * 3 + 1) / 2;
+	lv_obj_set_size(k, width, height);
 	lv_obj_set_style_border_width(k, 1, 0);
-	lv_obj_set_style_border_color(k, ui_color(UI_C_TEXT_SECONDARY), 0);
+	lv_obj_set_style_border_color(k, ui_color(UI_C_TEXT2), 0);
 	lv_obj_set_style_radius(k, UI_RADIUS_S, 0);
-	lv_obj_set_style_text_align(k, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_set_height(k, UI_TYPE_CAPTION_LINE + 1);
+	lv_obj_t *l = ui_label(k, UI_T_CAPTION_STRONG, UI_C_TEXT, text);
+	lv_obj_set_height(l, font->line_height);
+	int y = 0, x = 0;
+	lv_font_glyph_dsc_t g;
+	if (text[0] && !text[1] && lv_font_get_glyph_dsc(font, &g, (unsigned char)*text, 0)) {
+		int ink = font->line_height - font->base_line - g.ofs_y - g.box_h;
+		y = (height - g.box_h) / 2 - (height - font->line_height) / 2 - ink;
+		x = ((int)g.adv_w - (int)g.box_w) / 2 - g.ofs_x;
+	}
+	lv_obj_align(l, LV_ALIGN_CENTER, x, y - (hold ? 1 : 0));
 	if (hold) {
-		/* An underlined key is held. */
 		lv_obj_t *bar = ui_box(k);
-		lv_obj_set_size(bar, LV_PCT(100), 1);
-		lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, 0);
-		ui_set_bg(bar, UI_C_ACCENT_PRIMARY, LV_OPA_COVER);
+		lv_obj_set_size(bar, LV_PCT(80), 1);
+		lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, -1);
+		ui_set_bg(bar, UI_C_TEXT2, LV_OPA_COVER);
 	}
 	return k;
 }

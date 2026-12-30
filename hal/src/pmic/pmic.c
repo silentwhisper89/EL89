@@ -11,6 +11,7 @@
 #include <board.h>
 #include <hal/i2c.h>
 #include <hal/os.h>
+#include <hal/vibra.h>
 #include <hal/pmic.h>
 #include <peripheral/pmic/D1094XX.h>
 
@@ -22,9 +23,6 @@
 
 /* doc/hw/charging.md fact 2: the stock never writes these CHARGE_CONTROL bits. */
 #define CHARGE_CONTROL_FORBIDDEN 0x24u
-/* doc/hw/charging.md fact 5 */
-#define IRQ_MASK_1_START 0x0Au
-#define IRQ_MASK_2_START 0x40u
 static hal_mutex_t lock;
 static bool initialized, id_read, sim_inhibited;
 static bool usb_active;
@@ -51,6 +49,12 @@ int hal_pmic_init(void) {
 	}
 	hal_mutex_unlock(&lock);
 	return ret;
+}
+
+void hal_pmic_stick(void) {
+	hal_mutex_lock(&lock);
+	for (;;)
+		hal_msleep(1000);
 }
 
 uint8_t hal_pmic_id(void) {
@@ -197,16 +201,6 @@ int hal_pmic_script_write(uint8_t reg, uint8_t value) {
 	return ret;
 }
 
-int hal_pmic_turnoff_reason(uint8_t *reason) {
-	return hal_pmic_read(D1094XX_TURNOFF_REASON, reason);
-}
-
-int hal_pmic_irq_status(uint8_t status[2]) {
-	int ret = hal_pmic_read(D1094XX_IRQ_STATUS_1, &status[0]);
-
-	return ret < 0 ? ret : hal_pmic_read(D1094XX_IRQ_STATUS_2, &status[1]);
-}
-
 int hal_pmic_power_off(void) {
 	return hal_pmic_update(D1094XX_POWER, D1094XX_POWER_POWEROFF, D1094XX_POWER_POWEROFF);
 }
@@ -215,13 +209,31 @@ int hal_pmic_switch_off_supplies(void) {
 	return hal_pmic_write(D1094XX_SUPPLY_ENABLE_1, hal_pmic_stock()->supplies_card_off);
 }
 
-int hal_pmic_supply_control_init(uint8_t *before) {
-	const struct fw89_board_pmic_stock *stock = hal_pmic_stock();
+int hal_pmic_first_contact(struct hal_pmic_first *first) {
+	int ret = hal_pmic_init();
 
-	if (!stock->supply_control_set)
-		return -ENOTSUP;
-	int ret = hal_pmic_read(D1094XX_SUPPLY_VOLTAGE_1, before);
-	return ret < 0 ? ret : hal_pmic_write(D1094XX_SUPPLY_VOLTAGE_1, stock->supply_control);
+	if (ret < 0)
+		return ret;
+	first->id = id;
+	first->type = hal_pmic_type_of(id);
+	first->turnoff_read = hal_pmic_turnoff_reason(&first->turnoff) == 0;
+	return 0;
+}
+
+int hal_pmic_start_status(uint8_t status[2]) {
+	return hal_pmic_irq_status(status);
+}
+
+int hal_pmic_start_values(const uint8_t (**regs)[2], uint8_t *before) {
+	const struct fw89_board_pmic_stock *stock = hal_pmic_stock();
+	int ret = 0;
+
+	for (unsigned int i = 0; i < stock->start_count && ret == 0; i++)
+		ret = hal_pmic_read(stock->start[i][0], &before[i]);
+	if (ret == 0)
+		ret = hal_pmic_write_seq(stock->start, stock->start_count);
+	*regs = stock->start;
+	return ret < 0 ? ret : (int)stock->start_count;
 }
 
 int hal_pmic_rf_supplies_on(void) {
@@ -249,15 +261,6 @@ int hal_pmic_stock_boot_rest(uint8_t before[3]) {
 	for (unsigned int i = 0; i < 3 && ret == 0; i++)
 		ret = hal_pmic_read(rest[i][0], &before[i]);
 	return ret < 0 ? ret : hal_pmic_write_seq(rest, 3);
-}
-
-int hal_pmic_irq_masks_init(void) {
-	static const uint8_t masks[][2] = {
-	        {D1094XX_IRQ_MASK_1, IRQ_MASK_1_START},
-	        {D1094XX_IRQ_MASK_2, IRQ_MASK_2_START},
-	};
-
-	return hal_pmic_write_seq(masks, sizeof(masks) / sizeof(masks[0]));
 }
 
 int hal_pmic_charge_bit3_clear(void) {
@@ -310,4 +313,20 @@ int hal_pmic_charge_current(uint8_t clear, uint8_t set, uint8_t *now) {
 		ret = hal_pmic_read(D1094XX_CHARGE_CONTROL, now);
 	return ret;
 #endif
+}
+
+bool hal_vibra_write(uint8_t code) {
+	return code <= 84 && hal_pmic_write(D1094XX_VIBRA, code) == 0;
+}
+
+void hal_vibra_panic_off(void) {
+	if (hal_i2c_write_reg_panic(FW89_BOARD_PMIC_I2C_ADDR, D1094XX_VIBRA, 0) < 0)
+		(void)hal_i2c_write_reg_panic(FW89_BOARD_PMIC_I2C_ADDR, D1094XX_VIBRA, 0);
+}
+
+bool hal_vibra_init(void) {
+	uint8_t supply;
+	if (!hal_vibra_write(0) || hal_pmic_read(D1094XX_SUPPLY_ENABLE_2, &supply) < 0)
+		return false;
+	return (supply & 1) != 0;
 }

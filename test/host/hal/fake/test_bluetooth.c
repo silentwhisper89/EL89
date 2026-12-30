@@ -10,6 +10,7 @@
 #include <hal/bluetooth.h>
 #include <hal/boot.h>
 #include <hal/clk32.h>
+#include <hal/dma.h>
 #include <hal/gpio.h>
 #include <hal/os.h>
 #include <hal/pmic.h>
@@ -20,7 +21,7 @@
 
 static void receive_byte(uint8_t b);
 
-static uint32_t gpio[128], original[128], uart[64], now, byte, cgu_con2;
+static uint32_t gpio[128], original[128], uart[64], now, byte, cgu_con2, dmac[128];
 static unsigned reset, pending;
 static uint32_t fpi;
 static bool ready, irq_enabled, fail_high;
@@ -28,12 +29,14 @@ static hal_irq_handler_t irq_handler, tx_handler;
 static bool tx_enabled;
 static unsigned tx_irqs;
 static hal_exti_handler_t wake_handler;
-static bool exti_on, exti_request, answer;
+static bool exti_on, exti_request, answer, packet_first;
 static unsigned wake_tries;
 
 volatile uint32_t *fake_mmio32(uint32_t addr) {
 	if (addr == CGU_BASE + 0xAC)
 		return &cgu_con2;
+	if (addr >= DMAC_BASE && addr < DMAC_BASE + sizeof(dmac))
+		return &dmac[(addr - DMAC_BASE) / 4];
 	if (addr >= GPIO_BASE + 0x20 && addr < GPIO_BASE + 0x20 + sizeof(gpio))
 		return &gpio[(addr - GPIO_BASE - 0x20) / 4];
 	assert(addr >= USART1 && addr < USART1 + sizeof(uart));
@@ -66,6 +69,11 @@ bool hal_sem_timedwait(hal_sem_t *s, uint32_t ms) {
 	}
 	if (ms && USART_TXB(USART1) == 0x32 && !s->opaque[0]) {
 		wake_tries++;
+		if (packet_first) {
+			receive_byte(4);
+			receive_byte(0x30);
+			receive_byte(0);
+		}
 		if (answer)
 			receive_byte(0x33);
 	}
@@ -127,9 +135,35 @@ int hal_irq_attach(int irq, hal_irq_handler_t handler, void *arg) {
 		tx_handler = handler;
 		return 0;
 	}
+	if (irq == VIC_DMAC_CH3_IRQ)
+		return -ENODEV; /* everything here goes without DMA (test_bluetooth_dma.c) */
 	assert(irq == VIC_USART1_RX_IRQ && !arg);
 	irq_handler = handler;
 	return 0;
+}
+
+int hal_irq_set_prio(int irq, int prio) {
+	(void)irq;
+	(void)prio;
+	return -ENODEV;
+}
+
+bool hal_dma_usart1_tx_take(void) {
+	return false;
+}
+
+void hal_dma_usart1_tx_give(void) {
+}
+
+void hal_dcache_clean(const void *addr, size_t len) {
+	(void)addr;
+	(void)len;
+}
+
+bool hal_dma_reachable(const void *addr, size_t len) {
+	(void)addr;
+	(void)len;
+	return false;
 }
 
 void hal_irq_enable(int irq) {
@@ -146,6 +180,8 @@ void hal_irq_disable(int irq) {
 		tx_enabled = false;
 		return;
 	}
+	if (irq == VIC_DMAC_CH3_IRQ)
+		return;
 	assert(irq == VIC_USART1_RX_IRQ);
 	irq_enabled = false;
 }
@@ -269,8 +305,25 @@ static void test_sleep(void) {
 	assert(wake_tries == 1 && USART_TXB(USART1) == 'C');
 	assert(platform_bt_write((const uint8_t *)"ABC", 3) == 0 && wake_tries == 1);
 	receive_byte(0x30);
+
+	/* A packet instead of the WAKE_ACK. One that follows late counts for nothing. */
+	uint32_t before = now;
 	answer = false;
-	assert(platform_bt_write((const uint8_t *)"ABC", 3) == -ETIMEDOUT && wake_tries == 4);
+	packet_first = true;
+	assert(platform_bt_write((const uint8_t *)"ABC", 3) == 0 && wake_tries == 2 && now == before);
+	assert(platform_bt_read(b, sizeof(b)) == sizeof(empty) && !memcmp(b, empty, sizeof(empty)));
+	receive_byte(0x33);
+	receive_byte(0x30);
+	packet_first = false;
+	before = now;
+	wake_tries = 1;
+	assert(platform_bt_write((const uint8_t *)"ABC", 3) == -EIO && wake_tries == 4);
+	assert(now - before == 300000);
+	assert(platform_bt_read(b, 1) == -EIO); /* until the port is opened again */
+	platform_bt_close();
+	USART_TXB(USART1) = 0;
+	assert(platform_bt_open() == 0 && platform_bt_read(b, 1) == 0);
+	assert(platform_bt_write((const uint8_t *)"ABC", 3) == 0);
 
 	/* A kick ends the next wait. */
 	uint32_t t = now;
@@ -298,7 +351,8 @@ static void stopped(void) {
 /* The phones with a BRF6150 on USART1 (hal/src/usart/bt_uart.c). */
 static bool has_brf(void) {
 	enum fw89_phone p = fw89_board()->phone;
-	return p == FW89_PHONE_EL71 || p == FW89_PHONE_E71 || p == FW89_PHONE_S75 || p == FW89_PHONE_S68;
+	return p == FW89_PHONE_EL71 || p == FW89_PHONE_E71 || p == FW89_PHONE_S75 ||
+	        p == FW89_PHONE_S68 || p == FW89_PHONE_C81;
 }
 
 int main(void) {
@@ -381,7 +435,7 @@ int main(void) {
 	assert(platform_bt_open() == 0 && platform_bt_read(b, 1) == 0);
 	USART_FSTAT(USART1) = 8u << USART_FSTAT_TXFFL_SHIFT;
 	assert(platform_bt_set_baud(921600) == -EBUSY);
-	assert(platform_bt_write(b, 1) == -ETIMEDOUT);
+	assert(platform_bt_write(b, 1) == -EIO && platform_bt_read(b, 1) == -EIO);
 	platform_bt_close();
 	platform_bt_close();
 	stopped();

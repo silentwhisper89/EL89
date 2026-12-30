@@ -7,7 +7,7 @@
  * only the objects of the screen in front exist.
  */
 #include <errno.h>
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 #include <pthread.h>
 #include <stdarg.h>
 #endif
@@ -154,13 +154,20 @@ static void draw_line(fw89_screen *s) {
 	if (!t->f.label)
 		return;
 	const lv_font_t *font = terminal_font(t->m.text, true);
-	if (t->prompt && terminal_font(t->prompt, true) == UI_FONT_CAPTION)
+	/* The keys' alphabet and case stand before the prompt while they aren't the commands'. */
+	char prompt[32];
+	bool usual = t->m.lang == MT_EN && t->m.mode == MT_LOWER;
+	snprintf(prompt, sizeof(prompt), "%s%s", usual ? "" : mt_mode_label(&t->m),
+	        t->prompt && t->prompt[0] ? t->prompt
+	        : usual                   ? ""
+	                                  : " ");
+	if (terminal_font(prompt, true) == UI_FONT_CAPTION)
 		font = UI_FONT_CAPTION;
 	if (lv_obj_get_style_text_font(t->f.label, 0) != font) {
 		lv_obj_set_style_text_font(t->f.label, font, 0);
 		t->f.scroll = 0;
 	}
-	ui_mtfield_draw(&t->f, &t->m, t->prompt, UI_C_ACCENT, NULL);
+	ui_mtfield_draw(&t->f, &t->m, prompt, UI_C_ACCENT_SECONDARY);
 	int32_t line = lv_font_get_line_height(font);
 	int32_t lines = lv_obj_get_height(t->f.label) / line;
 	if (lines > 3)
@@ -170,7 +177,7 @@ static void draw_line(fw89_screen *s) {
 	lv_obj_set_height(t->inbox, lines * line);
 	lv_obj_set_hidden(t->strip, t->m.pend < 0);
 	if (t->m.pend >= 0)
-		ui_mtstrip_update(t->strip, &t->m, NULL, NULL);
+		ui_mtstrip_letters(t->strip, &t->m);
 
 	if (s->header)
 		fw89_title_pill(s, mt_mode_label(&t->m));
@@ -184,9 +191,9 @@ static void draw_line(fw89_screen *s) {
 static void submit(fw89_screen *s) {
 	struct ui_term *t = s->term;
 	char line[MT_TEXT_MAX];
-	uint8_t mode = t->m.mode;
 
 	mt_commit(&t->m);
+	uint8_t mode = t->m.mode;
 	tx_utf8_copy(line, sizeof(line), t->m.text);
 	append(t, t->prompt, t->prompt ? strlen(t->prompt) : 0);
 	append(t, line, strlen(line));
@@ -211,6 +218,7 @@ static void submit(fw89_screen *s) {
 	}
 	mt_init(&t->m, "", t->m.lang, LINE_CHARS, false);
 	t->m.mode = mode;
+	t->m.autocase = false;
 	t->pending_draw = true;
 	t->back = 0;
 	draw_line(s);
@@ -249,9 +257,7 @@ bool ui_term_key(fw89_screen *s, const struct fw89_key *k) {
 		if (press)
 			mt_digit(m, d, ui_ms(), UI_MOTION_MULTITAP_COMMIT_MS);
 		else if (k->type == FW89_KEY_LONG && m->pend == d && m->mode != MT_DIGITS) {
-			char dig[2] = {(char)('0' + d), 0};
-			mt_erase(m);
-			mt_insert(m, dig);
+			mt_hold_digit(m, d);
 		} else
 			return true;
 		draw_line(s);
@@ -259,9 +265,9 @@ bool ui_term_key(fw89_screen *s, const struct fw89_key *k) {
 	}
 	if (k->code == FW89_KC_HASH) {
 		if (press)
-			mt_next_mode(m);
+			mt_next_mode(m, false);
 		else if (k->type == FW89_KEY_LONG)
-			mt_next_lang(m);
+			mt_set_lang(m, m->lang == MT_RU ? MT_EN : MT_RU);
 		else
 			return true;
 		draw_line(s);
@@ -321,7 +327,7 @@ bool ui_term_key(fw89_screen *s, const struct fw89_key *k) {
 	return true;
 }
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 /* Only the UI thread touches owner. Commands may close the originating screen while running.
    The command thread waits for UI handlers, so the two writers never overlap. */
 static struct {
@@ -365,10 +371,36 @@ void ui_console_done(void) {
 	pthread_mutex_unlock(&console.lock);
 }
 
+// The UI task cannot block on a slow remote reader. Copy into the caller's buffer.
+static struct {
+	pthread_t task;
+	char *out;
+	size_t left;
+} capture;
+
+void ui_console_capture(char *out, size_t size) {
+	pthread_mutex_lock(&console.lock);
+	capture.task = pthread_self();
+	capture.out = out;
+	capture.left = size;
+	pthread_mutex_unlock(&console.lock);
+}
+
 int ui_console_printf(const char *fmt, ...) {
 	va_list ap;
 	va_start(ap, fmt);
 	pthread_mutex_lock(&console.lock);
+	if (capture.out && pthread_equal(capture.task, pthread_self()) && ui_in_command()) {
+		int n = vsnprintf(capture.out, capture.left, fmt, ap);
+		if (n > 0 && capture.left) {
+			size_t wrote = (size_t)n < capture.left ? (size_t)n : capture.left - 1;
+			capture.left -= wrote;
+			capture.out += wrote;
+		}
+		pthread_mutex_unlock(&console.lock);
+		va_end(ap);
+		return n;
+	}
 	bool capture = console.state == RUNNING &&
 	               (pthread_equal(pthread_self(), console.worker) ||
 	                       (pthread_equal(pthread_self(), console.ui) && ui_in_command()));
@@ -388,7 +420,7 @@ int ui_console_printf(const char *fmt, ...) {
 #endif
 
 const char *fw89_console_at(unsigned index) {
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	pthread_mutex_lock(&console.lock);
 	const char *name = console.at ? console.at(index) : NULL;
 	pthread_mutex_unlock(&console.lock);
@@ -400,7 +432,7 @@ const char *fw89_console_at(unsigned index) {
 }
 
 int fw89_term_command(fw89_screen *s, const char *line) {
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	if (!s->term || !line || strlen(line) >= sizeof(console.line))
 		return -EINVAL;
 	pthread_mutex_lock(&console.lock);
@@ -430,7 +462,7 @@ int fw89_term_command(fw89_screen *s, const char *line) {
 }
 
 void ui_term_tick(fw89_screen *s) {
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	if (console.owner == s->term) {
 		pthread_mutex_lock(&console.lock);
 		bool ready = console.state == READY;
@@ -449,6 +481,10 @@ void ui_term_tick(fw89_screen *s) {
 	flush(s);
 }
 
+const struct mt *ui_term_mt(fw89_screen *s) {
+	return s->term ? &s->term->m : NULL;
+}
+
 void ui_term_insert(fw89_screen *s, const char *sym) {
 	struct ui_term *t = s->term;
 	if (mt_insert(&t->m, sym))
@@ -460,23 +496,23 @@ void ui_term_build(fw89_screen *s) {
 	t->outbox = ui_box(s->bodyobj);
 	lv_obj_set_size(t->outbox, UI_SCREEN_W, 0);
 	int32_t text_w = UI_SCREEN_W - UI_SCROLLBAR;
-	t->outlab = ui_label(t->outbox, UI_T_CAPTION, UI_C_TEXT, "");
+	t->outlab = ui_label(t->outbox, UI_T_CAPTION, UI_C_TERMINAL_FOREGROUND, "");
 	ui_label_wrap(t->outlab, 0);
 	lv_obj_set_width(t->outlab, text_w);
 	t->bar = ui_box(t->outbox);
 	lv_obj_set_size(t->bar, UI_SCROLLBAR, LV_PCT(100));
 	lv_obj_align(t->bar, LV_ALIGN_TOP_RIGHT, 0, 0);
 	lv_obj_set_style_radius(t->bar, 2, 0);
-	ui_set_bg(t->bar, UI_C_LINE, LV_OPA_COVER);
+	ui_set_bg(t->bar, UI_C_SCROLLBAR_TRACK, LV_OPA_COVER);
 	t->thumb = ui_box(t->bar);
 	lv_obj_set_size(t->thumb, UI_SCROLLBAR, 8);
 	lv_obj_set_style_radius(t->thumb, 2, 0);
-	ui_set_bg(t->thumb, UI_C_TEXT2, LV_OPA_COVER);
+	ui_set_bg(t->thumb, UI_C_SCROLLBAR_THUMB, LV_OPA_COVER);
 	lv_obj_set_hidden(t->bar, true);
 
 	t->inbox = ui_box(s->bodyobj);
 	lv_obj_set_size(t->inbox, UI_SCREEN_W, lv_font_get_line_height(terminal_font(t->m.text, true)));
-	ui_set_bg(t->inbox, UI_C_SURFACE, LV_OPA_COVER);
+	ui_set_bg(t->inbox, UI_C_INPUT_BACKGROUND, LV_OPA_COVER);
 	ui_mtfield_init(&t->f, t->inbox, 3);
 
 	t->strip = ui_mtstrip_create(s->bodyobj);
@@ -489,7 +525,7 @@ void ui_term_free(fw89_screen *s) {
 	struct ui_term *t = s->term;
 	if (!t)
 		return;
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	if (console.owner == t)
 		console.owner = NULL;
 #endif
@@ -510,6 +546,7 @@ void fw89_terminal(fw89_screen *s, const struct fw89_term_def *def) {
 		LV_ASSERT_MALLOC(t);
 		mt_init(&t->m, "", MT_EN, LINE_CHARS, false);
 		t->m.mode = MT_LOWER;
+		t->m.autocase = false;
 		t->out = lv_malloc(OUT_BYTES * 2 + 1);
 		LV_ASSERT_MALLOC(t->out);
 		t->out[0] = '\0';
@@ -554,6 +591,7 @@ void fw89_term_set_line(fw89_screen *s, const char *text, unsigned cursor) {
 	uint8_t mode = t->m.mode;
 	mt_init(&t->m, text, t->m.lang, LINE_CHARS, false);
 	t->m.mode = mode;
+	t->m.autocase = false;
 	t->m.cur = cursor < t->m.len ? cursor : t->m.len;
 	draw_line(s);
 }

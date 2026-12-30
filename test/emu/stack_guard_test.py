@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: MIT
 """The stack overflow check (D83, NuttX patch 0008) in the emulator, for one board.
 
-FW89's debug flash, booted with the serial console, then "fw89 stack overflow": a thread named
+FW89's flash, booted with the serial console, then "fw89 stack overflow": a thread named
 "stack-ovf" with a 2 KiB stack writes 64 bytes past its bottom and sleeps. The switch away from
 it must stop the phone with
   PANIC stack overflow: stack-ovf pid <n> stack <bottom>-<top> sp <sp>
 naming that thread, its 2 KiB stack and a stack pointer below its bottom, and the thread must
 never print "fw89: stack overflow not caught". The instance is always stopped.
 
-  test/emu/stack_guard_test.py --board el71|s75|s68 [--name N] [--no-build]
+  test/emu/stack_guard_test.py --board el71|s75|s68|c81 [--name N] [--no-build]
 """
 import argparse
 import os
@@ -37,10 +37,10 @@ def emu_ok(*args):
 
 
 def check(a, base, name):
-    flash = ROOT / 'build' / f'{a.board}-debug' / f'flash-{name}.bin'
+    flash = ROOT / 'build' / a.board / f'flash-{name}.bin'
     if not a.no_build:
-        run(FW89 + ['build', '--board', a.board, '--debug'])
-    run(FW89 + ['flash', '--board', a.board, '--debug', '--base', base, '--out', flash])
+        run(FW89 + ['build', '--board', a.board])
+    run(FW89 + ['flash', '--board', a.board, '--base', base, '--out', flash])
     run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', flash, '--serial'])
     log = ROOT / 'build/run' / name / 'serial.log'
     try:
@@ -73,7 +73,7 @@ def check(a, base, name):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: stack-guard-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')

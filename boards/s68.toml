@@ -16,7 +16,11 @@ size = 0x4000000           # 64 MiB, one ST M58PR512LE (doc/hw/board-s68.md fact
 block = 0x40000            # 256 KiB erase blocks
 map_version = 5            # 2: the apps region (D43); 3: fw shrinks to 7.5 MiB, apps below it (D111);
                            # 4: one apps area, its second range went to /data (D114)
-                           # 5: no stock or crashlog region, apps A0800000-A0FFFFFF (D-next)
+                           # 5: no stock or crashlog region, one apps run A0800000-A17FFFFF (D136)
+# The end of the apps area may lie anywhere from apps_min to apps_max, where the user puts it
+# (Erase drives, D154); the regions below give the usual place, below which FW89 offers none.
+apps_min = 0xA1000000
+apps_max = 0xA2000000      # the end of direct-call reach of fw
 
 [[flash.region]]
 name = "BCORE"
@@ -36,8 +40,8 @@ kind = "fw"
 start = 0xA0080000
 size = 0x780000
 
-# Installed packages (D111, map 5): from where fw ends to /data, read-while-write partition 1,
-# within direct-call reach of fw.
+# Installed packages (D111, map 5): from where fw ends to /data, read-while-write partitions 1
+# and 2 in two regions that are one run, within direct-call reach of fw.
 [[flash.region]]
 name = "apps_low"
 kind = "apps"
@@ -45,10 +49,16 @@ start = 0xA0800000
 size = 0x800000
 
 [[flash.region]]
+name = "apps"
+kind = "apps"
+start = 0xA1000000
+size = 0x800000
+
+[[flash.region]]
 name = "data"
 kind = "data"
-start = 0xA1000000
-size = 0x2F40000
+start = 0xA1800000
+size = 0x2740000
 
 [[flash.region]]
 name = "EEFULL"
@@ -75,9 +85,12 @@ version = 0x0300           # at file offset 0x1200, followed by "LS"
 # The stock's PMIC writes that depend on the PMIC type, the identification's model and vendor bits
 # (doc/hw/pmic.md fact 16: types 0-4; 0x06 is unknown here). Fact 36: the S75's and S68's start-up
 # image and everything after it are the same for every type, and for an unknown identification.
+# start: [register, value] at start, in order.
 [[pmic.stock]]
 types = [0, 1, 2, 3, 4]
-supply_control = 0xFF      # SUPPLY_CONTROL_1 at start
+start = [[0x09, 0xFF], [0x0B, 0x12], [0x06, 0x0D], [0x07, 0x09], [0x08, 0x00],
+	[0x0C, 0x07], [0x0D, 0x00], [0x12, 0x00], [0x13, 0x00],
+	[0x14, 0x3A]]
 light = [0x3A, 0x3E]       # LIGHT_CONTROL, boost off and on
 rf_voltage = [0x12, 0x1A]  # RF_VOLTAGE with VRF1, then VRF2
 supplies_card = [0x0D, 0x1D]  # SUPPLY_ENABLE_1, the SIM's supply off and on
@@ -85,7 +98,9 @@ switch_mux_5_mask = 0xFF
 
 [[pmic.stock]]
 unknown = true
-supply_control = 0xFF
+start = [[0x09, 0xFF], [0x0B, 0x12], [0x06, 0x0D], [0x07, 0x09], [0x08, 0x00],
+	[0x0C, 0x07], [0x0D, 0x00], [0x12, 0x00], [0x13, 0x00],
+	[0x14, 0x3A]]
 light = [0x3A, 0x3E]
 rf_voltage = [0x12, 0x1A]
 supplies_card = [0x0D, 0x1D]
@@ -93,7 +108,7 @@ switch_mux_5_mask = 0xFF
 
 [detect]
 # Any die FW89's NOR driver programs (CFI command set 0001, 0200 or 0002) in either layout the
-# stocks map, one 64 MiB die or two of 32 MiB (D84 amendment 2026-12-16): every chip of every
+# stocks map, one 64 MiB die or two of 32 MiB (D84): every chip of every
 # supported stock and other compatible ones. The timings follow the dies found
 # (doc/hw/flash-chips.md, "Timings"); a data region that the dies' erase blocks don't fit stays
 # read only (platform/flashmap).
@@ -130,8 +145,10 @@ boost = "led2"
 rest_low = ["LED_FL_TRIG", "LIGHT_PWM3"]   # the stock leaves GPIO 63 alone
 
 [panel]
-driver = "l2f50333t"       # the bsp's LCD0, 132x176, mounted rotated by 180 degrees
+driver = "l2f50333t"       # the bsp's LCD0, mounted rotated by 180 degrees
 backlight = "pmic"
+width = 132
+height = 176
 
 [adc]
 battery = "M_1"            # 330k/220k divider (doc/hw/board-s68.md)
@@ -156,6 +173,12 @@ play_pause = "PTT"
 volume_up = "VOLUME_UP"
 volume_down = "VOLUME_DOWN"
 
+# What Settings, Keys calls them where it isn't the role's own name (doc/hw/keypad.md, "The keys'
+# names").
+[key_names]
+app_switcher = "push_to_talk"
+play_pause = "voice_memo"
+
 # Charging (doc/hw/charging.md, D98): enabled once this phone's stock charging is decoded;
 # how its stock writes CHARGE_CONTROL for a current code: "clear_set", a read-modify-write that
 # clears bits, then one that sets them (facts 16, 48), or "value", the whole value once (fact 66).
@@ -173,14 +196,24 @@ curve = [[3205, 1000], [3407, 988], [3509, 976], [3632, 951], [3672, 939], [3684
 	[4015, 146], [4064, 122], [4150, 0]]
 cutoff_mv = 3485
 cutoff_floor_mv = 3180
+# The cut-offs' adapting to the drop in transmit bursts (doc/hw/battery.md facts 48-51): the default
+# loaded one, the limits, and by band (900/850, 1800, 1900) the drop expected at the six highest power
+# levels, the one below which the cut-off sinks slowly, and the one from which a drop isn't believed.
+cutoff_loaded_mv = 3345
+cutoff_loaded_max_mv = 3640
+cutoff_min_mv = 3245
+cutoff_max_mv = 4050
+burst_drop = [[167, 127, 108, 92, 79, 70], [138, 118, 97, 84, 68, 59], [108, 93, 78, 68, 56, 48]]
+burst_drop_low = [170, 140, 110]
+burst_drop_max = [380, 320, 288]
 start_min_mv = 3200
 
 # The stock firmware's FFS volumes where the phone keeps them (doc/hw/nor-flash.md, "The stock
 # file system"): a RAM boot mounts them and may program and erase their blocks and nothing else
-# (D38, amended 2026-12-11). ids: what the volume's index holds in the phone's drive table (F14),
-# a record past it stops the phone; records: index slots a block (default 128); first: the block
-# the phone's table lists first, the order of the mount's scan (W4); chunk: the piece size its
-# record 0 gives.
+# (D38). ids: what the volume's index holds in the phone's drive table (F14),
+# a record past it stops the phone; records: index room for each block (default: by size); first:
+# the block the phone's table lists first, the order of the mount's scan (W4); chunk: the piece
+# size its record 0 gives.
 
 # ELKA volumes with the S75's drive table (doc/hw/board-s68.md fact 3); 12,094 stock records.
 [[stock_ffs]]
@@ -210,3 +243,6 @@ start = 0xA1C00000
 blocks = 23
 ids = 0x1800
 chunk = 4096
+
+[usb]
+clk48m_div2 = true

@@ -35,8 +35,17 @@ static bool vlq(const uint8_t **pp, const uint8_t *end, uint32_t *out) {
 	return false;
 }
 
+/* As the stock, wherever it is: in a RIFF file, or after a ringtone's own header. */
+static size_t header(const uint8_t *data, size_t len) {
+	size_t at = 0;
+
+	while (at + 14 <= len && memcmp(data + at, "MThd", 4))
+		at++;
+	return at;
+}
+
 bool midi_is_smf(const uint8_t *data, size_t len) {
-	return data && len >= 14 && memcmp(data, "MThd", 4) == 0;
+	return data && header(data, len) + 14 <= len;
 }
 
 /* Reads the delta time before the track's next event, or ends the track. */
@@ -78,10 +87,14 @@ void midi_rewind(struct midi_file *f) {
 
 int midi_open(struct midi_file *f, const uint8_t *data, size_t len) {
 	memset(f, 0, sizeof(*f));
-	if (!midi_is_smf(data, len))
+	const size_t at = data ? header(data, len) : 0;
+	if (!data || at + 14 > len)
 		return -EINVAL;
 	if (len > MIDI_FILE_MAX)
 		return -EFBIG;
+
+	data += at;
+	len -= at;
 	uint32_t hlen = be32(data + 4);
 
 	if (hlen < 6 || hlen > len - 8)

@@ -2,7 +2,7 @@
 /* USB Mass Storage Bulk-Only Transport. All command data is big endian,
  * wrappers are little endian. One outstanding command on the bulk pair. */
 #include <string.h>
-#include <platform/usb.h>
+#include <usb/device.h>
 #include "usb_disk.h"
 
 enum {
@@ -53,6 +53,15 @@ static bool fail(struct usb_disk *d, unsigned sense) {
 	return true;
 }
 
+static bool synchronize(struct usb_disk *d) {
+	if (!d->sync)
+		return true;
+	/* One save at a time. */
+	if (usb_work.step)
+		return fail(d, BECOMING_READY);
+	return d->sync(d->ctx) || fail(d, WRITE_ERROR);
+}
+
 static bool transfer(struct usb_disk *d, bool write) {
 	const uint8_t *c = cmd.cdb;
 	uint32_t lba = ((uint32_t)c[2] << 24) | (c[3] << 16) | (c[4] << 8) | c[5];
@@ -73,17 +82,19 @@ static bool transfer(struct usb_disk *d, bool write) {
 				return false;
 			pending -= bytes;
 		}
-		if (!d->transfer(d->ctx, write, lba, n, buffer))
+		if (!d->transfer(d->ctx, write, lba, n, buffer)) {
+			if (write && d->sync)
+				d->transfer(d->ctx, true, lba, blocks, NULL);
 			return fail(d, write ? WRITE_ERROR : READ_ERROR);
+		}
 		if (!write && !usb_send(buffer, bytes))
 			return false;
 		reply.residue -= bytes;
+		*(write ? &usb_work.written : &usb_work.read) += n;
 		lba += n;
 		blocks -= n;
 	}
-	if (write && (c[1] & 8) && d->sync && !d->sync(d->ctx))
-		return fail(d, WRITE_ERROR);
-	return true;
+	return !write || !(c[1] & 8) || synchronize(d);
 }
 
 static bool execute(struct usb_disk *d) {
@@ -118,14 +129,14 @@ static bool execute(struct usb_disk *d) {
 		case 0x1e: /* PREVENT/ALLOW MEDIUM REMOVAL */
 			return true;
 		case 0x1b: /* START STOP UNIT */
-		case 0x35: /* SYNCHRONIZE CACHE */
-			if (d->sync && !d->sync(d->ctx))
-				return fail(d, WRITE_ERROR);
-			if (c[0] == 0x1b && (c[4] & 3) == 2) {
-				d->ejected = true;
-				d->release(d->ctx);
+			/* Saving can take longer than the host waits for the answer. */
+			if (!(c[4] & 1)) {
+				d->flush = true;
+				d->ejected = c[4] & 2;
 			}
 			return true;
+		case 0x35: /* SYNCHRONIZE CACHE */
+			return synchronize(d);
 		case 0x1a: /* MODE SENSE(6) */
 			buffer[0] = 3;
 			buffer[2] = d->writable ? 0 : 0x80;

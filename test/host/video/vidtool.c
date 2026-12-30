@@ -8,11 +8,18 @@
  *       decoded size) into OUT.raw
  *   vidtool play FILE OUT.wav LOG [--box W H] [--delay MS] [--stall AT_MS FOR_MS] [--capture FILE]
  *                [--seek MS] [--pause AT_MS FOR_MS] [--limit MS] [--steal AT_MS FILE]
- *                [--flac-model] [--force-dsp]
+ *                [--away AT_MS FILE] [--ring AT_MS FOR_MS] [--pseek MS] [--flac-model] [--force-dsp]
  *       plays in real time with audiod's service (a real-time fake output, test/host/audio)
  *       as the sound and the clock; OUT.wav gets what the output played, LOG one line per shown
  *       frame: "<host ms> <frame ms> <output frames played> <mean luma>"; --steal opens FILE
- *       in audiod at AT_MS, as another app would
+ *       in audiod at AT_MS, as another app would; --away pauses at AT_MS, stops audiod's track as a
+ *       call does, then plays FILE in it ("-": nothing) and plays on: away_sound, away_kept (FILE
+ *       still plays) and, FILE stopped and Play pressed again, back_sound and back_frames (what the
+ *       output played after that); --ring has audiod ring at AT_MS: ring_paused (the picture waited),
+ *       ring_on (it went on after it), then once more, the video paused meanwhile: ring_kept (it
+ *       stayed so), and plays on; --pseek seeks without playing and waits up to 15 s for the picture
+ *   vidtool tail FILE
+ *       requests pause during an unsupported audio tail, then resumes and replays the clip
  *   vidtool mem FILE [SCREEN_W SCREEN_H] [--smooth]
  *       every frame in turn as in frames, on a screen of SCREEN_W x SCREEN_H (default 240 x
  *       320), with the heap counted by ASan's allocator hooks: dec_peak, the most the
@@ -26,10 +33,14 @@
  *   vidtool asc HEX
  *       the AAC profile an AudioSpecificConfig (in hex) declares, as the info names it
  *
+ * With FW89_FFMPEG_LIB=FILE the engine calls that FFmpeg instead of its own, and takes the
+ * "ffmpeg-extra" package from FW89_FFMPEG_EXTRA_LIB=FILE; without the second it isn't installed.
+ *
  * Every mode prints "key=value" lines: the info, then the stats (frames: profile, level, pix_fmt
  * and audio_profile again at the end, as the decoder found them). Exit status: 0, or the
  * engine's error as a positive errno.
  */
+#include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -40,8 +51,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <libavformat/avformat.h>
+
 #include "audiod/audiod.h"
 #include "audiod/service.h"
+#include "audiod/vorbis_packets.h"
 #include "flacmodel.h"
 #include "bus/bus.h"
 #include "fakeout.h"
@@ -84,9 +98,10 @@ static void print_info(struct video *v) {
 	video_get_info(v, &in);
 	printf("container=%s\nvideo=%s\naudio=%s\nw=%d\nh=%d\nsar=%d:%d\nfps_x100=%u\n"
 	       "video_bps=%u\naudio_bps=%u\nduration_ms=%u\naudio_rate=%u\naudio_channels=%u\n"
-	       "sound=%d\nlowres=%d\nest_pictures=%u\nest_decoder=%u\nest_buffers=%u\n",
+	       "sound=%d\nsound_error=%d\nlowres=%d\nest_pictures=%u\nest_decoder=%u\nest_buffers=%u\n",
 	        in.container, in.video, in.audio, in.w, in.h, in.sar_num, in.sar_den, in.fps_x100,
 	        in.video_bps, in.audio_bps, in.duration_ms, in.audio_rate, in.audio_channels, in.sound,
+	        video_sound_error(v),
 	        in.lowres, in.est_pictures, in.est_decoder, in.est_buffers);
 	printf("can_smooth=%d\n", in.can_smooth);
 	print_names(v);
@@ -110,6 +125,7 @@ static void raw_frame(void *ctx, const uint16_t *px, int w, int h, uint32_t ms) 
 /* Stall presentation once, outside the decoder timing sample. */
 struct frame_stall {
 	unsigned int at, duration;
+	unsigned int every; /* what showing each picture takes besides */
 };
 
 static void log_frame(void *ctx, const uint16_t *px, int w, int h, uint32_t ms) {
@@ -121,6 +137,8 @@ static void log_frame(void *ctx, const uint16_t *px, int w, int h, uint32_t ms) 
 		sleep_ms(s->duration);
 		s->duration = 0;
 	}
+	if (s && s->every)
+		sleep_ms(s->every);
 	for (int i = 0; i < w * h; i++) {
 		unsigned int p = px[i];
 		/* Luma from RGB565, scaled to 0-255. */
@@ -192,15 +210,151 @@ static int cmd_frames(int argc, char **argv) {
 	video_set_view(v, w, h, turns, &w, &h);
 	video_play(v);
 	err = wait_end(v, 600000);
+	bool failed = video_state(v) == VIDEO_FAILED;
 	print_names(v);
 	video_close(v);
 	fclose(out_raw);
-	printf("view=%dx%d\nframes=%lu\n", w, h, frames);
+	printf("view=%dx%d\nframes=%lu\nfailed=%d\n", w, h, frames, failed);
 	return err ? 1 : 0;
 }
 
 static int16_t step_db10(unsigned int s) {
 	return (int16_t)(s <= 1 ? -1000 : -30 * (int)(AUDIOD_STEPS - s));
+}
+
+static size_t out_frames(void) {
+	pthread_mutex_lock(&fo.mu);
+	size_t n = fo.n / 2;
+	pthread_mutex_unlock(&fo.mu);
+	return n;
+}
+
+static bool has_sound(struct video *v) {
+	struct video_info in;
+
+	video_get_info(v, &in);
+	return in.sound;
+}
+
+static void go_away(struct video *v, struct bus *ui, unsigned int at, const char *file) {
+	bool music = strcmp(file, "-") != 0;
+	struct audiod_status theirs = {0}, st = {0};
+
+	while (video_position(v) < at && video_state(v) == VIDEO_PLAYING)
+		sleep_ms(5);
+	video_pause(v);
+	sleep_ms(400);
+	audiod_client_call(ui, AUDIOD_REQ_STOP, NULL, 0, NULL, CALL_MS);
+	if (music) {
+		audiod_client_open(ui, file, 0, 0, 1, CALL_MS);
+		audiod_client_call(ui, AUDIOD_REQ_STATUS, NULL, 0, &theirs, CALL_MS);
+	}
+	size_t played = out_frames();
+	video_play(v);
+	sleep_ms(1000);
+	audiod_client_call(ui, AUDIOD_REQ_STATUS, NULL, 0, &st, CALL_MS);
+	printf("away_sound=%d\naway_kept=%d\n", has_sound(v),
+	        music && st.track == theirs.track && st.state == AUDIOD_PLAYING);
+	if (music) {
+		video_pause(v);
+		sleep_ms(400);
+		audiod_client_call(ui, AUDIOD_REQ_STOP, NULL, 0, NULL, CALL_MS);
+		played = out_frames();
+		video_play(v);
+		sleep_ms(1000);
+	}
+	printf("back_sound=%d\nback_frames=%zu\n", has_sound(v), out_frames() - played);
+}
+
+static void ring(struct bus *ui, bool on) {
+	struct audiod_msg m = {.u.ring.flags = AUDIOD_RING_RESUME};
+
+	if (on)
+		audiod_client_ring(ui, NULL, 0, 10, -1, AUDIOD_RING_SPEAKER, CALL_MS);
+	else
+		audiod_client_call(ui, AUDIOD_REQ_RING, &m, sizeof(m.u.ring), NULL, CALL_MS);
+}
+
+static bool becomes(struct video *v, enum video_state want) {
+	for (int i = 0; i < 400 && video_state(v) != want; i++)
+		sleep_ms(5);
+	return video_state(v) == want;
+}
+
+static struct video *tail_video;
+static unsigned int tail_reads;
+
+int __real_av_read_frame(AVFormatContext *ic, AVPacket *pkt);
+int __wrap_av_read_frame(AVFormatContext *ic, AVPacket *pkt) {
+	int r = __real_av_read_frame(ic, pkt);
+	/* Queue the command inside the read so its packet position is independent of scheduling. */
+	if (tail_video && r == 0 &&
+	        ic->streams[pkt->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO &&
+	        ++tail_reads == 16)
+		video_pause(tail_video);
+	return r;
+}
+
+static int cmd_tail(const char *path) {
+	struct video_config cfg = {.every_frame = true};
+	struct video *v;
+	int err = open_video(path, &cfg, &v), w, h;
+	if (err)
+		return err;
+	tail_video = v;
+	video_set_view(v, 176, 144, 0, &w, &h);
+	video_play(v);
+	if (!becomes(v, VIDEO_PAUSED)) {
+		video_close(v);
+		printf("paused=0\npause_reads=%u\n", tail_reads);
+		return 1;
+	}
+	printf("paused=1\npause_reads=%u\n", tail_reads);
+	tail_video = NULL;
+
+	video_play(v);
+	if (wait_end(v, 5000) || video_state(v) != VIDEO_ENDED) {
+		video_close(v);
+		return 1;
+	}
+	struct video_stats first, replay;
+	video_get_stats(v, &first);
+	video_play(v);
+	/* After Play on an ended clip, wait for the replay to reach a new picture. */
+	int64_t until = now_ms() + 5000;
+	do {
+		video_get_stats(v, &replay);
+		if (replay.shown > first.shown)
+			break;
+		sleep_ms(5);
+	} while (now_ms() < until);
+	bool ended = !wait_end(v, 5000) && video_state(v) == VIDEO_ENDED;
+	video_get_stats(v, &replay);
+	printf("first_shown=%u\nreplay_shown=%u\n", first.shown, replay.shown - first.shown);
+	video_close(v);
+	return ended ? 0 : 1;
+}
+
+static void ring_over(struct video *v, struct bus *ui, unsigned int at, unsigned int ms) {
+	struct audiod_status st = {0};
+
+	while (video_position(v) < at && video_state(v) == VIDEO_PLAYING)
+		sleep_ms(5);
+	ring(ui, true);
+	printf("ring_paused=%d\n", becomes(v, VIDEO_PAUSED));
+	sleep_ms(ms);
+	ring(ui, false);
+	printf("ring_on=%d\n", becomes(v, VIDEO_PLAYING));
+	sleep_ms(300);
+	ring(ui, true);
+	becomes(v, VIDEO_PAUSED);
+	video_pause(v);
+	sleep_ms(400);
+	ring(ui, false);
+	sleep_ms(600);
+	audiod_client_call(ui, AUDIOD_REQ_STATUS, NULL, 0, &st, CALL_MS);
+	printf("ring_kept=%d\n", video_state(v) == VIDEO_PAUSED && st.state == AUDIOD_PAUSED);
+	video_play(v);
 }
 
 static int cmd_play(int argc, char **argv) {
@@ -211,8 +365,9 @@ static int cmd_play(int argc, char **argv) {
 	struct video *v;
 	struct bus *ui;
 	int w = 240, h = 320, err;
-	unsigned int seek = 0, pause_at = 0, pause_for = 0, limit = 120000, steal_at = 0;
-	const char *steal = NULL, *capture = NULL;
+	unsigned int seek = 0, pause_at = 0, pause_for = 0, limit = 120000, steal_at = 0, away_at = 0;
+	unsigned int pseek = 0, ring_at = 0, ring_for = 0;
+	const char *steal = NULL, *capture = NULL, *away = NULL;
 	char prefix[32], dir[600];
 
 	for (int i = 5; i < argc; i++) {
@@ -224,7 +379,9 @@ static int cmd_play(int argc, char **argv) {
 		} else if (!strcmp(argv[i], "--stall") && i + 2 < argc) {
 			stall.at = (unsigned int)atoi(argv[++i]);
 			stall.duration = (unsigned int)atoi(argv[++i]);
-		} else if (!strcmp(argv[i], "--delay") && i + 1 < argc)
+		} else if (!strcmp(argv[i], "--show") && i + 1 < argc)
+			stall.every = (unsigned int)atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--delay") && i + 1 < argc)
 			cfg.decode_delay_ms = (unsigned int)atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--seek") && i + 1 < argc)
 			seek = (unsigned int)atoi(argv[++i]);
@@ -243,6 +400,14 @@ static int cmd_play(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--steal") && i + 2 < argc) {
 			steal_at = (unsigned int)atoi(argv[++i]);
 			steal = argv[++i];
+		} else if (!strcmp(argv[i], "--ring") && i + 2 < argc) {
+			ring_at = (unsigned int)atoi(argv[++i]);
+			ring_for = (unsigned int)atoi(argv[++i]);
+		} else if (!strcmp(argv[i], "--pseek") && i + 1 < argc)
+			pseek = (unsigned int)atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--away") && i + 2 < argc) {
+			away_at = (unsigned int)atoi(argv[++i]);
+			away = argv[++i];
 		} else {
 			fprintf(stderr, "unknown option %s\n", argv[i]);
 			return 2;
@@ -291,7 +456,29 @@ static int cmd_play(int argc, char **argv) {
 	t0 = now_ms();
 	if (seek)
 		video_seek(v, seek);
+	if (pseek) {
+		struct video_stats before, st;
+		while (video_position(v) == 0 && now_ms() - t0 < 1000)
+			sleep_ms(5); /* the opening picture */
+		video_get_stats(v, &before);
+		video_seek(v, pseek);
+		int64_t until = now_ms() + 15000;
+		do {
+			sleep_ms(5);
+			video_get_stats(v, &st);
+		} while (st.shown == before.shown && now_ms() < until);
+		printf("pseek_shown=%u\npseek_ms=%u\n", st.shown - before.shown, video_position(v));
+		video_close(v);
+		fclose(out_log);
+		bus_close(ui);
+		audiod_stop();
+		return 0;
+	}
 	video_play(v);
+	if (away)
+		go_away(v, ui, away_at, away);
+	if (ring_for)
+		ring_over(v, ui, ring_at, ring_for);
 	if (pause_for) {
 		while (video_position(v) < pause_at && video_state(v) == VIDEO_PLAYING)
 			sleep_ms(5);
@@ -315,6 +502,9 @@ static int cmd_play(int argc, char **argv) {
 	/* The sound's last block. */
 	sleep_ms(300);
 	print_stats(v);
+	struct audiod_status ast = {0};
+	audiod_client_call(ui, AUDIOD_REQ_STATUS, NULL, 0, &ast, CALL_MS);
+	printf("audiod_state=%d\n", ast.state);
 	struct audiod_debug dbg;
 	audiod_debug_stats(&dbg, false);
 	printf("underruns=%u\nunderrun_ms=%u\n", dbg.underruns, dbg.underrun_ms);
@@ -533,8 +723,100 @@ static int cmd_asc(const char *hex) {
 	return 0;
 }
 
+static int keep_px(void *ctx, const void *px, int w, int h, bool vuy) {
+	memcpy(ctx, px, (size_t)w * h * 4);
+	return vuy ? 0 : -1;
+}
+
+/* The opening picture sent three times: as it is, with video_over's mask, and as it is again. */
+static int cmd_over(const char *path) {
+	enum { W = 176, H = 144, X = 9, Y = 5, MW = 30, MH = 12 };
+	static uint32_t sent[3][W * H];
+	static uint16_t mask[MW * MH];
+	struct video_config cfg = {.screen_w = W, .screen_h = H};
+	struct video *v;
+	int err = open_video(path, &cfg, &v), w = 0, h = 0, r = 0;
+	if (err)
+		return err;
+	video_set_vuy(v, true);
+	video_set_view(v, W, H, 0, &w, &h);
+	uint32_t seq = 0;
+	for (int64_t end = now_ms() + 30000; r != 1 && now_ms() < end; sleep_ms(5))
+		r = video_frame_direct(v, &seq, keep_px, sent[0]);
+	for (int i = 0; i < MW * MH; i += 3)
+		mask[i] = 0xffff;
+	video_over(v, mask, X, Y, MW, MH);
+	seq = ~seq;
+	int over = video_frame_direct(v, &seq, keep_px, sent[1]);
+	video_over(v, mask, W - MW + 1, Y, MW, MH);
+	seq = ~seq;
+	int beside = video_frame_direct(v, &seq, keep_px, sent[2]);
+	video_over(v, NULL, 0, 0, 0, 0);
+	int again = video_frame_direct(v, &seq, keep_px, sent[2]);
+	int wrong = 0;
+	for (int i = 0; i < W * H; i++) {
+		int x = i % W - X, y = i / W - Y;
+		uint32_t want = sent[0][i];
+		if (x >= 0 && x < MW && y >= 0 && y < MH)
+			want = mask[y * MW + x] ? 0xeb8080 : (want >> 2 & 0x3f3f3f) + 0x0c6060;
+		wrong += sent[1][i] != want;
+	}
+	printf("sent=%d %d %d\nbeside_refused=%d\nwrong=%d\nrestored=%d\n", r, over, again, beside < 0,
+	        wrong, !memcmp(sent[0], sent[2], sizeof(sent[0])));
+	video_close(v);
+	return 0;
+}
+
+/* As core_library_open(): -ENOEXEC for a library that lacks a name or doesn't link. */
+static int lib_open(const char *name, const char *const *names, unsigned n, void **addrs,
+        const void **handle) {
+	if (!strcmp(name, "vorbisdec")) {
+		const char *provider = getenv("FW89_VORBIS");
+		if (provider && !strcmp(provider, "missing"))
+			return -ENOPKG;
+		if ((provider && !strcmp(provider, "old")) || n != 1 ||
+		        strcmp(*names, "dec_vorbis_packets_v1"))
+			return -ENOEXEC;
+		*addrs = (void *)&dec_vorbis_packets_v1;
+		*handle = &dec_vorbis_packets_v1;
+		puts("vorbis_open=1");
+		return 0;
+	}
+	const char *path = getenv(strcmp(name, "ffmpeg") ? "FW89_FFMPEG_EXTRA_LIB" : "FW89_FFMPEG_LIB");
+	if (!path || !*path)
+		return -ENOPKG;
+	/* The first one's names are for the second one. */
+	void *lib = dlopen(path, RTLD_NOW | (strcmp(name, "ffmpeg") ? RTLD_LOCAL : RTLD_GLOBAL));
+	bool ok = lib;
+	for (unsigned i = 0; ok && i < n; i++)
+		ok = (addrs[i] = dlsym(lib, names[i]));
+	if (!ok) {
+		fprintf(stderr, "%s: %s\n", name, dlerror());
+		if (lib)
+			dlclose(lib);
+		return -ENOEXEC;
+	}
+	printf("opened=%s\n", name);
+	*handle = lib;
+	return 0;
+}
+
+static void lib_close(const void *handle) {
+	if (handle == &dec_vorbis_packets_v1)
+		puts("vorbis_close=1");
+	else
+		dlclose((void *)handle);
+}
+
 int main(int argc, char **argv) {
+	static const struct video_library_ops libs = {lib_open, lib_close};
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	video_set_library_ops(&libs);
+	if (getenv("FW89_FFMPEG_LIB")) {
+		int err = video_ffmpeg_use("ffmpeg");
+		if (err)
+			return -err;
+	}
 	if (argc >= 3 && !strcmp(argv[1], "info")) {
 		struct video_config cfg = {.screen_w = 240, .screen_h = 320};
 		struct video *v;
@@ -551,12 +833,16 @@ int main(int argc, char **argv) {
 		return cmd_frames(argc, argv);
 	if (argc >= 5 && !strcmp(argv[1], "play"))
 		return cmd_play(argc, argv);
+	if (argc >= 3 && !strcmp(argv[1], "tail"))
+		return cmd_tail(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "mem"))
 		return cmd_mem(argc, argv);
+	if (argc >= 3 && !strcmp(argv[1], "over"))
+		return cmd_over(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "sps"))
 		return cmd_sps(argv[2]);
 	if (argc >= 3 && !strcmp(argv[1], "asc"))
 		return cmd_asc(argv[2]);
-	fprintf(stderr, "usage: %s info|frames|play|mem|sps|asc FILE ...\n", argv[0]);
+	fprintf(stderr, "usage: %s info|frames|play|tail|mem|over|sps|asc FILE ...\n", argv[0]);
 	return 2;
 }

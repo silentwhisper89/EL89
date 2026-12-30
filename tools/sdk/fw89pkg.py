@@ -2,18 +2,23 @@
 # SPDX-License-Identifier: MIT
 """Build FW89 modules and packages (D111, sdk/guide.md).
 
+  fw89pkg.py new DIR [--console]             start a project
+  fw89pkg.py build [DIR] [--sdk DIR]         build a ready-to-install package
+  fw89pkg.py check FILE [--sdk DIR]          verify the package and public imports
   fw89pkg.py flags --sdk DIR                 the compiler flags of a module (for a Makefile)
   fw89pkg.py cc --sdk DIR [GCC ARGS...]      arm-none-eabi-gcc with those flags
-  fw89pkg.py elf --sdk DIR -o OUT.elf [--name N --version V --kind console|ui|library
-                 --entry SYM --stack BYTES --requires P[>=V] --lib LIB.elf --hot LIST --thumb
-                 --firmware --title TEXT] INPUTS...
+  fw89pkg.py elf --sdk DIR -o OUT.elf|OUT.so [--name N --version V --kind console|ui|library
+                 --entry SYM --stack BYTES --requires P[>=V] --uses P --lib LIB.so --hot LIST --thumb
+                 --firmware --title TEXT --hidden --extension EXT] INPUTS...
                                              a relocatable module (ld -r) from objects and
                                              archives, with its manifest and imports
-  fw89pkg.py pkg -o OUT.pkg89 --name N --version V [--res NAME=FILE] [--title TEXT]
-                 [--sdk-min V --sdk-max V] ELF...
+  fw89pkg.py pkg -o OUT.pkg89 --name N --version V [--res NAME=FILE] [--title TEXT] [--description TEXT] [--icon ID] [--platforms IDS] [--screens SIZES] [--catalog FILE] MODULE...
                                              a package: a zip of modules and resources
+  fw89pkg.py collect -o OUT.pkg89 --name N --version V [--title TEXT] [--description TEXT] [--icon ID] [--platforms IDS] [--screens SIZES] [--catalog FILE] FILE...
+                                             many packages in one file: installing it installs
+                                             each of them (a lone module as its own package)
   fw89pkg.py info FILE                       a module's or package's manifest, imports, exports
-  fw89pkg.py hot --samples FILE --elf ELF [--budget BYTES] [--module M.elf] [-o LIST]
+  fw89pkg.py hot --samples FILE --elf ELF [--budget BYTES] [--module M.elf|M.so] [-o LIST]
                                              choose hot functions from PC samples
 
 DIR is a firmware build's OUT/sdk (tools/fw89.py build makes it): sdk.json with the include paths
@@ -28,10 +33,17 @@ for sources without one, from the options.
 
 A module or package may have a friendly name for the phone's lists, in English: "title"
 (FW89_TITLE or --title). The phone shows it in every language; without one, the name. A
-package's is its main module's (its first program or app, else its first module): pkg --title
-puts it there and into the package manifest.
+package uses its first program or app in package order. A library-only package uses the library
+named after the package, or the first library if none matches. pkg --title puts the title
+there and into the package manifest.
+
+A program or an app is an .elf, a library an .so. "hidden" (FW89_HIDDEN or --hidden) keeps an app
+that only other apps open out of the phone's Apps menu.
 """
 import argparse
+import hashlib
+import struct
+import zlib
 import fnmatch
 import io
 import json
@@ -47,6 +59,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import elf32  # noqa: E402
+import layout  # noqa: E402
+import project  # noqa: E402
 
 ROOT = HERE.parents[1]
 MODULE_LD = ROOT / 'sdk/elf/module.ld'
@@ -57,9 +71,11 @@ KINDS = ('console', 'ui', 'library')
 # What the phone's linker applies (lib/elfload); anything else is refused here first.
 RELOCS = {'NONE', 'ABS32', 'TARGET1', 'REL32', 'PC24', 'CALL', 'JUMP24', 'THM_CALL', 'V4BX'}
 STACK_MIN, STACK_MAX, STACK_DEFAULT = 4096, 1 << 20, 16384
-PACKAGE_FORMAT = '1'
+PACKAGE_FORMAT = '2'
+STORE_PAGE = 4096  # lib/appstore APPSTORE_PAGE
 MEMBER_MAX = 95  # bytes of a member's name (sdk/src/store.c PKG_MEMBER_MAX)
 TITLE_MAX = 95  # bytes of UTF-8
+PACKAGE_MAX = 8 << 20  # sdk/src/store.c PKG_MAX
 
 
 class Error(Exception):
@@ -92,6 +108,8 @@ def load_sdk(path):
     fw = path / 'exports-firmware.txt'
     sdk['firmware_exports'] = set(fw.read_text().split()) if fw.exists() else set()
     sdk['include'] = [str(path / p) for p in sdk['include']]
+    if len(sdk['include']) == 1 and sdk['include'][0] == str(path / 'include'):
+        sdk['include'].append(run(tool('gcc'), '-print-file-name=include').strip())
     return sdk
 
 
@@ -100,9 +118,10 @@ def flags(sdk):
 
 
 def parse_version(text):
-    if not VERSION.match(text):
+    if not VERSION.fullmatch(text):
         raise Error(f'version "{text}" is not N[.N[.N]]')
-    return tuple(int(x) for x in text.split('.'))
+    parts = tuple(int(x) for x in text.split('.'))
+    return parts + (0,) * (3 - len(parts))
 
 
 def parse_requires(text):
@@ -133,10 +152,15 @@ def title_records(title, where):
     return [('title', title)]
 
 
+def extension(man):
+    return '.so' if man['kind'] == 'library' else '.elf'
+
+
 def sdk_limits(low, high):
     """The package manifest's lines for the App store's SDK limits."""
     for version in (low, high):
-        if version and not re.fullmatch(r'\d{1,5}\.\d{1,5}', version):
+        if version is not None and (not isinstance(version, str) or
+                                    not re.fullmatch(r'[0-9]{1,5}\.[0-9]{1,5}', version)):
             raise Error(f'SDK version "{version}" is not N.N')
     if low and high and parse_version(low) > parse_version(high):
         raise Error(f'--sdk-min {low} is newer than --sdk-max {high}')
@@ -149,12 +173,22 @@ def titles_of(man):
 
 def check_manifest(recs, where):
     """The manifest as a dict (requires as a list); raises Error for a bad one."""
-    out = {'requires': []}
+    out = {'requires': [], 'uses': [], 'extension': []}
     for key, value in recs:
         if key == 'requires':
             out['requires'].append(parse_requires(value))
-        elif key == 'title' and key in out:
-            raise Error(f'{where}: manifest has "{key}" twice (FW89_TITLE or --title once)')
+        elif key == 'extension':
+            if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_+-]{0,30}', value):
+                raise Error(f'{where}: bad file extension "{value}" (omit the dot)')
+            if value.lower() in out[key]:
+                raise Error(f'{where}: duplicate file extension "{value}"')
+            out[key].append(value.lower())
+        elif key == 'uses':
+            if not NAME.match(value):
+                raise Error(f'{where}: uses "{value}": bad library name')
+            out['uses'].append(value)
+        elif key in ('title', 'hidden') and key in out:
+            raise Error(f'{where}: manifest has "{key}" twice (FW89_{key.upper()} or --{key} once)')
         elif key in out:
             raise Error(f'{where}: manifest has "{key}" twice (one FW89_CONSOLE, FW89_UI_APP or '
                         'FW89_LIBRARY per module)')
@@ -179,6 +213,10 @@ def check_manifest(recs, where):
                         f'{STACK_MIN}-{STACK_MAX} bytes')
     if 'title' in out:
         check_title(out['title'], where)
+    if out['extension'] and out['kind'] != 'ui':
+        raise Error(f'{where}: file extensions are for UI apps')
+    if 'hidden' in out and (out['kind'] != 'ui' or out['hidden'] != '1'):
+        raise Error(f'{where}: hidden is for a UI app')
     for item in out.get('abi', '').split(',') if out.get('abi') else []:
         name, sep, version = item.partition(':')
         if not sep or not name.startswith('fw89_') or not version.isdigit():
@@ -317,6 +355,8 @@ def build_elf(args):
             if not (args.name and args.kind and args.version):
                 raise Error('--name, --version and --kind go together')
             objs.append(manifest_object(args, tmp, sdk))
+        named = [(p.parent.name, p.name, p) if p.is_relative_to(tmp) and p.parent != tmp else
+                 ('-', '/'.join(p.parts[-3:]) if p.parent != tmp else p.name, p) for p in objs]
         objs = hot_rename(objs, hot, tmp)
         merged = tmp / 'merged.o'
         man = None
@@ -336,8 +376,21 @@ def build_elf(args):
         roots += sorted(exports)
         # --force-group-allocation: C++ COMDAT groups (inline functions) become plain input
         # sections, merged like the rest, as in a final link.
-        run(tool('ld'), '-r', '-d', '--force-group-allocation', '-T', MODULE_LD, '--gc-sections',
-            *[f'--undefined={r}' for r in roots], '-o', merged, *objs)
+        flags = ['-r', '-d', '--force-group-allocation', '--gc-sections',
+                 *[f'--undefined={r}' for r in roots]]
+        if args.layout_out:
+            old = args.layout.read_text() if args.layout and args.layout.exists() else ''
+            try:
+                places = layout.link_module(
+                    tool('ld'), MODULE_LD, [(lib, member, p) for (lib, member, _), p in
+                                            zip(named, objs)], flags, merged, old, tmp / 'layout',
+                    compact=args.compact_layout)
+            except layout.Error as e:
+                raise Error(str(e)) from None
+            args.layout_out.parent.mkdir(parents=True, exist_ok=True)
+            args.layout_out.write_text(places)
+        else:
+            run(tool('ld'), *flags, '-T', MODULE_LD, '-o', merged, *objs)
         module = elf32.Elf(merged.read_bytes())
         defined = module.globals()
         for r in roots:
@@ -381,7 +434,11 @@ def build_elf(args):
                  if (p, v) not in man['requires']]
         if args.firmware:
             extra.append(('firmware', '1'))
+        extra += [('uses', p) for p in args.uses]
         extra += title_records(args.title, 'module')
+        extra += [('extension', ext) for ext in args.extension]
+        if args.hidden:
+            extra.append(('hidden', '1'))
         extra_bin = b''.join(f'{k}={v}\0'.encode() for k, v in extra)
         sec = module.section('.fw89.manifest')
         (tmp / 'manifest.bin').write_bytes(sec.data + extra_bin)
@@ -413,26 +470,41 @@ def describe(module):
 
 
 def package_manifest(data):
-    out = {'elf': [], 'res': []}
+    out = {'bin': [], 'elf': [], 'res': [], 'pkg': [], 'length': []}
     for line in data.decode('utf-8').splitlines():
         key, sep, value = line.partition('=')
         if not sep:
             raise Error(f'package manifest line "{line}" is not key=value')
-        if key in ('elf', 'res'):
+        if key == 'description' and key in out:
+            out[key] += '\n' + value
+        elif key in out and isinstance(out[key], list):
             out[key].append(value)
+        elif key in out:
+            raise Error(f'duplicate manifest field {key}')
         else:
             out[key] = value
-    if out.get('fw89-package') != PACKAGE_FORMAT:
-        raise Error('not a FW89 package manifest (fw89-package=1)')
+    if not data.startswith(b'fw89-package=2\n') or out.get('fw89-package') != PACKAGE_FORMAT:
+        raise Error('not a FW89 package manifest (fw89-package=2)')
     for key in ('name', 'version'):
         if key not in out:
             raise Error(f'package manifest has no {key}')
     return out
 
 
+def installed_size(data, is_module):
+    """What a member takes in the apps area, about: its record's head, then what it loads."""
+    if is_module:
+        data_size = sum(s.size for s in elf32.Elf(data).sections
+                        if s.alloc and s.type != elf32.SHT_NOBITS)
+    else:
+        data_size = len(data)
+    return (1 + -(-data_size // STORE_PAGE)) * STORE_PAGE
+
+
 def retitle(data, titles):
     """The module DATA with TITLES in place of its own title records."""
-    recs = [(k, v) for k, v in manifest_of(elf32.Elf(data)) if k != 'title']
+    fields = dict(titles)
+    recs = [(k, v) for k, v in manifest_of(elf32.Elf(data)) if k not in fields]
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         (tmp / 'in.elf').write_bytes(data)
@@ -445,7 +517,128 @@ def retitle(data, titles):
     return out
 
 
-def build_pkg(args):
+def catalog_fields(args):
+    obj = {}
+    if args.catalog is not None:
+        try:
+            obj = json.loads(args.catalog.read_text(encoding='utf-8'))
+        except (ValueError, RecursionError) as exc:
+            raise Error(f'{args.catalog}: invalid catalog JSON: {exc}') from exc
+    keys = {'description', 'icon', 'platforms', 'screens', 'sdk_min', 'sdk_max'}
+    if not isinstance(obj, dict) or obj.keys() - keys:
+        raise Error('expected description, icon, platforms, screens, sdk_min or sdk_max')
+    for key in keys:
+        value = getattr(args, key)
+        if value is not None:
+            obj[key] = value
+    lines = []
+    if 'description' in obj:
+        text = obj['description']
+        if not isinstance(text, str) or '\0' in text:
+            raise Error('expected a description string without NUL')
+        # Preserve blank lines, including a final newline. Never emit a bare manifest key.
+        text = re.sub(r'\r\n|[\r\v\f\x1c-\x1e\x85\u2028\u2029]', '\n', text)
+        lines.extend('description=' + part for part in text.split('\n'))
+    if 'icon' in obj:
+        if type(obj['icon']) is not int or not 0 <= obj['icon'] < 100:
+            raise Error('expected icon 0-99')
+        lines.append(f'icon={obj["icon"]}')
+    for key, allowed in (('platforms', ('sgold2-240x320', 'sgold2-132x176', 'sgold')),
+                         ('screens', ('240x320', '132x176', '130x130', '128x160'))):
+        if key in obj:
+            values = obj[key]
+            if not isinstance(values, list) or any(v not in allowed for v in values):
+                raise Error(f'expected a list of supported {key}')
+            lines.append(key + '=' + ','.join(values))
+    low, high = obj.get('sdk_min'), obj.get('sdk_max')
+    return sdk_limits(low, high), lines
+
+
+def write_manifest(z, lines, listing):
+    # Phone previews scan just the first KiB for title, size and app entries.
+    try:
+        data = ('\n'.join(lines + listing) + '\n').encode()
+    except UnicodeEncodeError as exc:
+        raise Error('invalid Unicode in package manifest') from exc
+    if len(data) > 8192:
+        raise Error('package manifest exceeds 8192 bytes')
+    z.writestr(zipfile.ZipInfo('manifest'), data, zipfile.ZIP_STORED)
+
+
+BLOCK = 32768
+
+
+def check_lengths(members):
+    blocks = 0
+    for name, size in members:
+        if size > PACKAGE_MAX:
+            raise Error(f'{name}: uncompressed member exceeds {PACKAGE_MAX} bytes')
+        blocks += (size + BLOCK - 1) // BLOCK
+    if blocks * 32 > 16384:
+        raise Error('block checksums exceed 16384 bytes')
+
+
+def checksums(members):
+    return b''.join(hashlib.sha256(data[i:i+BLOCK]).digest()
+                    for _, data in members for i in range(0, len(data), BLOCK))
+
+
+def prelink(bundle, data):
+    """One canonical physical origin per module. The installer resolves every import."""
+    sys.path.insert(0, str(ROOT / 'tools/appstore'))
+    import appstore
+    man, imports, _ = describe(elf32.Elf(data))
+    sdk = man.get('sdk-min') or man.get('sdk') or '0.0'
+    sdk = max([sdk] + [v for name, v in man['requires'] if name == 'core' and v], key=parse_version)
+    if man.get('sdk-max') and parse_version(sdk) > parse_version(man['sdk-max']):
+        sdk = man['sdk-max']
+    base = 0xa1000000
+    core = (f'core-version {sdk}\ncore-id 1\ndata-window 0x9f000000 0x800000\n'
+            'hot-window 0x9f800000 0x400000\n')
+    core += ''.join(f'export {name} 0xa0080000 0\n' for name, provider in imports if provider == 'core')
+    receipt = hashlib.sha256(b'\0' + hashlib.sha256(data).digest()).hexdigest()[:32]
+    image = bytearray(b'\xff' * PACKAGE_MAX)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / 'module.elf'
+        src.write_bytes(data)
+        try:
+            appstore.install(image, base, [(base, len(image), 131072, False)], core, [],
+                             extra=[('receipt', receipt), ('install', str(src), bundle)])
+        except RuntimeError as exc:
+            raise Error(str(exc)) from exc
+    h = struct.unpack_from('<49I', image, 1032)
+    meta, veneer = h[13], h[13] + h[18]
+    return (struct.pack('<I', base) + image[1024:meta] + image[veneer:veneer+8*h[19]] +
+            image[meta:h[2]]), h[1]
+
+
+def binary_info(data, bundle=None):
+    if len(data) < 208 or data[4:12] != b'FW89APP3':
+        raise Error('bad binary header')
+    h = struct.unpack_from('<49I', data, 12)
+    if (zlib.crc32(data[4:204]) != h[48] or not 4096 <= h[13] <= h[2] <= h[1] <= PACKAGE_MAX
+            or len(data) != h[2] - 1020 + h[19]*8):
+        raise Error('invalid binary size or header checksum')
+
+    def region(offset, size):
+        if offset < 1280 or offset + size > h[13]:
+            raise Error('invalid binary metadata')
+        return data[offset-1020:offset-1020+size]
+
+    fields = check_manifest(elf32.records(region(h[22], h[23])), 'binary')
+    if bundle is not None:
+        identity = [fields['name'], fields['version'], bundle]
+        if region(h[20], h[21]).split(b'\0')[:3] != [v.encode() for v in identity]:
+            raise Error('binary name, version or bundle does not match package')
+    raw = region(h[26], h[27]).split(b'\0')[:2*h[19]]
+    imports = list(zip([r.decode() for r in raw[::2]], [r.decode() for r in raw[1::2]]))
+    exports = []
+    for off, _, _ in struct.iter_unpack('<III', region(h[28], 12*h[29])):
+        exports.append(region(off, h[13]-off).split(b'\0', 1)[0].decode())
+    return fields, imports, exports
+
+
+def build_pkg(args, quiet=False):
     if not NAME.match(args.name):
         raise Error(f'package name "{args.name}" must be 1-31 of a-z 0-9 . _ -')
     parse_version(args.version)
@@ -460,66 +653,180 @@ def build_pkg(args):
             raise Error(f'two modules named {man["name"]}')
         names.add(man['name'])
         modules.append([man, data])
-    main = next((m for m in modules if m[0]['kind'] != 'library'), modules[0] if modules else None)
+    # A package's own providers must precede their users on a sequential reader.
+    ordered = []
+    while modules:
+        pending = {m[0]['name'] for m in modules}
+        ready = [m for m in modules if not any(k in pending for k, _ in m[0]['requires'])]
+        if not ready:
+            raise Error('cyclic library requirements')
+        item = min(ready, key=lambda m: (m[0]['kind'] != 'library', m[0]['name']))
+        ordered.append(item)
+        modules.remove(item)
+    # Pick the same title module when the installed package is exported again.
+    main = next((m for m in ordered if m[0]['kind'] != 'library'), None)
+    if not main and ordered:
+        main = next((m for m in ordered if m[0]['name'] == args.name), ordered[0])
     if main and titles:
         main[1] = retitle(main[1], titles)
     elif main:
         titles = titles_of(main[0])
-    lines += [f'{k}={v}' for k, v in titles]
-    lines += sdk_limits(getattr(args, 'sdk_min', None), getattr(args, 'sdk_max', None))
+    limits, listing = catalog_fields(args)
+    lines += [f'{k}={v}' for k, v in titles] + limits
+    if main and main[0]['kind'] != 'library':
+        lines.append('app=' + main[0]['name'])
+    size_at = len(lines)
+    size = 0
     members = []
-    for man, data in modules:
-        member = f'{man["name"]}.elf'
-        lines.append(f'elf={member}')
+    for man, data in ordered:
+        bounds = [tuple(line.split('=', 1)) for line in limits if line.startswith('sdk-')]
+        if bounds:
+            for provider, required in man['requires']:
+                if provider == 'core' and required:
+                    minimum = dict(bounds).get('sdk-min', required)
+                    maximum = dict(bounds).get('sdk-max')
+                    if parse_version(minimum) < parse_version(required) or (
+                            maximum and parse_version(maximum) < parse_version(required)):
+                        raise Error(f'{man["name"]} requires core>={required}, incompatible SDK bounds')
+            data = retitle(data, bounds)
+        member = 'modules/' + man['name'] + '.bin'
+        data, installed = prelink(args.name, data)
+        size += installed
+        lines.append(f'bin={member}')
         members.append((member, data))
-    for spec in args.res:
+    for spec in sorted(args.res):
         name, sep, src = spec.partition('=')
         if not sep or name.startswith('/') or '..' in name.split('/') or not name:
             raise Error(f'--res "{spec}": NAME=FILE with a relative NAME')
+        if '/' in name:
+            raise Error(f'--res "{name}": NAME can\'t have a "/": /app/share has no subfolders')
+        if any(member == f'share/{name}' for member, _ in members):
+            raise Error(f'duplicate resource {name}')
         lines.append(f'res={name}')
         members.append((f'share/{name}', Path(src).read_bytes()))
         if len(f'share/{name}'.encode()) > MEMBER_MAX:
             raise Error(f'--res "{name}": the name is over {MEMBER_MAX - 6} bytes, which the phone refuses')
-    if not members:
-        raise Error('a package holds at least one module')
+    if not members or len(ordered) > 8 or len(args.res) > 32:
+        raise Error('a package holds at least one file, up to 8 modules and 32 resources')
+    check_lengths((name, len(data)) for name, data in members)
+    if args.res:
+        files = b''.join(data for name, data in members if name.startswith('share/'))
+        size += installed_size(files, False)
+    lines.insert(size_at, f'size={size}')
+    lines += [f'length={len(data)}' for _, data in members]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.writestr('manifest', '\n'.join(lines) + '\n', zipfile.ZIP_STORED)
+        write_manifest(z, lines, listing)
+        z.writestr(zipfile.ZipInfo('checksums'), checksums(members))
         for name, data in members:
-            z.writestr(name, data)
+            z.writestr(zipfile.ZipInfo(name), data, zipfile.ZIP_DEFLATED)
+    if len(buf.getvalue()) > PACKAGE_MAX:
+        raise Error(f'{len(buf.getvalue())} bytes, over the {PACKAGE_MAX} the phone installs')
     Path(args.output).write_bytes(buf.getvalue())
-    print(f'{args.output}: {args.name} {args.version}, {len(members)} files')
+    if not quiet:
+        print(f'{args.output}: {args.name} {args.version}, {len(members)} files')
+
+
+def as_package(path, t):
+    data = Path(path).read_bytes()
+    if data[:4] != b'PK\x03\x04':
+        man, _, _ = describe(elf32.Elf(data))
+        single = Path(t) / 'single.pkg89'
+        build_pkg(argparse.Namespace(output=single, name=man['name'], version=man['version'],
+                                     title=None, res=[], elfs=[path],
+                                     sdk_min=None, sdk_max=None, catalog=None,
+                                     description=None, icon=None, platforms=None, screens=None), quiet=True)
+        data = single.read_bytes()
+    return data
+
+
+def build_collection(args):
+    """A .pkg89 of packages. The phone reads the whole file into RAM, and each member where it lies:
+    stored, as a .pkg89 is packed already."""
+    if not NAME.match(args.name):
+        raise Error(f'package name "{args.name}" must be 1-31 of a-z 0-9 . _ -')
+    parse_version(args.version)
+    lines = [f'fw89-package={PACKAGE_FORMAT}', f'name={args.name}', f'version={args.version}']
+    lines += [f'{k}={v}' for k, v in title_records(args.title, 'package')]
+    limits, listing = catalog_fields(args)
+    lines += limits
+    members, libraries, sizes = {}, [], []
+    with tempfile.TemporaryDirectory() as t:
+        for path in args.files:
+            data = as_package(path, t)
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                man = package_manifest(z.read('manifest'))
+                kinds = {binary_info(z.read(n))[0]['kind'] for n in man['bin']}
+            if man['pkg']:
+                raise Error(f'{path}: is a collection of packages itself')
+            if man['name'] in members:
+                raise Error(f'two packages named {man["name"]}')
+            members[man['name']] = data
+            sizes.append(int(man.get('size', 0)))
+            if kinds == {'library'}:
+                libraries.append(man['name'])
+    # Libraries first: an app's then links at once instead of waiting for them.
+    members = dict(sorted(members.items(), key=lambda m: (m[0] not in libraries, m[0])))
+    if all(sizes):
+        lines.append(f'size={sum(sizes)}')
+    lines += [f'pkg={name}.pkg89' for name in members]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as z:
+        write_manifest(z, lines, listing)
+        for name, data in members.items():
+            z.writestr(zipfile.ZipInfo(f'{name}.pkg89'), data)
+    if len(buf.getvalue()) > PACKAGE_MAX:
+        raise Error(f'{len(buf.getvalue())} bytes, over the {PACKAGE_MAX} the phone installs')
+    Path(args.output).write_bytes(buf.getvalue())
+    print(f'{args.output}: {args.name} {args.version}, {len(members)} packages')
 
 
 def info(args):
     data = Path(args.file).read_bytes()
     if data[:4] == b'PK\x03\x04':
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            man = package_manifest(z.read('manifest'))
-            print(f'package {man["name"]} {man["version"]}')
-            for key, value in titles_of(man):
-                print(f'  {key}: {value}')
-            for key in ('sdk-min', 'sdk-max'):
-                if key in man:
-                    print(f'  {key}: {man[key]}')
-            for member in man['elf']:
-                print(f'  {member}:')
-                show(elf32.Elf(z.read(member)), '    ')
-            for res in man['res']:
-                print(f'  share/{res}: {z.getinfo("share/" + res).file_size} bytes')
+        show_package(data, '')
         return
-    show(elf32.Elf(data), '')
+    show(binary_info(data) if data[4:12] == b'FW89APP3' else elf32.Elf(data), '')
+
+
+def show_package(data, indent):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        man = package_manifest(z.read('manifest'))
+        print(f'{indent}package {man["name"]} {man["version"]}')
+        for key, value in titles_of(man):
+            print(f'{indent}  {key}: {value}')
+        for key in ('sdk-min', 'sdk-max', 'icon', 'platforms', 'screens', 'description'):
+            if key in man:
+                print(f'{indent}  {key}: {man[key]}')
+        if 'catalog.json' in z.namelist():
+            print(f'{indent}  catalog.json: {z.read("catalog.json").decode("utf-8", "replace")}')
+        if 'size' in man:
+            print(f'{indent}  installed: about {int(man["size"]) // 1024} KiB')
+        for member in man['bin']:
+            print(f'{indent}  {member}:')
+            show(binary_info(z.read(member)), indent + '    ')
+        for member in man['elf']:
+            print(f'{indent}  {member}:')
+            show(elf32.Elf(z.read(member)), indent + '    ')
+        for res in man['res']:
+            print(f'{indent}  share/{res}: {z.getinfo("share/" + res).file_size} bytes')
+        for member in man['pkg']:
+            show_package(z.read(member), indent + '  ')
 
 
 def show(module, indent):
-    man, imports, exports = describe(module)
-    for key in ('name', 'version', 'kind', 'entry', 'stack', 'sdk'):
+    man, imports, exports = module if isinstance(module, tuple) else describe(module)
+    for key in ('name', 'version', 'kind', 'entry', 'stack', 'sdk', 'hidden'):
         if key in man:
             print(f'{indent}{key}: {man[key]}')
     for key, value in titles_of(man):
         print(f'{indent}{key}: {value}')
+    for ext in man['extension']:
+        print(f'{indent}extension: {ext}')
     for p, v in man['requires']:
         print(f'{indent}requires: {p}' + (f' >= {v}' if v else ''))
+    for p in man['uses']:
+        print(f'{indent}uses: {p}')
     by = {}
     for n, p in imports:
         by.setdefault(p, []).append(n)
@@ -612,9 +919,262 @@ def hot(args):
           f'{100 * share / max(total, 1):.1f} % of {total} samples', file=sys.stderr)
 
 
+def project_sdk(path):
+    if path:
+        return Path(path)
+    if os.getenv('FW89_SDK'):
+        return Path(os.environ['FW89_SDK'])
+    for candidate in [ROOT / 'sdk', ROOT / 'build/sgold2-240x320/sdk', ROOT / 'build/sgold/sdk']:
+        if (candidate / 'sdk.json').exists():
+            return candidate
+    raise Error('SDK not found. Set FW89_SDK or use --sdk DIR')
+
+
+def create_project(args):
+    name = args.directory.name
+    if not NAME.fullmatch(name) or name == 'core':
+        raise Error('use a package name for the directory (1-31 lowercase letters, digits, dots, _ or -)')
+    template, filename = ('console', 'hello.c') if args.console else ('ui-app', 'counter.c')
+    (args.directory / 'src').mkdir(parents=True)
+    shutil.copyfile(ROOT / 'sdk/templates' / template / filename, args.directory / 'src/main.c')
+    manifest = dict(schema=1, name=name, version='1.0', title=name.title())
+    (args.directory / 'fw89.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    print(f'Created {name}. Run fw89pkg.py build {args.directory}')
+
+
+def compile_project_module(root, sdk, config, folder, name, version, title, build, libraries):
+    options = [f'-DFW89_APP_NAME="{name}"', f'-DFW89_APP_VERSION="{version}"']
+    if title:
+        options.append('-DFW89_APP_TITLE=' + json.dumps(title, ensure_ascii=False))
+    for directory in build.get('includes', ['src'] if (root / 'src').is_dir() else []):
+        path = project.inside(root, directory)
+        if not path.is_dir():
+            raise Error(f'{directory}: include directory does not exist')
+        options.append(f'-I{path}')
+    for key, value in build.get('defines', {}).items():
+        if key in ('FW89_APP_NAME', 'FW89_APP_VERSION', 'FW89_APP_TITLE'):
+            raise Error(f'{key} comes from fw89.json')
+        options.append(f'-D{key}={json.dumps(value, ensure_ascii=False)}')
+    objs = []
+    for i, path in enumerate(project.sources(root, build)):
+        obj = folder / f'{name}.{i}.o'
+        run(tool('gcc'), *flags(config), '-Wall', '-Wextra', *options, '-c', path, '-o', obj)
+        objs.append(str(obj))
+    dest = folder / (name + ('.so' if 'version' in build else '.elf'))
+    links = [arg for lib in libraries for arg in ('--lib', str(lib))]
+    if main(['elf', '--sdk', str(sdk), '-o', str(dest), *links, *objs]):
+        raise Error(f'{name}: module build failed')
+    return dest
+
+
+def verify_modules(modules, obj):
+    libraries = obj.get('libraries', {})
+    exports = {}
+    required = []
+    for name, path in modules.items():
+        man, imports, symbols = describe(elf32.Elf(path.read_bytes()))
+        version = libraries[name]['version'] if name in libraries else obj['version']
+        if (man['name'], man['version']) != (name, version):
+            raise Error(f'{path}: expected {name} {version}, got {man["name"]} {man["version"]}')
+        if (man['kind'] == 'library') != (name in libraries) or 'firmware' in man:
+            raise Error(f'{name}: expected one public app or console program and only libraries beside it')
+        exports[name] = set(symbols)
+        required.append((man, imports))
+    for man, imports in required:
+        for provider, minimum in man['requires']:
+            if provider == 'core':
+                continue
+            if provider not in libraries or (minimum and
+                    parse_version(libraries[provider]['version']) < parse_version(minimum)):
+                raise Error(f'{man["name"]}: missing bundled library {provider} >= {minimum or "any"}')
+        for symbol, provider in imports:
+            if provider != 'core' and (provider not in libraries or symbol not in exports[provider]):
+                raise Error(f'{man["name"]}: missing bundled export {provider}.{symbol}')
+
+
+def build_firmware_project(args, sdk, obj):
+    """Keep private exports, generated sources and board-specific libraries in CMake."""
+    name = obj['name']
+    if args.no_commands:
+        raise Error('firmware builds require CMake commands')
+    if args.modules_dir:
+        raise Error('firmware builds keep modules in the platform build directory')
+    cmake = sdk.parent / 'cmake'
+    if not (cmake / 'CMakeCache.txt').is_file():
+        raise Error('expected a configured FW89 platform build, use tools/fw89.py build first')
+    target = f'fw89_package_{name}'
+    if subprocess.run(['cmake', '--build', cmake, '--target', target]).returncode:
+        raise Error(f'{target} failed or this app is built into the image on this board')
+    packages = sdk.parent / 'packages'
+    out = args.output or args.directory / f'{name}.pkg89'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    bundled = packages / f'{name}.pkg89'
+    if bundled.exists():
+        if bundled.resolve() != out.resolve():
+            shutil.copyfile(bundled, out)
+    else:
+        if main(['pkg', '--name', name, '--version', obj['version'], '--title',
+                 project.english(obj['title']), '-o', str(out), str(packages / f'{name}.elf')]):
+            raise Error(f'{name}: firmware packaging failed')
+
+
+def build_manifest(args, sdk):
+    root = args.directory.resolve()
+    obj = project.read(root, ROOT)
+    name, version = obj['name'], obj['version']
+    libs, build = obj.get('libraries', {}), obj.get('build', {})
+    if name in libs:
+        raise Error(f'{name}: app and library names must differ')
+    for key, spec in [(name, obj), *libs.items()]:
+        if not NAME.fullmatch(key) or key == 'core':
+            raise Error(f'invalid module name {key!r}')
+        parse_version(spec['version'])
+    title = project.english(obj['title'])
+    check_title(title, 'fw89.json')
+    limits = obj.get('sdk', {})
+    config = load_sdk(sdk)
+    output = args.output or root / f'{name}.pkg89'
+    pkg = argparse.Namespace(name=name, version=version, title=title, catalog=None,
+                             description=project.english(obj.get('description')), icon=obj.get('icon'),
+                             platforms=obj.get('platforms'), screens=obj.get('screens'),
+                             sdk_min=limits.get('min'), sdk_max=limits.get('max'))
+    catalog_fields(pkg)
+    current = parse_version(config['core_version'])
+    if (pkg.sdk_min and current < parse_version(pkg.sdk_min)) or (
+            pkg.sdk_max and current > parse_version(pkg.sdk_max)):
+        raise Error(f'{name}: incompatible with SDK {config["core_version"]}')
+    if build.get('firmware'):
+        return build_firmware_project(args, sdk, obj)
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        modules = {}
+        specs = [*libs.items(), (name, build)]
+        if 'commands' in build:
+            if args.no_commands:
+                raise Error('project commands disabled by --no-commands')
+            env = dict(os.environ, FW89=str(ROOT), FW89_SDK=str(sdk), FW89_APP_NAME=name,
+                       FW89_APP_VERSION=version, FW89_APP_TITLE=title, FW89PKG=str(HERE / 'fw89pkg.py'))
+            for key in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL'):
+                env.pop(key, None)
+            for command in build['commands']:
+                result = subprocess.run(command, cwd=root, env=env)
+                if result.returncode:
+                    raise Error(f'{command[0]} exited with status {result.returncode}')
+            for key, spec in specs:
+                modules[key] = project.inside(root, spec['output'])
+        else:
+            for key, spec in specs:
+                modules[key] = compile_project_module(root, sdk, config, tmp, key,
+                                                      spec.get('version', version),
+                                                      title if key == name else None, spec, modules.values())
+        verify_modules(modules, obj)
+        pkg.elfs = list(modules.values())
+        pkg.res = list(project.resources(root, obj))
+        pkg.output = tmp / 'output.pkg89'
+        build_pkg(pkg, quiet=True)
+        check_package(pkg.output.read_bytes(), config)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if args.modules_dir:
+            args.modules_dir.mkdir(parents=True, exist_ok=True)
+            for key, path in modules.items():
+                dest = args.modules_dir / (key + ('.so' if key in libs else '.elf'))
+                if dest.resolve() != path.resolve():
+                    shutil.copyfile(path, dest)
+        shutil.copyfile(pkg.output, output)
+        print(f'{output}: {name} {version}')
+
+
+def build_project(args):
+    sdk = project_sdk(args.sdk).resolve()
+    if (args.directory / 'fw89.json').exists():
+        return build_manifest(args, sdk)
+    # Compatibility with projects created before fw89.json.
+    src = sorted(args.directory.glob('*.c'))
+    if not src:
+        raise Error('expected C sources with FW89_UI_APP, FW89_LIBRARY or FW89_CONSOLE')
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        objs = []
+        for path in src:
+            obj = tmp / (path.stem + '.o')
+            run(tool('gcc'), *flags(load_sdk(sdk)), '-Wall', '-Wextra', '-c', path, '-o', obj)
+            objs.append(str(obj))
+        module = tmp / 'app.elf'
+        if main(['elf', '--sdk', str(sdk), '-o', str(module), *objs]):
+            raise Error('module build failed')
+        man, _, _ = describe(elf32.Elf(module.read_bytes()))
+        out = args.output or args.directory / (man['name'] + '.pkg89')
+        pkg = ['pkg', '--name', man['name'], '--version', man['version'], '-o', str(out)]
+        listing = args.directory / 'catalog.json'
+        if listing.is_file():
+            pkg += ['--catalog', str(listing)]
+        for path in sorted((args.directory / 'share').glob('*')):
+            pkg += ['--res', f'{path.name}={path}']
+        if main([*pkg, str(module)]):
+            raise Error('package build failed')
+
+
+def check_package(data, sdk, inner=False):
+    if len(data) > PACKAGE_MAX:
+        raise Error(f'package exceeds {PACKAGE_MAX} bytes')
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        if z.getinfo('manifest').file_size > 8192:
+            raise Error('package manifest exceeds 8192 bytes')
+        if any(len(info.filename.encode()) > MEMBER_MAX or info.file_size > PACKAGE_MAX
+               or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+               for info in z.infolist()):
+            raise Error('unsupported or oversized ZIP member')
+        man = package_manifest(z.read('manifest'))
+        payload = [*man['bin'], *('share/' + n for n in man['res'])]
+        expected = ['manifest', *man['pkg']] if man['pkg'] else ['manifest', 'checksums', *payload]
+        if z.namelist() != expected or len(set(expected)) != len(expected):
+            raise Error('archive members and manifest differ or contain duplicates')
+        if man['elf'] or (not man['pkg'] and not payload):
+            raise Error('expected prelinked .bin modules')
+        if payload:
+            if len(man['bin']) > 8 or len(man['res']) > 32:
+                raise Error('a package holds up to 8 modules and 32 resources')
+            check_lengths((n, z.getinfo(n).file_size) for n in payload)
+            if (any(z.getinfo(n).compress_type for n in ('manifest', 'checksums')) or
+                    [str(z.getinfo(n).file_size) for n in payload] != man['length'] or
+                    checksums([(n, z.read(n)) for n in payload]) != z.read('checksums')):
+                raise Error('invalid lengths or block checksums')
+        if man['pkg'] and (inner or payload):
+            raise Error('a collection can only hold individual packages')
+        for name in man['pkg']:
+            check_package(z.read(name), sdk, True)
+        for name in man['bin']:
+            fields, imports, _ = binary_info(z.read(name), man['name'])
+            if name != f'modules/{fields["name"]}.bin':
+                raise Error(f'{name}: binary name does not match member')
+            for symbol, provider in imports:
+                if provider == 'core' and symbol not in sdk['core_exports']:
+                    raise Error(f'{name}: {symbol} is absent from the public SDK')
+            low = [m['sdk-min'] for m in (fields, man) if 'sdk-min' in m]
+            low += [v for p, v in fields['requires'] if p == 'core' and v]
+            if not low:
+                low.append(fields['sdk'])
+            high = [v for v in (man.get('sdk-max'), fields.get('sdk-max')) if v]
+            version = parse_version(sdk['core_version'])
+            if any(parse_version(v) > version for v in low) or any(parse_version(v) < version for v in high):
+                raise Error(f'{name}: incompatible with SDK {sdk["core_version"]}')
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = p.add_subparsers(dest='cmd', required=True)
+    sp = sub.add_parser('new', help='create a UI app or console project')
+    sp.add_argument('directory', type=Path)
+    sp.add_argument('--console', action='store_true')
+    sp = sub.add_parser('build', help='compile a C project and package it')
+    sp.add_argument('directory', type=Path, nargs='?', default=Path('.'))
+    sp.add_argument('--modules-dir', type=Path, help='also keep linked modules here')
+    sp.add_argument('--no-commands', action='store_true', help='refuse custom project commands')
+    sp.add_argument('--sdk')
+    sp.add_argument('-o', '--output', type=Path)
+    sp = sub.add_parser('check', help='validate the package and its imports against the public SDK')
+    sp.add_argument('file', type=Path)
+    sp.add_argument('--sdk')
     sp = sub.add_parser('flags')
     sp.add_argument('--sdk', required=True)
     sub.add_parser('cc', help='arm-none-eabi-gcc with the flags: cc --sdk DIR [GCC ARGS...]')
@@ -628,12 +1188,20 @@ def main(argv=None):
     sp.add_argument('--stack', type=int)
     sp.add_argument('--lib', action='append', default=[])
     sp.add_argument('--requires', action='append', default=[])
+    sp.add_argument('--uses', action='append', default=[], metavar='LIB',
+                    help='a library it opens by itself while it runs, without linking to it')
+    sp.add_argument('--layout', type=Path, help='everything at the place this file has for it')
+    sp.add_argument('--compact-layout', action='store_true',
+                    help='repack if removed sections leave at least 8 KiB of holes')
+    sp.add_argument('--layout-out', type=Path, help='write the places here (tools/sdk/layout.py)')
     sp.add_argument('--hot')
     sp.add_argument('--thumb', action='store_true', help='allow Thumb code (smaller, slower)')
     sp.add_argument('--firmware', action='store_true',
                     help="FW89's own package: may import the firmware-only names (D131)")
     sp.add_argument('--no-reloc-check', action='store_true', help=argparse.SUPPRESS)
     sp.add_argument('--title', help='the friendly name shown on the phone, in English')
+    sp.add_argument('--extension', action='append', default=[], help='file extension without dot')
+    sp.add_argument('--hidden', action='store_true', help="a UI app that the Apps menu doesn't list")
     sp.add_argument('inputs', nargs='+', type=Path)
     sp = sub.add_parser('pkg')
     sp.add_argument('-o', '--output', required=True)
@@ -641,9 +1209,25 @@ def main(argv=None):
     sp.add_argument('--version', required=True)
     sp.add_argument('--res', action='append', default=[])
     sp.add_argument('--title', help="the friendly name, into the main module's manifest")
-    sp.add_argument('--sdk-min', help='oldest phone SDK version this package supports (N.N)')
-    sp.add_argument('--sdk-max', help='newest phone SDK version this package supports (N.N)')
     sp.add_argument('elfs', nargs='+')
+    sp = sub.add_parser('collect')
+    sp.add_argument('-o', '--output', required=True)
+    sp.add_argument('--name', required=True)
+    sp.add_argument('--version', required=True)
+    sp.add_argument('--title')
+    sp.add_argument('files', nargs='+')
+    for sp in (sub.choices['pkg'], sp):
+        sp.add_argument('--catalog', type=Path, metavar='FILE',
+                        help='read manifest defaults from a JSON file')
+        sp.add_argument('--description', help='App store text, including line breaks')
+        sp.add_argument('--icon', type=int, help='FW89 icon ID (0-99)')
+        sp.add_argument('--platforms', type=lambda s: [p.strip() for p in s.split(',')] if s else [],
+                        help='comma-separated platform IDs')
+        sp.add_argument('--screens', type=lambda s: [v.strip() for v in s.split(',')] if s else [],
+                        help='comma-separated display sizes, e.g. 132x176,130x130')
+        sp.add_argument('--sdk-min', help='the oldest SDK the App store offers it to '
+                        '(otherwise from its modules)')
+        sp.add_argument('--sdk-max', help='the newest SDK the App store offers it to')
     sp = sub.add_parser('info')
     sp.add_argument('file')
     sp = sub.add_parser('hot')
@@ -667,7 +1251,14 @@ def main(argv=None):
         return subprocess.call([tool('gcc'), *flags(sdk), *rest])
     args = p.parse_args(argv)
     try:
-        if args.cmd == 'flags':
+        if args.cmd == 'new':
+            create_project(args)
+        elif args.cmd == 'build':
+            build_project(args)
+        elif args.cmd == 'check':
+            check_package(args.file.read_bytes(), load_sdk(project_sdk(args.sdk)))
+            print(f'{args.file}: OK')
+        elif args.cmd == 'flags':
             print(' '.join(flags(load_sdk(args.sdk))))
         elif args.cmd == 'elf':
             if args.stack and args.kind != 'console':
@@ -675,11 +1266,13 @@ def main(argv=None):
             build_elf(args)
         elif args.cmd == 'pkg':
             build_pkg(args)
+        elif args.cmd == 'collect':
+            build_collection(args)
         elif args.cmd == 'info':
             info(args)
         elif args.cmd == 'hot':
             hot(args)
-    except (Error, elf32.ElfError, OSError, zipfile.BadZipFile) as exc:
+    except (Error, project.ProjectError, elf32.ElfError, OSError, zipfile.BadZipFile, KeyError, UnicodeError) as exc:
         print(f'fw89pkg: error: {exc}', file=sys.stderr)
         return 1
     return 0

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """DSP hang recovery in the emulator (D123), on one board.
 
-Builds the debug image (unless --no-build), makes a flash from the user's fullflash with a 30 s
+Builds the image (unless --no-build), makes a flash from the user's fullflash with a 30 s
 1 kHz WAV in /data, boots it with the serial console and the audio captured, and checks, each step
 after the one before:
   camped:   layer 1 started and services/telephony reports the cell ("telephony: registered" or,
@@ -13,7 +13,7 @@ after the one before:
             it for hung ("dsp: hung (<why>): ..." and "dsp: at the hang ...", what was running:
             the PCM player among it) and boot the stream again ("dsp: restarted after hang
             (<why>) in <us> us, restart 1");
-  audio:    the PCM player sets itself up again ("dsp: PCM player set up again after the DSP's
+  audio:    the PCM player sets itself up again ("dsp: PCM player set up again
             restart (0)"), audiod's position goes on, the track plays to its end, and the capture
             after the restart holds the 1 kHz tone for at least 5 s;
   gsm:      services/telephony restarts layer 1 ("telephony: dsp <hung|restarted> (<why>), layer 1
@@ -26,7 +26,7 @@ after the one before:
 No assertion or panic on the console. The instance is stopped; its log is
 build/run/<name>/serial.log.
 
-  test/emu/dsp_hang_test.py --board el71|s75|s68 [--name N] [--no-build]
+  test/emu/dsp_hang_test.py --board el71|s75|s68|c81 [--name N] [--no-build]
 """
 import argparse
 import os
@@ -158,7 +158,7 @@ def hang(ph):
 
 
 def audio_back(ph, at, frames, pos_before):
-    ph.need(rb"dsp: PCM player set up again after the DSP's restart \(0\)" + NL, at - 200,
+    ph.need(rb"dsp: PCM player set up again \(0\)" + NL, at - 200,
             'audio: the PCM player was not set up again', 30)
     deadline = emu.PhoneDeadline(ph.name, 120)
     state, pos, seen = None, None, []
@@ -232,7 +232,7 @@ def logged(ph):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance name (default: dsp-hang-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -240,16 +240,16 @@ def main():
     base = a.base or os.environ.get(f'FW89_FULLFLASH_{a.board.upper()}')
     if not base:
         sys.exit(f'dsp_hang_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board, '--debug'])
+        run([sys.executable, ROOT / 'tools/fw89.py', 'build', '--board', a.board])
     name = a.name or f'dsp-hang-{a.board}'
     data = out / f'{name}-data'
     shutil.rmtree(data, ignore_errors=True)
     data.mkdir()
     fixture(data)
     flash = out / f'flash-{name}.bin'
-    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board, '--debug',
+    run([sys.executable, ROOT / 'tools/fw89.py', 'flash', '--board', a.board,
          '--base', Path(base).resolve(), '--data-dir', data, '--out', flash])
     ph = Phone(name)
     failures = []

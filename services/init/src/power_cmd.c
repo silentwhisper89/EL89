@@ -3,19 +3,20 @@
  * fw89 power-info: PMIC identity, last switch-off, battery, board temperature, charger, RTC.
  * fw89 power audit: the PMIC's power registers, the power pins, the backlight, the CPU's
  *            levels, powerd's status and five battery readings, all read only (doc/powerd.md).
- * fw89 poweroff: sync, then platform/power's switch-off, its last lines drained to the console.
+ * fw89 poweroff: sync, then platform/power's switch-off.
  * fw89 crash-beep: the sound a panic makes, without the panic (doc/hw/pmic.md "Crash sound").
  * fw89 restart: sync, then platform/power's restart (a RAM boot comes back in the stock firmware).
  * fw89 dmesg: the system log's RAM ring as text, oldest line first.
- * fw89 time [set SECONDS]: CLOCK_REALTIME and the RTC; set goes through clock_settime().
+ * fw89 time [set SECONDS]: CLOCK_REALTIME and the RTC; set goes through ui_clock_set().
  * fw89 wdt-hang [MS]: registers a watchdog client that never beats (the hang test).
+ * fw89 hang WAY: hangs or crashes the phone (platform/logs.h PLATFORM_HANG_TESTS; the report's test).
  * fw89 wdt [reset]: each watchdog client's longest gap between heartbeats (D127); reset clears
  *   them.
  * fw89 powerd status | fake-mv MV|off | fake-charger none|charger|usb|off
  *            | fake-temp DK|fail|off | fake-events BITS
  *            | set brightness|backlight|autolock N | load | charge-log: powerd's state, faked
  *            battery readings and charger (powerd/powerd.h), its settings, the CPU load
- *            (/proc/cpuload, debug builds) and the charging log (the .old file first).
+ *            (/proc/cpuload, application builds) and the charging log (the .old file first).
  *
  * Serial lines, matched by test/emu/power_test.py:
  *   power-info: pmic id=0x<id> known=<0|1> turnoff=0x<code> <name> irq=0x<s1>,0x<s2>
@@ -30,6 +31,7 @@
  *   time: now=<unix> rtc=<unix> state=<...>
  *   time: set <unix> <0|-errno>
  *   wdt-hang: registered <id> timeout=<ms>
+ *   hang: <way> <0|-errno>
  *   wdt: <name> longest <ms> of <timeout ms> ... wdt: done | wdt: reset
  *   power-audit: pmic id=0x<id>
  *   power-audit: reg 0x<reg> <NAME>=0x<value> | reg 0x<reg> <NAME> FAIL <err>
@@ -57,6 +59,7 @@
 #include <unistd.h>
 
 #include <bus/bus.h>
+#include <platform/cpu.h>
 #include <platform/display.h>
 #include <platform/dsp.h>
 #include <platform/logs.h>
@@ -65,6 +68,7 @@
 #include <platform/rtc.h>
 #include <platform/watchdog.h>
 #include <powerd/powerd.h>
+#include <ui/ui.h>
 
 #include "debug_cmd.h"
 
@@ -77,6 +81,38 @@ static const char *charger_name(enum pmic_charger c) {
 		default:
 			return "unknown";
 	}
+}
+
+/* What the phone's deep sleep did since the start: one line that settles whether it works on a phone. */
+static void sleep_info(void) {
+#ifdef CPU_SCCU_SLEEP
+	static const char *const stops[] = {"no", "woke late", "last run hung", "no routine", "hung again"};
+	struct cpu_sleep_stats s;
+	struct timespec up;
+
+	cpu_sleep_stats(&s);
+	clock_gettime(CLOCK_MONOTONIC, &up);
+	printf("power-info: sleep order=%s sleeps=%lu early=%lu frames=%lu longest=%lu slept=%lu ms of %lu "
+	       "failed=%lu late=%lu worst=%lu us stopped=%s\n",
+	        cpu_sleep_order(), (unsigned long)s.sleeps, (unsigned long)s.early, (unsigned long)s.frames,
+	        (unsigned long)s.longest, (unsigned long)(s.slept_us / 1000u),
+	        (unsigned long)(up.tv_sec * 1000 + up.tv_nsec / 1000000),
+	        (unsigned long)s.abandoned, (unsigned long)s.late, (unsigned long)s.worst_awake_us,
+	        s.stop < sizeof(stops) / sizeof(stops[0]) ? stops[s.stop] : "?");
+	printf("power-info: awake for");
+	for (unsigned int i = 0; i < CPU_SLEEP_BUSY_COUNT; i++)
+		printf(" %s=%lu", cpu_sleep_busy_name((enum cpu_sleep_busy)i), (unsigned long)s.short_busy[i]);
+	printf(" os=%lu wdt=%lu uart=%lu bt=%lu dma=%lu missed=%lu veto=%x\n", (unsigned long)s.short_os,
+	        (unsigned long)s.short_wdt, (unsigned long)s.short_uart, (unsigned long)s.short_bt,
+	        (unsigned long)s.dma, (unsigned long)s.missed, s.vetoes);
+	static const char *const whys[CPU_AWAKE_COUNT - CPU_SLEEP_BUSY_COUNT] = {
+	        "radio", "client", "os", "wdt", "uart", "bt", "usb", "cable", "other"};
+	printf("power-info: idle awake ms");
+	for (unsigned int i = 0; i < CPU_AWAKE_COUNT; i++)
+		printf(" %s=%lu", i < CPU_SLEEP_BUSY_COUNT ? cpu_sleep_busy_name((enum cpu_sleep_busy)i) : whys[i - CPU_SLEEP_BUSY_COUNT],
+		        (unsigned long)(s.awake_us[i] / 1000u));
+	printf("\n");
+#endif
 }
 
 int power_info_cmd(int argc, char *argv[]) {
@@ -103,7 +139,7 @@ int power_info_cmd(int argc, char *argv[]) {
 
 	struct power_calibration cal;
 	power_calibration_get(&cal);
-	printf("power-info: calibration found=%d version=%u gain=%u offset=%u\n", cal.found,
+	printf("power-info: calibration found=%d version=%u gain=%u offset=%d\n", cal.found,
 	        cal.version, cal.gain, cal.offset);
 
 	struct power_temperature t = {0};
@@ -124,6 +160,7 @@ int power_info_cmd(int argc, char *argv[]) {
 	rtc_read(&seconds);
 	printf("power-info: rtc state=%s seconds=%lu\n", rtc_state_name(rtc_state()),
 	        (unsigned long)seconds);
+	sleep_info();
 	return ret;
 }
 
@@ -189,11 +226,7 @@ int poweroff_cmd(int argc, char *argv[]) {
 	printf("poweroff: sync\n");
 	fflush(stdout);
 	sync();
-#ifdef FW89_SGOLD_FULL
 	power_off();
-#else
-	power_off_with_console_drain();
-#endif
 }
 
 int restart_cmd(int argc, char *argv[]) {
@@ -208,7 +241,7 @@ int restart_cmd(int argc, char *argv[]) {
 int time_cmd(int argc, char *argv[]) {
 	if (argc >= 3 && strcmp(argv[1], "set") == 0) {
 		struct timespec ts = {.tv_sec = (time_t)strtoul(argv[2], NULL, 0)};
-		int ret = clock_settime(CLOCK_REALTIME, &ts) == 0 ? 0 : -errno;
+		int ret = ui_clock_set(&ts);
 
 		printf("time: set %lu %d\n", (unsigned long)ts.tv_sec, ret);
 		return ret;
@@ -225,10 +258,10 @@ int time_cmd(int argc, char *argv[]) {
 
 /* /data/fw89var/logs (D101, D113): "logs flush" writes the ring to dmesg.log now ("logs: flush
    <ret>"); "logs crash" stores to an unmapped address, a data abort: the panic, the crash report
-   and the stop; "logs assert" fails an assertion in a task of its own while the log is held with
+   and the stop; "logs align" the same by an unaligned load; "logs assert" fails an assertion in a task of its own while the log is held with
    more than a batch pending, so that only the report itself wakes the writer, and ends the hold
-   with "logs: assert <ret>" (debug images only). */
-#ifdef FW89_DEBUG
+   with "logs: assert <ret>" (application images only). */
+#ifdef FW89_DIAGNOSTICS
 static int asserting(int argc, char *argv[]) {
 	(void)argc;
 	(void)argv;
@@ -247,12 +280,23 @@ int logs_cmd(int argc, char *argv[]) {
 		printf("logs: flush %d\n", platform_log_flush());
 		return 0;
 	}
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	if (!strcmp(what, "crash")) {
 		printf("logs: crash\n");
 		fflush(stdout);
 		usleep(100000);
 		*(volatile uint32_t *)0x30000000u = 0xDEAD;
+		return 0;
+	}
+	if (!strcmp(what, "align")) {
+		uint32_t words[2] = {0x11223344, 0x55667788};
+		volatile uintptr_t at = (uintptr_t)words + 1;
+		printf("logs: crash by an unaligned load\n");
+		fflush(stdout);
+		usleep(100000);
+		uint32_t got;
+		__asm__ volatile("ldr %0, [%1]" : "=r"(got) : "r"(at) : "memory");
+		printf("logs: no crash, loaded %08lx\n", (unsigned long)got);
 		return 0;
 	}
 	if (!strcmp(what, "assert")) {
@@ -266,7 +310,7 @@ int logs_cmd(int argc, char *argv[]) {
 		return 0;
 	}
 #endif
-	printf("logs: usage: logs flush|crash|assert\n");
+	printf("logs: usage: logs flush|crash|align|assert\n");
 	return -EINVAL;
 }
 
@@ -317,6 +361,13 @@ int wdt_hang_cmd(int argc, char *argv[]) {
 	return id < 0 ? id : 0;
 }
 
+int hang_cmd(int argc, char *argv[]) {
+	int ret = argc >= 2 ? platform_hang_test(argv[1]) : -EINVAL;
+
+	printf("hang: %s %d\n", argc >= 2 ? argv[1] : PLATFORM_HANG_TESTS, ret);
+	return ret;
+}
+
 int wdt_cmd(int argc, char *argv[]) {
 	if (argc >= 2 && !strcmp(argv[1], "reset")) {
 		watchdog_reset_longest();
@@ -334,7 +385,7 @@ int wdt_cmd(int argc, char *argv[]) {
 }
 
 static int powerd_call(uint16_t type, int32_t id, int32_t value, struct bus_msg *reply) {
-	struct bus *b = bus_open(BUS_EP_TEST2, 0);
+	struct bus *b = bus_open(BUS_EP_TEST1, 0); /* TEST2 stays open after `fw89 audio` */
 	if (!b)
 		return -errno;
 	struct powerd_req req = {.id = id, .value = value};
@@ -362,7 +413,9 @@ static int powerd_status_cmd(void) {
 	printf("powerd: status mode=%s start=%s mv=%u raw=%u percent=%u capacity=%u charger=%s "
 	       "alert=%s screen=%s level=%u brightness=%u backlight=%u autolock=%u inhibit=%u "
 	       "offset=%d load=%u charge=%s reason=%s\n",
-	        s.mode == POWERD_MODE_CHARGE ? "charge" : "normal",
+	        s.mode == POWERD_MODE_CHARGE  ? "charge"
+	        : s.mode == POWERD_MODE_ALARM ? "alarm"
+	                                      : "normal",
 	        power_start_name((enum power_start)s.start), s.battery.mv, s.battery.raw_mv,
 	        s.battery.percent, s.battery.capacity,
 	        power_charger_name((enum power_charger)s.battery.charger),
@@ -422,7 +475,16 @@ int powerd_cmd(int argc, char *argv[]) {
 		return cpuload();
 	if (!strcmp(what, "charge-log"))
 		return charge_log_cmd();
-	if (!strcmp(what, "fake-mv") && argc >= 3) {
+	if (!strcmp(what, "vibrate") && argc == 4) {
+		char *end;
+		/* A strength, or a pattern's number + 512 (POWERD_VIBRATE_PATTERN). */
+		long strength = strtol(argv[2], &end, 0);
+		if (!*argv[2] || *end || strength < 0 || strength > 1023)
+			return -EINVAL;
+		long ms = strtol(argv[3], &end, 10);
+		if (*argv[3] && !*end && ms >= 0 && ms <= INT32_MAX)
+			ret = powerd_call(POWERD_REQ_VIBRATE, strength, ms, &reply);
+	} else if (!strcmp(what, "fake-mv") && argc >= 3) {
 		int32_t mv = strcmp(argv[2], "off") ? (int32_t)strtol(argv[2], NULL, 0) : 0;
 		ret = powerd_call(POWERD_REQ_FAKE, POWERD_FAKE_MV, mv, &reply);
 	} else if (!strcmp(what, "fake-charger") && argc >= 3) {
@@ -442,14 +504,14 @@ int powerd_cmd(int argc, char *argv[]) {
 		ret = powerd_call(
 		        POWERD_REQ_FAKE, POWERD_FAKE_EVENTS, (int32_t)strtol(argv[2], NULL, 0), &reply);
 	} else if (!strcmp(what, "set") && argc >= 4) {
-		static const char *const names[] = {"", "brightness", "backlight", "autolock"};
-		for (int i = 1; i < 4; i++)
+		static const char *const names[] = {"", "brightness", "backlight", "autolock", "erase-suspend"};
+		for (int i = 1; i < 5; i++)
 			if (!strcmp(argv[2], names[i]))
 				ret = powerd_call(POWERD_REQ_SET, i, (int32_t)strtol(argv[3], NULL, 0), &reply);
 	} else {
-		printf("powerd: usage: fw89 powerd status | fake-mv MV|off | "
+		printf("powerd: usage: fw89 powerd status | vibrate STRENGTH MS | fake-mv MV|off | "
 		       "fake-charger none|charger|usb|off | fake-temp DK|fail|off | fake-events BITS | "
-		       "set brightness|backlight|autolock N | load | "
+		       "set brightness|backlight|autolock|erase-suspend N | load | "
 		       "charge-log\n");
 		return -EINVAL;
 	}

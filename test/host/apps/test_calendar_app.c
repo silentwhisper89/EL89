@@ -7,7 +7,21 @@
  */
 #include "sdk_stand_in_edit.h"
 
+static int reads_until_error = -1;
+
+static ssize_t calendar_read(int fd, void *buf, size_t size) {
+	if (reads_until_error == 0) {
+		errno = EIO;
+		return -1;
+	}
+	if (reads_until_error > 0)
+		reads_until_error--;
+	return read(fd, buf, size);
+}
+
+#define read calendar_read
 #include "calendar.c"
+#undef read
 
 void fw89_now(struct fw89_datetime *t) {
 	*t = (struct fw89_datetime){.year = 2026, .mon = 12, .mday = 22};
@@ -48,6 +62,41 @@ void fw89_el_set_color(fw89_screen *s, fw89_el el, int color) {
 	(void)s, (void)el, (void)color;
 }
 
+static struct fw89_reminder reminders[LIMIT];
+static unsigned reminders_n;
+
+int fw89_reminders_set(const struct fw89_reminder *list, unsigned n) {
+	memcpy(reminders, list, n * sizeof(*list));
+	reminders_n = n;
+	return 0;
+}
+
+int fw89_contact_born(unsigned month, unsigned d, uint32_t *ids, unsigned max) {
+	static const struct {
+		unsigned month, day;
+		uint32_t id;
+	} contacts[] = {{12, 24, 7}, {2, 28, 8}, {2, 29, 9}};
+	for (size_t i = 0; i < sizeof(contacts) / sizeof(*contacts); i++)
+		if (contacts[i].month == month && contacts[i].day == d) {
+			if (max)
+				ids[0] = contacts[i].id;
+			return 1;
+		}
+	return 0;
+}
+
+int fw89_contact_get(uint32_t id, struct fw89_contact *c) {
+	CHECK(id == 7);
+	strcpy(c->name, "Ann");
+	return 0;
+}
+
+static char started[40];
+int fw89_app_start(const char *id, const char *arg) {
+	snprintf(started, sizeof(started), "%s %s", id, arg);
+	return 0;
+}
+
 static char file[200], old[220];
 
 /* Opens the app on n bytes of ev; the events it shows, or its error. */
@@ -69,7 +118,7 @@ int main(int argc, char **argv) {
 	char cmd[300];
 	snprintf(cmd, sizeof(cmd), "rm -rf '%s' && mkdir -p '%s'", work, work);
 	CHECK(system(cmd) == 0);
-	snprintf(file, sizeof(file), "%s/calendar.events-v1", work);
+	snprintf(file, sizeof(file), "%s/calendar.events-v2", work);
 
 	static struct event ev[LIMIT + 1], got[LIMIT + 1];
 	for (unsigned i = 0; i <= LIMIT; i++) {
@@ -78,6 +127,85 @@ int main(int argc, char **argv) {
 	}
 	bool told;
 	CHECK(open_with(ev, 3 * sizeof(*ev), &told) == 3 && !told);
+
+	/* Each event with a reminder is told to the phone, in its days. */
+	CHECK(reminders_n == 3 && reminders[1].day == 40001 - 25567 && reminders[1].minute == -1 &&
+	        reminders[1].before == 0 && !strcmp(reminders[1].text, "event 1"));
+	CHECK(create(&the_app) == 0);
+	draft = events[1];
+	draft.remind = -1;
+	selected = 1;
+	CHECK(store(false) && reminders_n == 2 && !strcmp(reminders[1].text, "event 2"));
+	fw89_screen_pop(the_app.top);
+
+	/* The file of an FW89 without reminders: its events get a new one's, and it stays. */
+	char v1[220], three[3 * EVENT_V1];
+	snprintf(v1, sizeof(v1), "%s/calendar.events-v1", work);
+	for (int i = 0; i < 3; i++)
+		memcpy(three + i * EVENT_V1, &ev[i], EVENT_V1);
+	unlink(file);
+	write_all(v1, three, sizeof(three));
+	/* A failed read leaves the migration to be retried from the original file. */
+	reads_until_error = 1;
+	CHECK(create(&the_app) == -EIO && count == 0 && !the_app.top);
+	reads_until_error = -1;
+	CHECK(access(file, F_OK) == -1 && errno == ENOENT);
+	CHECK(read_all(v1, got, sizeof(got)) == sizeof(three) && !memcmp(got, three, sizeof(three)));
+	if (the_app.top)
+		fw89_screen_pop(the_app.top);
+	CHECK(create(&the_app) == 0 && count == 3 && events[2].remind == REMIND && reminders_n == 3);
+	CHECK(!strcmp(events[2].title, "event 2") && read_all(v1, got, sizeof(got)) == sizeof(three));
+	CHECK(read_all(file, got, sizeof(got)) == 3 * sizeof(*ev));
+	fw89_screen_pop(the_app.top);
+	/* A partial record at EOF still lets the whole records migrate. */
+	unlink(file);
+	write_all(v1, three, 2 * EVENT_V1 + 7);
+	CHECK(create(&the_app) == 0 && count == 2 && !strcmp(events[1].title, "event 1"));
+	CHECK(read_all(file, got, sizeof(got)) == 2 * sizeof(*ev));
+	fw89_screen_pop(the_app.top);
+	unlink(v1);
+
+	/* Full: the past events are offered, and deleted only when the user agrees; one that repeats stays. */
+	const int now = today();
+	static struct event all[LIMIT];
+	for (unsigned i = 0; i < LIMIT; i++)
+		all[i] = (struct event){.day = i < 10 ? now - 1 - (int)i : now + (int)i - 10, .minute = -1, .remind = -1,
+		        .repeat = i == 3 ? YEARLY : ONCE, .title = "x"};
+	write_all(file, all, LIMIT * sizeof(*ev));
+	CHECK(create(&the_app) == 0 && count == LIMIT);
+	fw89_screen *before = the_app.top;
+	dialog_title = NULL;
+	edit(the_app.top, count);
+	CHECK(dialog_title && count == LIMIT && the_app.top == before);
+	make_room(the_app.top, false);
+	CHECK(count == LIMIT && the_app.top == before);
+	make_room(the_app.top, true);
+	CHECK(count == LIMIT - 9 && read_all(file, got, sizeof(got)) == (LIMIT - 9) * sizeof(*ev));
+	for (unsigned i = 0; i < count; i++)
+		CHECK(events[i].day >= now || events[i].repeat == YEARLY);
+	CHECK(the_app.top != before && selected == count); /* the new event's form */
+	while (the_app.top)
+		fw89_screen_pop(the_app.top);
+
+	/* A birthday counts and comes first in its day. */
+	day = pim_date(2026, 12, 24);
+	CHECK(birthdays(day, NULL, 0) == 1 && birthdays(day + 1, NULL, 0) == 0);
+	int feb28 = pim_date(2026, 2, 28);
+	uint32_t ids[2] = {0};
+	CHECK(birthdays(feb28, NULL, 0) == 2);
+	CHECK(birthdays(feb28, ids, 1) == 2 && ids[0] == 8 && ids[1] == 0);
+	CHECK(birthdays(feb28, ids, 2) == 2 && ids[0] == 8 && ids[1] == 9);
+	CHECK(birthdays(pim_date(2028, 2, 28), NULL, 0) == 1);
+	CHECK(birthdays(pim_date(2028, 2, 29), NULL, 0) == 1);
+	CHECK(create(&the_app) == 0);
+	day = pim_date(2026, 12, 24);
+	fw89_screen *list = fw89_screen_push(&the_app, &agenda, NULL);
+	agenda.build(list);
+	CHECK(born_n == 1 && !strcmp(born[0].name, "Ann"));
+	choose(list, 0);
+	CHECK(!strcmp(started, "contacts show:7"));
+	while (the_app.top)
+		fw89_screen_pop(the_app.top);
 
 	/* One bad event of three. */
 	ev[1].minute = 5000;
@@ -100,6 +228,37 @@ int main(int argc, char **argv) {
 	}
 	CHECK(create(&the_app) == 0 && count == 0);
 	fw89_screen_pop(the_app.top);
+
+	/* A power cut between the two last steps of a save leaves only the .tmp: it is the calendar. */
+	snprintf(old, sizeof(old), "%s.tmp", file);
+	unlink(file);
+	write_all(old, ev, 3 * sizeof(*ev));
+	dialog_title = NULL;
+	CHECK(create(&the_app) == 0 && count == 3 && !dialog_title);
+	fw89_screen_pop(the_app.top);
+	CHECK(access(old, F_OK) && read_all(file, got, sizeof(got)) == 3 * sizeof(*ev));
+	/* One that was cut itself was the first save: there was no calendar yet. */
+	unlink(file);
+	write_all(old, ev, sizeof(*ev) + 7);
+	CHECK(create(&the_app) == 0 && count == 0 && !dialog_title);
+	fw89_screen_pop(the_app.top);
+	CHECK(access(old, F_OK) && access(file, F_OK));
+
+	/* A title's counter counts what its limit does: bytes. */
+	unsigned used, limit;
+	CHECK(create(&the_app) == 0);
+	edit(the_app.top, 0);
+	change(the_app.top, 0);
+	CHECK(editor_count && editor_count("\u0416\u0416", &used, &limit) == 0);
+	CHECK(used == 4 && limit == sizeof(draft.title) - 1);
+	char title[sizeof(draft.title) + 1];
+	memset(title, 'x', sizeof(title));
+	title[sizeof(title) - 1] = 0;
+	CHECK(editor_count(title, &used, &limit) == -E2BIG && !editor_save(title));
+	title[limit] = 0;
+	CHECK(editor_count(title, &used, &limit) == 0 && editor_save(title));
+	while (the_app.top)
+		fw89_screen_pop(the_app.top);
 
 	printf("test_calendar_app: %s\n", failures ? "FAIL" : "OK");
 	return failures ? 1 : 0;

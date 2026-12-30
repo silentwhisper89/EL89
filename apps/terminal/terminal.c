@@ -37,7 +37,7 @@ struct session {
 /* The terminal screen, for Files' "run:" and the debug command; the sessions whose
    screen went while their program was still stopping. */
 static fw89_screen *term_screen;
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 static bool mirror;
 #endif
 static struct session *orphans;
@@ -52,16 +52,16 @@ static const struct command {
         CMD(mkdir, 1, 1, "dir"), CMD(rmdir, 1, 1, "dir"), CMD(rm, 1, 1, "file"),
         CMD(echo, 0, ARGS - 1, "[text ...]"), CMD(date, 0, 0, ""), CMD(uptime, 0, 0, ""),
         CMD(ps, 0, 0, ""), CMD(free, 0, 0, ""), CMD(battery, 0, 0, ""), CMD(sys, 0, 0, ""),
-        CMD(apps, 0, 0, ""), CMD(open, 1, 2, "id [arg]"), CMD(packages, 0, 0, ""),
-        CMD(install, 1, 1, "file"), CMD(uninstall, 1, 1, "name"), CMD(play, 0, 1, "[file]"),
+        CMD(apps, 0, 0, ""), CMD(open, 1, 2, "id [arg]"), CMD(packages, 0, 0, ""), CMD(load, 1, 2, "file [name]"),
+        CMD(install, 1, 1, "file"), CMD(uninstall, 1, 2, "[-a] name"), CMD(play, 0, 1, "[file]"),
         CMD(pause, 0, 0, ""), CMD(stop, 0, 0, ""), CMD(next, 0, 0, ""), CMD(prev, 0, 0, ""),
         CMD(now, 0, 0, ""), CMD(vol, 0, 1, "[0-15]"), CMD(clear, 0, 0, ""), CMD(exit, 0, 0, ""),
         CMD(fw89, 0, ARGS - 1, "[command ...]"), {0}};
 
-/* In debug builds, "fw89 terminal mirror" copies the output to the console for the tests. */
+/* In application builds, "fw89 terminal mirror" copies the output to the console for the tests. */
 static void out(fw89_screen *s, const char *text) {
 	fw89_term_print(s, text);
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 	for (const char *line = text; mirror && *line;) {
 		size_t n = strcspn(line, "\n");
 		printf("terminal| %.*s\n", (int)n, line);
@@ -164,7 +164,7 @@ static int files(fw89_screen *s, const char *cmd, const char *arg) {
 		if (!strcmp(cmd, "cd"))
 			strcpy(t->cwd, p);
 		else if (root)
-			out(s, fw89_store_available() ? "data/\ncard/\napp/\n" : "data/\ncard/\n");
+			out(s, fw89_store_available() || fw89_store_count() > 0 ? "data/\napp/\ncard/\n" : "data/\ncard/\n");
 		else {
 			struct dirent *e;
 			unsigned count = 0;
@@ -206,13 +206,13 @@ static int files(fw89_screen *s, const char *cmd, const char *arg) {
 	}
 	if (!strcmp(cmd, "rm"))
 		return unlink(p) < 0 ? -errno : 0;
-	if (!strcmp(cmd, "play"))
-		return fw89_media_play_file(p);
 	struct stat st;
 	if (stat(p, &st) < 0)
 		return -errno;
 	if (!S_ISREG(st.st_mode))
 		return -EISDIR;
+	if (!strcmp(cmd, "play"))
+		return fw89_media_play_file(p);
 	int fd = open(p, O_RDONLY);
 	if (fd < 0)
 		return -errno;
@@ -267,16 +267,20 @@ static void packages(fw89_screen *s) {
 	static const char *const kinds[] = {"?", "program", "app", "library", "files"};
 	static const char *const states[] = {"", " (waiting for %s)", " (needs rebuild: %s)", " (relink)"};
 	struct fw89_store_item it;
-	if (!fw89_store_available()) {
+	bool area = fw89_store_available();
+	if (!area && fw89_store_count() <= 0) {
 		print(s, "%s\n", fw89_tr("store.no_area"));
 		return;
 	}
 	for (int i = 0; fw89_store_item(i, &it) == 0; i++) {
 		char state[64];
 		snprintf(state, sizeof(state), states[it.state & 3], it.missing);
-		print(s, "%s %s %s%s%s\n", it.name, it.kind == FW89_STORE_FILES ? "" : it.version,
-		        kinds[it.kind >= 1 && it.kind <= 4 ? it.kind : 0], state, it.open ? " *" : "");
+		print(s, "%s %s %s%s%s%s\n", it.name, it.kind == FW89_STORE_FILES ? "" : it.version,
+		        kinds[it.kind >= 1 && it.kind <= 4 ? it.kind : 0], it.memory ? " (in memory)" : "",
+		        state, it.open ? " *" : "");
 	}
+	if (!area)
+		return;
 	uint32_t free_bytes, total;
 	fw89_store_space(&free_bytes, &total);
 	print(s, "%lu / %lu KiB\n", (unsigned long)(free_bytes / 1024), (unsigned long)(total / 1024));
@@ -284,10 +288,16 @@ static void packages(fw89_screen *s) {
 
 /* --- Store jobs -------------------------------------------------------------------------------- */
 
+static const char *job_text(int kind) {
+	return kind == FW89_STORE_JOB_INSTALL ? TR("installing")
+	     : kind == FW89_STORE_JOB_RUN     ? TR("loading")
+	                                      : TR("uninstalling");
+}
+
 static void poll_job(void *ctx) {
 	fw89_screen *s = ctx;
 	struct session *t = fw89_screen_ctx(s);
-	const char *what = t->job_kind == FW89_STORE_JOB_INSTALL ? TR("installing") : TR("uninstalling");
+	const char *what = job_text(t->job_kind);
 	char name[48], why[160] = "";
 	unsigned pct = 0;
 	const char *step = "";
@@ -323,14 +333,13 @@ static int start_job(fw89_screen *s, int kind, const char *arg) {
 		return 0;
 	}
 	char name[48];
-	unsigned pct;
+	unsigned pct = 0;
 	const char *step = "";
 	fw89_store_job_get(name, sizeof(name), &pct, &step);
 	t->job = poll;
 	t->job_kind = kind;
 	t->job_shown = 0;
-	print(s, "%s %s: 0%%\n", kind == FW89_STORE_JOB_INSTALL ? TR("installing") : TR("uninstalling"),
-	        name);
+	print(s, "%s %s: %u%%\n", job_text(kind), name, pct);
 	return 0;
 }
 
@@ -380,7 +389,10 @@ static int run(fw89_screen *s, const char *cmd, int n, char **args) {
 	} else if (!strcmp(cmd, "battery")) {
 		struct fw89_status st;
 		fw89_status_get(&st);
-		print(s, "%u%% %u mV %s\n", st.battery, st.battery_mv, st.charging ? TR("charging") : "");
+		if (st.battery == FW89_BATTERY_UNKNOWN)
+			print(s, "%s\n", fw89_tr("settings.unknown"));
+		else
+			print(s, "%u%% %u mV %s\n", st.battery, st.battery_mv, st.charging ? TR("charging") : "");
 	} else if (!strcmp(cmd, "sys")) {
 		struct fw89_device dev;
 		fw89_device_info(&dev);
@@ -404,14 +416,34 @@ static int run(fw89_screen *s, const char *cmd, int n, char **args) {
 		return fw89_app_start(arg, n == 2 ? args[1] : NULL);
 	else if (!strcmp(cmd, "packages"))
 		packages(s);
-	else if (!strcmp(cmd, "install") || !strcmp(cmd, "uninstall")) {
-		if (cmd[0] == 'i') {
-			int rc = resolve(t, arg);
-			if (rc < 0)
-				return rc;
+	else if (!strcmp(cmd, "install") || !strcmp(cmd, "load")) {
+		int rc = resolve(t, arg);
+		if (rc < 0)
+			return rc;
+		struct fw89_store_member *m = NULL;
+		int members = cmd[0] == 'l' ? fw89_store_members(t->path, &m) : 0;
+		for (int i = 0; n < 2 && i < members; i++)
+			print(s, "load %s %s\n", arg, m[i].name);
+		free(m);
+		if (n < 2 && members > 0)
+			return 0;
+		if (n == 2) {
+			size_t used = strlen(t->path);
+			snprintf(t->path + used, sizeof(t->path) - used, "\n%s", args[1]);
 		}
-		return start_job(s, cmd[0] == 'i' ? FW89_STORE_JOB_INSTALL : FW89_STORE_JOB_UNINSTALL,
-		        cmd[0] == 'i' ? t->path : arg);
+		return start_job(s, cmd[0] == 'i' ? FW89_STORE_JOB_INSTALL : FW89_STORE_JOB_RUN, t->path);
+	} else if (!strcmp(cmd, "uninstall")) {
+		/* "uninstall -a NAME": with what uses it. */
+		bool all = n == 2 && !strcmp(arg, "-a");
+		const char *name = all ? args[1] : arg;
+		char users[200], line[280];
+		if (!all && fw89_store_users(name, users, sizeof(users))) {
+			fw89_store_uninstall_text(name, line, sizeof(line));
+			line[strcspn(line, "\n")] = 0;
+			print(s, "%s\nuninstall -a %s\n", line, name);
+			return 0;
+		}
+		return start_job(s, all ? FW89_STORE_JOB_UNINSTALL_USERS : FW89_STORE_JOB_UNINSTALL, name);
 	}
 	else if (!strcmp(cmd, "vol")) {
 		if (n) {
@@ -476,8 +508,10 @@ static void end_program(fw89_screen *s, int status) {
 			snprintf(at, sizeof(line) - (size_t)(at - line), "%s", rest);
 		}
 		char *name = strstr(line, "{name}");
-		if (name)
-			memmove(name, name + 6, strlen(name + 6) + 1);
+		if (name) {
+			const char *after = name + 6 + (name[6] == ' ');
+			memmove(name, after, strlen(after) + 1);
+		}
 		print(s, "%s\n", line);
 	}
 	fw89_screen_rebuild(s);
@@ -557,7 +591,8 @@ static bool installed(const char *name) {
 
 static bool is_program(const char *name) {
 	size_t n = strlen(name);
-	return strchr(name, '/') || (n > 4 && !strcmp(name + n - 4, ".elf"));
+	return strchr(name, '/') || (n > 4 && !strcmp(name + n - 4, ".elf")) ||
+	       (n > 3 && !strcmp(name + n - 3, ".so"));
 }
 
 static void ctrl_c(fw89_screen *s) {
@@ -815,7 +850,7 @@ static void open_arg(fw89_app *app, const char *arg) {
 	run_program(term_screen, 1, argv);
 }
 
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
 /* "fw89 terminal mirror|type WORDS...|ctrl-c" for the emulator tests (test/emu/programs_test.py). */
 static int command(fw89_app *app, int argc, char *argv[]) {
 	(void)app;
@@ -850,7 +885,7 @@ const struct fw89_app_def fw89_app_terminal = {.id = "terminal",
         .icon = FW89_ICON_CARET_RIGHT,
         .create = create,
         .open = open_arg,
-#ifdef FW89_DEBUG
+#ifdef FW89_DIAGNOSTICS
         .command = command,
 #endif
 };

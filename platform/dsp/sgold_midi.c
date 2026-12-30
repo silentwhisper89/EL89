@@ -21,9 +21,11 @@
 #include <platform/dsp.h>
 #include <platform/sgold_ima.h>
 
+#include "dsp_internal.h"
 #include "sgold_internal.h"
 
-#define RING             4u
+/* 160 ms: a stop plays out what is queued, so a longer ring would be heard after a pause. */
+#define RING             8u
 #define FRAME            DSP_MIDI_FRAME_WORDS
 #define LANE_WORDS       64u
 #define LANE_EMPTY       0xC4CCu
@@ -37,7 +39,7 @@
 #define CHUNK_SPIN_US    5000u
 #define CHUNK_TIMEOUT_US 1000000u
 #define OFF_FRAMES       5u
-#define GAIN_UNITY       0x4000u /* command 28's first word while the stock plays */
+#define GAIN_UNITY       32768u /* Q15 */
 
 /* The SGOLD bank (doc/hw/sgold-s66-dsp.md "Stock MIDI"): the same bytes in every SGOLD stock. */
 #define TABLE_WORDS  0xD0Eu
@@ -63,7 +65,10 @@ static struct {
 	hal_sem_t free;
 	hal_sem_t drained;
 	volatile unsigned int off_left; /* voices-off frames still to go out */
+	volatile unsigned int missed; /* requests that found no frame */
 	uint16_t gain;
+	enum audio_output output;
+	uint32_t restarts; /* dsp_restart_count() at the start */
 	int bank_err; /* 1: not looked for yet */
 	struct dsp_midi_bank bank;
 } midi = {.bank_err = 1, .gain = GAIN_UNITY};
@@ -126,6 +131,7 @@ void sgold_midi_request(void) {
 		if (midi.off_left && --midi.off_left == 0)
 			hal_sem_post(&midi.drained);
 	} else {
+		midi.missed++;
 		for (unsigned int k = 0; k < FRAME / LANE_WORDS; k++)
 			hal_dsp_shared_set(SHARED_FRAME + k * LANE_WORDS, LANE_EMPTY);
 	}
@@ -133,8 +139,12 @@ void sgold_midi_request(void) {
 }
 
 static int queue_frame(const uint16_t *frame) {
-	if (!hal_sem_timedwait(&midi.free, WRITE_TIMEOUT))
+	if (midi.restarts != dsp_restart_count())
+		return -EIO; /* the synth went with the DSP's restart: audiod starts it again */
+	if (!hal_sem_timedwait(&midi.free, WRITE_TIMEOUT)) {
+		dsp_check();
 		return -ETIMEDOUT;
+	}
 	memcpy(midi.ring[midi.fill], frame, sizeof(midi.ring[0]));
 	midi.full[midi.fill] = true;
 	midi.fill = (midi.fill + 1) % RING;
@@ -192,7 +202,12 @@ static int download(void) {
 }
 
 static int gain_locked(void) {
-	return sgold_transfer(SGOLD_PIPE_CONFIG, (const uint16_t[]){0x28, midi.gain, 0, 5, 5}, 5);
+	uint16_t w[5] = {0x28, fw89_board()->speaker_level, 0, 5, 5};
+
+	if (midi.output == AUDIO_HEADSET)
+		memcpy(w, sgold_route_level, sizeof(w));
+	w[1] = (uint16_t)(((uint32_t)midi.gain * w[1] + 16384) >> 15);
+	return sgold_transfer(SGOLD_PIPE_CONFIG, w, 5);
 }
 
 /* Back to idle after a failed start or at the stop: the PCM player's stop. */
@@ -201,10 +216,10 @@ static int close_output(void) {
 	midi.started = false;
 	hal_dsp_flags_clear(MIDI_FLAG);
 	int ret = sgold_audio_clock(SGOLD_PIPE_OUTPUT, false, true);
-	int idle = sgold_audio_idle();
-	bool muted = hal_s66_speaker(false);
+	int closed = sgold_output_close();
 
-	return ret < 0 ? ret : idle < 0 ? idle : muted ? 0 : -EIO;
+	dsp_power_release();
+	return ret < 0 ? ret : closed;
 }
 
 static int start_locked(const uint16_t *frame) {
@@ -217,16 +232,18 @@ static int start_locked(const uint16_t *frame) {
 	memset((void *)midi.full, 0, sizeof(midi.full));
 	midi.fill = midi.play = 0;
 	midi.off_left = 0;
+	midi.missed = 0;
 	hal_sem_destroy(&midi.free);
 	hal_sem_destroy(&midi.drained);
 	hal_sem_init(&midi.free, RING);
 	hal_sem_init(&midi.drained, 0);
-	if ((ret = sgold_audio_irq(false)) < 0)
+	if ((ret = dsp_power_hold()) < 0)
 		return ret;
 	midi.running = true;
-	ret = sgold_audio_setup(true);
-	if (ret == 0 && !hal_s66_speaker_rate(true, true))
-		ret = -EIO;
+	midi.restarts = dsp_restart_count();
+	ret = sgold_audio_irq(false);
+	if (ret == 0)
+		ret = sgold_output_open(true);
 	if (ret == 0)
 		ret = sgold_audio_irq(true);
 	if (ret == 0)
@@ -251,7 +268,7 @@ static int stop_locked(void) {
 
 	if (!midi.running)
 		return 0;
-	if (midi.started) {
+	if (midi.started && midi.restarts == dsp_restart_count()) {
 		/* Let what's queued play, then the stock's five voices-off frames (S66 A0ABA444). */
 		memset(off, 0, sizeof(off));
 		for (unsigned int k = 0; k <= 38; k++)
@@ -259,7 +276,7 @@ static int stop_locked(void) {
 		off[78] = 0xA0A0u;
 		off[2 * LANE_WORDS] = LANE_EMPTY;
 		off[3 * LANE_WORDS] = LANE_EMPTY;
-		unsigned int queued = 0;
+		unsigned int queued = 0, missed = midi.missed;
 		hal_irqstate_t state = hal_irq_save();
 
 		for (unsigned int i = 0; i < RING; i++)
@@ -271,6 +288,8 @@ static int stop_locked(void) {
 				break;
 		if (!hal_sem_timedwait(&midi.drained, WRITE_TIMEOUT))
 			hal_log(HAL_LOG_WARN, "dsp: no MIDI requests while stopping");
+		if (missed)
+			hal_log(HAL_LOG_WARN, "dsp: MIDI was late for %u frames of 20 ms", missed);
 	}
 	int ret = close_output();
 
@@ -303,9 +322,8 @@ int dsp_midi_start(enum audio_output output, unsigned int volume, const uint16_t
 	int ret;
 
 	(void)volume;
-	if (output != AUDIO_SPEAKER)
-		return -ENOTSUP;
 	midi_init();
+	midi.output = output;
 	if ((ret = dsp_midi_bank(&bank)) < 0)
 		return ret;
 	LOCKED(start_locked(frame));
@@ -315,15 +333,23 @@ int dsp_midi_write(const uint16_t *frame) {
 	LOCKED(!midi.running || !midi.started ? -EINVAL : queue_frame(frame));
 }
 
-/* The speaker route has no volume steps: audiod's level comes as a gain. */
+/* The output's steps are sgold_audio_step()'s; the rest of audiod's level comes as a gain. */
 int dsp_midi_volume(unsigned int step) {
 	(void)step;
 	return 0;
 }
 
 int sgold_midi_gain(uint16_t gain_q15) {
-	LOCKED((midi.gain = (uint16_t)(((uint32_t)gain_q15 * GAIN_UNITY + 16384) >> 15),
+	LOCKED((midi.gain = gain_q15,
 	        midi.running && midi.started ? gain_locked() : 0));
+}
+
+void sgold_midi_regain(void) {
+	midi_init();
+	hal_mutex_lock(&midi.lock);
+	if (midi.running && midi.started && midi.gain != GAIN_UNITY)
+		gain_locked();
+	hal_mutex_unlock(&midi.lock);
 }
 
 int dsp_midi_stop(void) {

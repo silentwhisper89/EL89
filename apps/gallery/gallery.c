@@ -263,15 +263,24 @@ static void draw(int x, int y, unsigned i) {
 static void build(fw89_screen *s) {
 	fw89_title(s, fw89_tr(labels[g.album]));
 	fw89_softkeys(s, fw89_tr("ui.options"), FW89_ICON_NONE, fw89_tr("ui.back"));
+	/* The name below the pictures takes a caption's line, and a gap where there is room. */
+	bool square = fw89_ui_square();
+	int name = square ? 12 : 20;
+	if (square)
+		fw89_screen_style(s, FW89_SCREEN_NO_PAD);
 	if (!g.grid) {
 		int w, h;
 		fw89_panel_area(s, &w, &h);
-		g.cell = (w < h - 20 ? w : h - 20) / 3;
+		g.cell = (w < h - name ? w : h - name) / 3;
 		if (g.cell > 8)
 			g.grid = fw89_surface_new(w, g.cell * 3);
 	}
 	if (!g.grid || g.failed) {
 		fw89_empty(s, FW89_ICON_WARNING, fw89_tr("gallery.error"), NULL);
+		return;
+	}
+	if (!g.scan && !g.count && !g.mounted) {
+		fw89_empty(s, FW89_ICON_SIM_CARD, fw89_tr("files.no_card"), fw89_tr("files.no_card_hint"));
 		return;
 	}
 	if (g.scan || !g.count) {
@@ -286,10 +295,10 @@ static void build(fw89_screen *s) {
 	fw89_surface_fill(g.grid, 0, 0, g.grid->w, g.grid->h, fw89_rgb565(FW89_C_BG));
 	for (unsigned i = 0; i < PAGE && g.page + i < g.count; i++)
 		draw((g.grid->w - 3 * g.cell) / 2 + (int)(i % 3) * g.cell, (int)(i / 3) * g.cell, i);
-	fw89_el root = fw89_panel(s, FW89_GAP_XS);
+	fw89_el root = fw89_panel(s, square ? FW89_GAP_0 : FW89_GAP_XS);
 	fw89_el_image(s, root, FW89_EL_CENTER, g.grid->px, g.grid->w, g.grid->h, g.grid->stride);
-	fw89_el_text(s, root, FW89_EL_FILL, FW89_TEXT_CAPTION, FW89_C_TEXT,
-	        fw89_path_name(g.items[g.at].path));
+	fw89_el_text(s, root, FW89_EL_FILL | (square ? FW89_EL_CENTER : 0), FW89_TEXT_CAPTION,
+	        FW89_C_TEXT, fw89_path_name(g.items[g.at].path));
 }
 
 static void stop(void) {
@@ -321,6 +330,22 @@ static void card_changed(const struct fw89_event *ev, void *ctx) {
 		choose(g.screen, REFRESH);
 }
 
+/* Pictures gets the album, so that it goes through it in the same order. */
+static int show(void) {
+	size_t len = 32, at;
+	for (unsigned i = 0; i < g.count; i++)
+		len += strlen(g.items[i].path) + 1;
+	char *arg = malloc(len);
+	if (!arg)
+		return fw89_app_start("pictures", g.items[g.at].path);
+	at = (size_t)snprintf(arg, len, "list:%u", g.at);
+	for (unsigned i = 0; i < g.count; i++)
+		at += (size_t)snprintf(arg + at, len - at, "\n%s", g.items[i].path);
+	int err = fw89_app_start("pictures", arg);
+	free(arg);
+	return err;
+}
+
 static bool key(fw89_screen *s, const struct fw89_key *k) {
 	if (k->type != FW89_KEY_PRESS && k->type != FW89_KEY_REPEAT)
 		return false;
@@ -334,7 +359,7 @@ static bool key(fw89_screen *s, const struct fw89_key *k) {
 	if (g.scan || !g.count || g.failed)
 		return false;
 	if (k->role == FW89_ROLE_CENTER) {
-		if (fw89_app_start("pictures", g.items[g.at].path))
+		if (show())
 			fw89_error(fw89_tr("gallery.open_failed"));
 		return true;
 	}
@@ -395,6 +420,6 @@ static int create(fw89_app *app) {
 
 const struct fw89_app_def fw89_app_gallery = {.id = "gallery",
         .name = "gallery.name",
-        .icon = FW89_ICON_FILE_IMAGE,
+        .icon = FW89_ICON_IMAGES,
         .create = create,
         .destroy = destroy};

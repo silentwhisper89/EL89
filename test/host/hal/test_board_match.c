@@ -126,7 +126,7 @@ static void test_common(void) {
 	CHECK(hal_board_match(&f, twice, 2, &n) == NULL && n == 2, "two copies: %u", n);
 }
 
-/* Matching by layout and command set, then the timings (D84 amendment 2026-12-16). */
+/* Matching by layout and command set, then the timings (D84). */
 static void test_flash(const char *name, uint8_t straps, const char *bc, uint16_t version) {
 	struct hal_boot_flash_id ws = die(0x0001, 0x227E, 25);
 	ws.device2 = 0x2230;
@@ -184,9 +184,10 @@ static void test_flash(const char *name, uint8_t straps, const char *bc, uint16_
 
 #ifdef FW89_TEST_IMAGE_SGOLD2
 static void test_sgold2_132x176(void) {
-	CHECK(FW89_IMAGE_BOARDS == 2, "two boards");
+	CHECK(FW89_IMAGE_BOARDS == 3, "three boards");
 	test_flash("s75", 0, "BC75", 0x0202);
 	test_flash("s68", 4, "BC85", 0x0300);
+	test_flash("c81", 12, "BC85", 0x0300);
 
 	/* The S75's straps with the S68's bootcore: the S68 for the bootcore, neither for both. */
 	struct hal_board_facts f = facts(st64, none, 0, "BC85", 0x0300);
@@ -199,6 +200,8 @@ static void test_sgold2_132x176(void) {
 	EXPECT(facts(die(0x0089, 0x880D, 25), die(0x0089, 0x881C, 25), 0, "BC85", 0x0202), "none");
 	EXPECT(facts(die(0x0089, 0x880D, 25), die(0x0089, 0x881C, 25), 0, "BC75", 0x0203), "none");
 	EXPECT(facts(st64, none, 4, "BC85", 0x0301), "none");
+	/* The S68 and C81 share the bootcore: the straps alone tell them apart. */
+	EXPECT(facts(st64, none, 12, "BC75", 0x0202), "none");
 	/* The EL71 isn't in this image. */
 	EXPECT(facts(st64, none, 8, "BC85", 0x0300), "none");
 }
@@ -208,8 +211,8 @@ static void test_sgold2_240x320(void) {
 	test_flash("e71", 13, "BC85", 0x0300);
 	test_flash("el71", 8, "BC85", 0x0300);
 	EXPECT(facts(st64, none, 13, "BC85", 0x0200), "none");
-	CHECK(board("e71")->slider_gpios == 0, "E71 has no slider");
-	CHECK(board("el71")->slider_gpios == 2, "EL71 has a slider");
+	CHECK(board("e71")->slider_gpios == 0 && !board("e71")->slider, "E71 has no slider");
+	CHECK(board("el71")->slider_gpios == 2 && board("el71")->slider, "EL71 has a slider");
 	/* The S68 has the EL71's flash and bootcore: its straps alone keep it out. */
 	EXPECT(facts(st64, none, 4, "BC85", 0x0300), "none");
 	EXPECT(facts(die(0x0089, 0x880D, 25), die(0x0089, 0x881C, 25), 0, "BC75", 0x0202), "none");

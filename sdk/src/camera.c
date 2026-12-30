@@ -8,7 +8,9 @@
 #include <fw89/settings.h>
 #include <fw89/system/camera.h>
 #include <platform/camera.h>
-#ifdef FW89_DIRECT_CAMERA
+#include "recording.h"
+#include <platform/fastmem.h>
+#ifdef FW89_HAS_CAMERA
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -17,10 +19,13 @@
 #include <fw89/audio.h>
 #endif
 
-_Static_assert(
-        FW89_CAMERA_WIDTH == CAMERA_WIDTH && FW89_CAMERA_HEIGHT == CAMERA_HEIGHT, "geometry");
+_Static_assert(FW89_CAMERA_VIEW_MAX == CAMERA_WIDTH, "geometry");
+_Static_assert((int)FW89_CAMERA_FLASH_OFF == (int)CAMERA_FLASH_OFF &&
+                       (int)FW89_CAMERA_FLASH_ON == (int)CAMERA_FLASH_ON &&
+                       (int)FW89_CAMERA_FLASH_AUTO == (int)CAMERA_FLASH_AUTO,
+        "flash modes");
 
-#ifdef FW89_DIRECT_CAMERA
+#ifdef FW89_HAS_CAMERA
 static int write_fd(void *ctx, const void *data, size_t n) {
 	int fd = *(int *)ctx;
 	for (const char *p = data; n;) {
@@ -59,7 +64,7 @@ struct still {
 };
 
 /* The phone, FW89's version and the time of the shot, in the time zone the phone shows
-   (D138 amended: Exif). */
+   (D138: Exif). */
 static void still_exif(struct still *s) {
 	struct fw89_device d;
 	fw89_device_info(&d);
@@ -95,27 +100,39 @@ static int encode_still(
 	free(work);
 	return ret;
 }
+
+static int tag_still(void *ctx, const uint8_t *data, size_t n) {
+	const struct still *s = ctx;
+	void *work = malloc(enc_jpeg_wrap_work());
+	int fd = s->fd,
+	    ret = !work ? -ENOMEM
+	                : enc_jpeg_tag(&s->exif, data, n, write_fd, &fd, work);
+	free(work);
+	return ret;
+}
+
+static int wrap_still(
+        void *ctx, unsigned width, unsigned height, const uint8_t *data, size_t n) {
+	const struct still *s = ctx;
+	void *work = malloc(enc_jpeg_wrap_work());
+	int fd = s->fd, ret = !work ? -ENOMEM
+	                            : enc_jpeg_wrap(width, height, s->quality, &s->exif, data, n,
+	                                      write_fd, &fd, work);
+	free(work);
+	return ret;
+}
 #endif
 
 int fw89_camera_open(void) {
-#ifdef FW89_DIRECT_CAMERA
+#ifdef FW89_HAS_CAMERA
 	return camera_open();
 #else
 	return -ENODEV;
 #endif
 }
 
-int fw89_camera_frame(uint8_t *bgr) {
-#ifdef FW89_DIRECT_CAMERA
-	return camera_frame(bgr);
-#else
-	(void)bgr;
-	return -ENODEV;
-#endif
-}
-
 int fw89_camera_close(void) {
-#ifdef FW89_DIRECT_CAMERA
+#ifdef FW89_HAS_CAMERA
 	return camera_close();
 #else
 	return -ENODEV;
@@ -123,30 +140,92 @@ int fw89_camera_close(void) {
 }
 
 int fw89_camera_size(unsigned index, unsigned *width, unsigned *height) {
-#ifdef FW89_DIRECT_CAMERA
-	if (index >= CAMERA_SIZES || !width || !height)
-		return -EINVAL;
-	*width = camera_sizes[index].width;
-	*height = camera_sizes[index].height;
-	return 0;
+#ifdef FW89_HAS_CAMERA
+	return camera_still_size(index, width, height);
 #else
 	(void)index;
+	(void)width;
+	(void)height;
+	return -ENOSYS; /* not -ENODEV: that is a phone without a camera */
+#endif
+}
+
+int fw89_camera_aim(bool video, unsigned size, unsigned zoom) {
+#ifdef FW89_HAS_CAMERA
+	unsigned w, h;
+	if (!video)
+		return camera_aim(size, zoom);
+	return fw89_camera_video_size(size, &w, &h) ? -EINVAL : camera_aim_video(w, h, zoom);
+#else
+	(void)video;
+	(void)size;
+	(void)zoom;
+	return -ENODEV;
+#endif
+}
+
+int fw89_camera_zoom(unsigned step) {
+#ifdef FW89_HAS_CAMERA
+	return camera_zoom(step);
+#else
+	return step ? -EINVAL : 10;
+#endif
+}
+
+int fw89_camera_view(uint16_t *rgb, unsigned width, unsigned height) {
+#ifdef FW89_HAS_CAMERA
+	return camera_view(rgb, width, height);
+#else
+	(void)rgb;
 	(void)width;
 	(void)height;
 	return -ENODEV;
 #endif
 }
 
-int fw89_camera_still(unsigned index, enum fw89_camera_format format, unsigned quality, int fd) {
-#ifdef FW89_DIRECT_CAMERA
-	if (format > FW89_CAMERA_BMP || quality < 1 || quality > 100)
+int fw89_camera_exposure(int level) {
+#ifdef FW89_HAS_CAMERA
+	return camera_exposure(level);
+#else
+	(void)level;
+	return -ENODEV;
+#endif
+}
+
+bool fw89_camera_has_flash(void) {
+#ifdef FW89_HAS_CAMERA
+	return camera_has_flash();
+#else
+	return false;
+#endif
+}
+
+int fw89_camera_shoot(unsigned index, unsigned zoom, enum fw89_camera_flash flash,
+        enum fw89_camera_format format, unsigned quality, int fd) {
+#ifdef FW89_HAS_CAMERA
+	if (format > FW89_CAMERA_BMP || flash > FW89_CAMERA_FLASH_AUTO || quality < 1 || quality > 100)
 		return -EINVAL;
+	if (format == FW89_CAMERA_BMP && !camera_lends_pictures())
+		return -ENOTSUP;
+	if (fd < 0)
+		return -EBADF;
 	struct still s = {.format = format, .quality = quality, .fd = fd};
-	if (format == FW89_CAMERA_JPEG)
+	if (format == FW89_CAMERA_JPEG) {
 		still_exif(&s);
-	return camera_picture(index, encode_still, &s);
+		uint8_t reciprocals[128];
+		int ret = camera_jpeg_file(index, zoom, quality, tag_still, &s);
+		if (ret != -ENOTSUP)
+			return ret;
+		enc_jpeg_reciprocals(quality, reciprocals);
+		ret = camera_jpeg(index, zoom, (enum camera_flash)flash, reciprocals, wrap_still, &s);
+		if (ret != -ENOTSUP)
+			return ret;
+	}
+	return camera_picture(index, zoom, (enum camera_flash)flash, encode_still, &s);
 #else
 	(void)index;
+	(void)zoom;
+	(void)flash;
 	(void)format;
 	(void)quality;
 	(void)fd;
@@ -155,13 +234,13 @@ int fw89_camera_still(unsigned index, enum fw89_camera_format format, unsigned q
 }
 
 void fw89_camera_abort(void) {
-#ifdef FW89_DIRECT_CAMERA
+#ifdef FW89_HAS_CAMERA
 	camera_abort();
 #endif
 }
 
 int fw89_camera_dump(unsigned index, int fd) {
-#ifdef FW89_DIRECT_CAMERA
+#ifdef FW89_HAS_CAMERA
 	return camera_dump(index, write_fd, &fd);
 #else
 	(void)index;
@@ -172,21 +251,36 @@ int fw89_camera_dump(unsigned index, int fd) {
 
 /* --- Video recording (D140) ------------------------------------------------------------------ */
 
-#ifdef FW89_DIRECT_CAMERA
+#ifdef FW89_HAS_CAMERA
 #define FRAGMENT     (128u * 1024u)
 #define SOUND_MS     3000u
 #define FRAME_US     (1000000u / FW89_RECORD_FPS)
-#define SOUND_RATE   FW89_CAPTURE_RATE
-#define SOUND_BITS   16000u
+#define SOUND_RATE   FW89_CAPTURE_RATE_WIDE
+#define SOUND_BITS   64000u
 
 /* width, height, MPEG-4 qp, Motion JPEG quality */
-static const uint16_t video_sizes[][4] = {{176, 144, 8, 80}, {320, 240, 6, 80}};
+static const struct video_size {
+	uint16_t width, height, qp, quality;
+} video_sizes[] = {{176, 144, 8, 80}, {320, 240, 6, 80}, {128, 96, 6, 80}};
+
+/* The phone's size of that number (camera_video_size). */
+static const struct video_size *video_size(unsigned index) {
+	unsigned w, h;
+	if (camera_video_size(index, &w, &h))
+		return NULL;
+	for (unsigned i = 0; i < sizeof(video_sizes) / sizeof(video_sizes[0]); i++)
+		if (video_sizes[i].width == w && video_sizes[i].height == h)
+			return &video_sizes[i];
+	return NULL;
+}
 
 static struct {
-	bool on, test, avi;
+	bool on, test, avi, kept; /* kept: a part of it is on the card for certain */
 	int fd, error, sound;
-	unsigned size;
+	const struct video_size *size;
+	unsigned zoom; /* the last picture's */
 	void *work;
+	void *fast; /* the MPEG-4 encoder's (platform/fastmem.h), NULL: none */
 	struct enc_rec *r;
 	fw89_capture *mic;
 	struct aacenc *aac;
@@ -221,10 +315,10 @@ static long aac_frame(void *ctx, const int16_t *pcm, uint8_t *out, size_t cap) {
 	return aacenc_frame(ctx, pcm, out, cap);
 }
 
-/* The sound captured since the last call. */
+/* Up to one ring's worth of sound. The microphone can still fill it as we encode. */
 static int drain_sound(void) {
 	int16_t pcm[FW89_CAPTURE_BLOCK_MAX];
-	while (rec.mic && !rec.sound) {
+	for (unsigned i = 0; i < SOUND_MS / 20 && rec.mic && !rec.sound; i++) {
 		uint64_t t;
 		long n = fw89_audio_capture_read(rec.mic, pcm, FW89_CAPTURE_BLOCK_MAX, &t, 0);
 		if (n == 0)
@@ -254,6 +348,7 @@ static int sync_fragments(void) {
 	rec.fragments = st.fragments;
 	uint64_t start = mono_us();
 	int ret = fsync(rec.fd) < 0 ? -errno : 0;
+	rec.kept |= !ret;
 	rec.t_write += mono_us() - start;
 	return ret;
 }
@@ -261,10 +356,14 @@ static int sync_fragments(void) {
 static int encode_frame(
         void *ctx, unsigned width, unsigned height, camera_pair_fn pair, void *pair_ctx) {
 	(void)ctx;
-	/* The picture's time is when the CIF ended it (the camera writes ahead of the coding). */
+	/* The picture's time is when the sensor gave its middle (the camera writes ahead of the
+	   coding). Coded on its own at a zoom step: see enc_rec_cut. */
 	uint64_t t = mono_us() - camera_frame_age_us();
 	struct enc_picture im = {width, height, pair, pair_ctx};
 	rec.last_us = t;
+	if (camera_frame_zoom() != rec.zoom)
+		enc_rec_cut(rec.r);
+	rec.zoom = camera_frame_zoom();
 	return enc_rec_picture(rec.r, &im, t);
 }
 
@@ -284,20 +383,16 @@ static void pattern_pair(unsigned f, unsigned w, unsigned p, uint8_t *y0, uint8_
 }
 
 static void test_pair(void *ctx, unsigned p, uint8_t *y0, uint8_t *y1, uint8_t *cb, uint8_t *cr) {
-	pattern_pair(*(const unsigned *)ctx, video_sizes[rec.size][0], p, y0, y1, cb, cr);
+	pattern_pair(*(const unsigned *)ctx, rec.size->width, p, y0, y1, cb, cr);
 }
 
 static void test_preview_pair(
         void *ctx, unsigned p, uint8_t *y0, uint8_t *y1, uint8_t *cb, uint8_t *cr) {
-	pattern_pair(*(const unsigned *)ctx, FW89_CAMERA_WIDTH, p, y0, y1, cb, cr);
+	pattern_pair(*(const unsigned *)ctx, CAMERA_WIDTH, p, y0, y1, cb, cr);
 }
 
 int fw89_camera_video_size(unsigned index, unsigned *width, unsigned *height) {
-	if (index >= sizeof(video_sizes) / sizeof(video_sizes[0]) || !width || !height)
-		return -EINVAL;
-	*width = video_sizes[index][0];
-	*height = video_sizes[index][1];
-	return 0;
+	return camera_video_size(index, width, height);
 }
 
 static void record_free(void) {
@@ -305,42 +400,54 @@ static void record_free(void) {
 		fw89_audio_capture_stop(rec.mic);
 	aacenc_close(rec.aac);
 	free(rec.work);
+	fastmem_release(rec.fast);
+	recording_release();
 	memset(&rec, 0, sizeof(rec));
 }
 
 int fw89_camera_record_start(unsigned size, int fd, unsigned flags) {
 	if (rec.on)
 		return -EBUSY;
-	if (size >= sizeof(video_sizes) / sizeof(video_sizes[0]) || fd < 0)
+	const struct video_size *v = video_size(size);
+	if (!v || fd < 0)
 		return -EINVAL;
-	const unsigned w = video_sizes[size][0], h = video_sizes[size][1];
 	memset(&rec, 0, sizeof(rec));
 	rec.fd = fd;
-	rec.size = size;
+	rec.size = v;
 	rec.test = flags & FW89_RECORD_TEST;
 	rec.avi = flags & FW89_RECORD_AVI;
 	struct enc_rec_config c = {.format = rec.avi ? ENC_REC_AVI : ENC_REC_MP4,
-	        .width = (uint16_t)w,
-	        .height = (uint16_t)h,
+	        .width = v->width,
+	        .height = v->height,
 	        .fps = FW89_RECORD_FPS,
-	        .qp = video_sizes[size][2],
-	        .quality = video_sizes[size][3],
+	        .qp = v->qp,
+	        .quality = v->quality,
 	        .key_ms = FW89_RECORD_KEY_MS,
 	        .write = rec_write,
 	        .pwrite = rec_pwrite,
 	        .ctx = &rec.fd};
 	size_t work_size = enc_rec_work(&c, FRAGMENT);
+	if (!recording_claim())
+		return -EBUSY;
 	rec.work = malloc(work_size);
-	if (!rec.work)
+	if (!rec.work) {
+		recording_release();
 		return -ENOMEM;
+	}
 	/* Sound first, so the first picture finds the sound from before it. */
 	rec.sound = fw89_audio_capture_start(SOUND_RATE, SOUND_MS, &rec.mic);
 	if (rec.sound) {
 		rec.mic = NULL;
 		rec.sound = -ENODEV;
 	} else if (!rec.avi && !(rec.aac = aacenc_open(SOUND_RATE, 1, SOUND_BITS))) {
-		record_free();
-		return -ENOMEM;
+		if (errno == ENOMEM) {
+			record_free();
+			return -ENOMEM;
+		}
+		/* The encoder's package isn't installed: a silent video. */
+		fw89_audio_capture_stop(rec.mic);
+		rec.mic = NULL;
+		rec.sound = -ENOPKG;
 	}
 	uint8_t asc[2];
 	if (rec.mic) {
@@ -355,17 +462,21 @@ int fw89_camera_record_start(unsigned size, int fd, unsigned flags) {
 		c.aac = aac_frame;
 		c.aac_ctx = rec.aac;
 	}
+	if (!rec.avi)
+		c.fast = rec.fast = fastmem_claim(&c.fast_size);
 	int ret = enc_rec_begin(&rec.r, &c, rec.work, work_size, FRAGMENT);
 	if (ret) {
 		record_free();
 		return ret;
 	}
+	if (rec.fast)
+		printf("record: encoder data in fast memory\n");
 	rec.on = true;
 	return 0;
 }
 
-int fw89_camera_record_frame(uint8_t *bgr) {
-	if (!rec.on)
+int fw89_camera_record_view(uint16_t *rgb, unsigned width, unsigned height) {
+	if (!rec.on || (rgb && (!width || !height || width > CAMERA_WIDTH)))
 		return -EINVAL;
 	if (rec.error)
 		return rec.error;
@@ -386,14 +497,15 @@ int fw89_camera_record_frame(uint8_t *bgr) {
 	int ret;
 	if (rec.test) {
 		unsigned f = rec.frame;
-		struct enc_picture im = {video_sizes[rec.size][0], video_sizes[rec.size][1], test_pair, &f};
+		struct enc_picture im = {rec.size->width, rec.size->height, test_pair, &f};
 		rec.last_us = mono_us();
 		ret = enc_rec_picture(rec.r, &im, rec.last_us);
-		if (!ret && bgr)
-			camera_bgr(test_preview_pair, &f, bgr);
+		if (!ret && rgb)
+			camera_rgb(test_preview_pair, &f, rgb, width, height);
 	} else {
-		ret = camera_video_frame(video_sizes[rec.size][0], video_sizes[rec.size][1],
-		        encode_frame, NULL, bgr);
+		struct camera_screen screen = {rgb, width, height};
+		ret = camera_video_frame(
+		        rec.size->width, rec.size->height, encode_frame, NULL, &screen);
 		struct camera_video_stats vs;
 		camera_video_stats(&vs);
 		rec.t_capture += vs.capture_us;
@@ -442,15 +554,17 @@ int fw89_camera_record_stop(void) {
 	int end = enc_rec_end(rec.r, mono_us());
 	if (!ret)
 		ret = end;
-	if (fsync(rec.fd) < 0 && !ret)
-		ret = -errno;
+	if (fsync(rec.fd) < 0)
+		ret = ret ? ret : -errno;
+	else
+		rec.kept = true;
 	struct enc_rec_stats st;
 	enc_rec_get_stats(rec.r, &st);
 	uint64_t span = mono_us() - rec.start_us;
 	printf("record: %s %ux%u, %lu pictures (%lu key, %lu skipped) in %lu ms, busy %lu ms (%lu %%), "
 	       "sound %d: %lu frames, silence %lu, cut %lu, dropped %lu, mic %lu samples in %lu ms; "
 	       "%lu bytes, %lu fragments: %d\n",
-	        rec.avi ? "avi" : "mp4", video_sizes[rec.size][0], video_sizes[rec.size][1],
+	        rec.avi ? "avi" : "mp4", rec.size->width, rec.size->height,
 	        (unsigned long)st.pictures, (unsigned long)st.keys, (unsigned long)st.dropped,
 	        (unsigned long)(span / 1000), (unsigned long)(rec.busy_us / 1000),
 	        (unsigned long)(span ? rec.busy_us * 100 / span : 0), rec.sound,
@@ -472,6 +586,8 @@ int fw89_camera_record_stop(void) {
 	        (unsigned long)(rec.t_sound / n / 100 % 10), (unsigned long)(rec.t_preview / n / 1000),
 	        (unsigned long)(rec.t_preview / n / 100 % 10), (unsigned long)(rec.t_wait / n / 1000),
 	        (unsigned long)(rec.t_wait / n / 100 % 10));
+	if (!rec.kept)
+		ret = -ENODATA;
 	record_free();
 	return ret;
 }
@@ -490,8 +606,10 @@ int fw89_camera_record_start(unsigned size, int fd, unsigned flags) {
 	return -ENODEV;
 }
 
-int fw89_camera_record_frame(uint8_t *bgr) {
-	(void)bgr;
+int fw89_camera_record_view(uint16_t *rgb, unsigned width, unsigned height) {
+	(void)rgb;
+	(void)width;
+	(void)height;
 	return -ENODEV;
 }
 

@@ -78,13 +78,19 @@ struct hal_tpu_event {
  * RAMs cleared (facts 1-3, 7, 9). The counter is stopped until hal_tpu_start().
  */
 void hal_tpu_init(uint32_t ticks);
-/* After hal_tpu_init(): the RF chip's strobe active low (the PMB6270 on the CX70; the EL71's
- * HD155153NP takes it active high, the default). */
-void hal_tpu_strobe_low(void);
+/* The RF chip's strobe active high (hal_tpu_init()'s level, the Hitachi chips) or low (the PMB6270).
+ * Nothing before hal_tpu_init(). */
+void hal_tpu_strobe(bool high);
 /* PARAM = TINI|FDIS: the counter runs (fact 2). Until then a published window is held. */
 void hal_tpu_start(void);
 /* PARAM = 0 and the frame interrupt off: nothing runs. */
 void hal_tpu_stop(void);
+/*
+ * A crash (doc/hw/exit-crashlog.md fact 27): without a new window the TPU would run the last one,
+ * perhaps a transmit one, again every frame. From the next frame on only the closing group runs, and
+ * the fade-out unit is on. False, and nothing written, when the TPU isn't running.
+ */
+bool hal_tpu_crash_stop(void);
 
 /*
  * Writes events into the bank and publishes it for the next frame: the window is events[0..n) and
@@ -94,12 +100,24 @@ void hal_tpu_stop(void);
 void hal_tpu_publish(unsigned int bank, const struct hal_tpu_event *events, size_t n,
         uint32_t groups);
 /*
+ * Whether the running window's transmit burst (its enabled TXON..TXOFF events) is on the air now, or
+ * ended less than half a millisecond ago: the battery sags under it. From any context; false while the
+ * TPU is stopped.
+ */
+bool hal_tpu_transmitting(void);
+/*
+ * The strobe a normal burst's transmit window gives 160 us before the power ramps down (decoder 10,
+ * gsm-l1.md fact 18), as GP interrupt 0: the stock reads its ADC there. One handler; it may be attached
+ * before or after hal_tpu_init().
+ */
+int hal_tpu_burst_irq_attach(hal_irq_handler_t handler);
+/*
  * RF control RAM: slot of a bank holds a telegram of 1-3 bytes, MSB first, strobe 0
  * (gsm-l1-rf.md fact 9): a telegram is register address | value << 3 (fact 5).
  */
 void hal_tpu_slot(unsigned int bank, unsigned int slot, uint32_t telegram, unsigned int bytes);
-/* A slot that sends only R4 = 0, the end-of-receive telegram (gsm-l1-rf.md fact 9): hal_rf_end(),
- * the selected transceiver's. */
+/* A slot that sends only the end-of-receive telegram (gsm-l1-rf.md fact 9): hal_rf_end(), the
+ * selected transceiver's. */
 void hal_tpu_slot_disable(unsigned int bank, unsigned int slot);
 
 /*
@@ -125,8 +143,10 @@ static inline bool hal_tpu_mid_late(uint32_t tick, uint32_t scheduled) {
 	return tick < scheduled || tick > scheduled + 900u;
 }
 
-static inline bool hal_tpu_commit_late(uint32_t tick, uint32_t overflow) {
-	return tick + 100u > overflow;
+static inline bool hal_tpu_commit_late(uint32_t tick, uint32_t overflow, uint32_t corrected_ticks) {
+	uint32_t end = corrected_ticks ? corrected_ticks - 1u : overflow;
+
+	return tick + 100u > end;
 }
 
 void hal_tpu_late_counts(uint32_t *frame, uint32_t *mid, uint32_t *commit);

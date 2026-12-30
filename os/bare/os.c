@@ -236,6 +236,32 @@ void hal_sem_wait(hal_sem_t *s) {
 		hal_pmic_wdt_poll();
 }
 
+struct bare_timer {
+	void (*fn)(void *arg);
+	void *arg;
+};
+
+void hal_sched_hold(bool on) {
+	(void)on;
+}
+
+void hal_sched_yield(void) {
+}
+
+void hal_timer_init(hal_timer_t *t, void (*fn)(void *arg), void *arg) {
+	*(struct bare_timer *)t->opaque = (struct bare_timer){fn, arg};
+}
+
+void hal_timer_start(hal_timer_t *t, uint32_t ms) {
+	struct bare_timer *b = (struct bare_timer *)t->opaque;
+	(void)ms;
+	b->fn(b->arg);
+}
+
+void hal_timer_stop(hal_timer_t *t) {
+	(void)t;
+}
+
 bool hal_sem_timedwait(hal_sem_t *s, uint32_t timeout_ms) {
 	uint64_t end = hal_stm_us64() + (uint64_t)timeout_ms * 1000u;
 
@@ -456,6 +482,23 @@ __attribute__((weak)) void *memset(void *dst, int c, size_t n) {
 	while (n--)
 		*p++ = (unsigned char)c;
 	return dst;
+}
+
+/* The SIM driver's. */
+__attribute__((weak)) void *memcpy(void *restrict dst, const void *restrict src, size_t n) {
+	volatile unsigned char *d = dst;
+	const unsigned char *s = src;
+	while (n--)
+		*d++ = *s++;
+	return dst;
+}
+
+__attribute__((weak)) int memcmp(const void *a, const void *b, size_t n) {
+	const volatile unsigned char *x = a, *y = b;
+	for (; n; n--, x++, y++)
+		if (*x != *y)
+			return *x - *y;
+	return 0;
 }
 
 int strcmp(const char *a, const char *b) {

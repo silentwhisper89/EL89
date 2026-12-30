@@ -19,6 +19,10 @@ unsigned amd_nlog, amd_bad;
 char amd_bad_what[160];
 unsigned amd_word_programs, amd_buffer_programs, amd_erases;
 enum amd_inject amd_inject_next;
+unsigned amd_fault_in;
+bool amd_fault_after, amd_any_cycle;
+uint32_t (*amd_clock_us)(void);
+unsigned amd_early;
 
 enum mode {
 	READ,
@@ -62,7 +66,14 @@ struct die {
 	enum op op;
 	uint32_t op_bank, op_addr, op_sector;
 	int reads_left; /* < 0: never ends */
+	uint32_t since;
+	bool word;
 	bool dq5, toggle;
+	bool suspended, finish_on_suspend, late_suspend;
+	uint32_t suspend_at;
+	bool erase_paused;
+	uint32_t erase_addr;
+	int erase_reads;
 	uint16_t last; /* the last word programmed, for DQ7# */
 	/* the write buffer being loaded */
 	uint32_t buf_sector, buf_page, buf_left, buf_n;
@@ -209,8 +220,12 @@ static void start(struct die *d, enum op op, uint32_t off) {
 	d->op_bank = off / AMD_BANK_SIZE;
 	d->op_sector = sector_index(off);
 	d->dq5 = false;
+	d->word = false;
+	d->since = amd_clock_us ? amd_clock_us() : 0;
 	d->reads_left = op == ERASE ? ERASE_READS : BUSY_READS;
 	enum amd_inject inject = amd_inject_next;
+	d->finish_on_suspend = inject == AMD_FINISH_ON_SUSPEND;
+	d->late_suspend = inject == AMD_LATE_SUSPEND;
 	amd_inject_next = AMD_OK;
 	if (inject == AMD_DQ5)
 		d->dq5 = true, d->reads_left = -1;
@@ -228,7 +243,21 @@ uint16_t amd_chip_read(uint32_t addr) {
 	struct die *d = die_of(addr, &off);
 	uint32_t bank = off / AMD_BANK_SIZE;
 
+	if (d->suspended && bank == d->op_bank) {
+		uint32_t elapsed = amd_clock_us ? amd_clock_us() - d->suspend_at : UINT32_MAX;
+		if (elapsed < 20)
+			bad("read before the program suspend latency");
+		if (d->late_suspend && elapsed < 400) {
+			d->toggle = !d->toggle;
+			return d->toggle ? 0x40 : 0;
+		}
+		return word_at(d, off);
+	}
 	if (d->op != NONE && bank == d->op_bank) {
+		if (amd_clock_us && !d->word && amd_clock_us() - d->since < AMD_STATUS_US) {
+			amd_early++;
+			return word_at(d, off);
+		}
 		d->toggle = !d->toggle;
 		uint16_t status = d->toggle ? 0x40 : 0;
 		if (d->op == PROGRAM)
@@ -241,8 +270,18 @@ uint16_t amd_chip_read(uint32_t addr) {
 			finish(d);
 		return status;
 	}
+	if (d->erase_paused && sector_off(off) == d->erase_addr) {
+		if (amd_clock_us && amd_clock_us() - d->suspend_at < 20)
+			bad("read before erase suspend latency");
+		d->toggle = !d->toggle;
+		return d->toggle ? 4 : 0;
+	}
 	if (d->mode == CFI) {
 		uint32_t index = (off / 2) & 0xFF;
+		if (index == 0x13 && amd_inject_next == AMD_UNKNOWN_CMDSET) {
+			amd_inject_next = AMD_OK;
+			return 0xFE;
+		}
 		for (size_t i = 0; i < sizeof(CFI_TABLE) / sizeof(CFI_TABLE[0]); i++) {
 			if (CFI_TABLE[i][0] == index)
 				return CFI_TABLE[i][1];
@@ -275,7 +314,18 @@ static void reset(struct die *d) {
 	d->seq = IDLE;
 }
 
+static void write_cycle(uint32_t addr, uint16_t value);
+
 void amd_chip_write(uint32_t addr, uint16_t value) {
+	bool fault = amd_fault_in && --amd_fault_in == 0;
+
+	if (!fault || amd_fault_after)
+		write_cycle(addr, value);
+	if (fault)
+		longjmp(amd_panic_jmp, 2);
+}
+
+static void write_cycle(uint32_t addr, uint16_t value) {
 	uint32_t off;
 	struct die *d = die_of(addr, &off);
 	unsigned second = (amd_ebu_addrsel[6] & 1) ? 6 : 2;
@@ -289,6 +339,41 @@ void amd_chip_write(uint32_t addr, uint16_t value) {
 		bad("%04x at %08x through write-protected CS%u", value, addr, window);
 		return;
 	}
+	if (d->op == ERASE && value == 0xB0 && off == d->op_addr) {
+		if (d->finish_on_suspend) {
+			finish(d);
+			return;
+		}
+		d->erase_paused = true;
+		d->erase_addr = off;
+		d->erase_reads = d->reads_left;
+		d->suspend_at = amd_clock_us ? amd_clock_us() : 0;
+		d->op = NONE;
+		return;
+	}
+	if (d->erase_paused && d->seq == IDLE && value == 0x30 && off == d->erase_addr) {
+		if (d->op != NONE)
+			bad("resumed erase over a running program");
+		d->erase_paused = false;
+		start(d, ERASE, off);
+		d->reads_left = d->erase_reads;
+		return;
+	}
+	if (d->suspended) {
+		if (off != d->op_addr || value != 0x30)
+			bad("%04x at %08x during suspend", value, addr);
+		if (d->late_suspend && amd_clock_us && amd_clock_us() - d->suspend_at < 400)
+			bad("resumed before the chip acknowledged suspend");
+		d->suspended = false;
+		return;
+	}
+	if (d->op == PROGRAM && value == 0xB0 && off == d->op_addr) {
+		if (d->finish_on_suspend)
+			finish(d);
+		d->suspended = true;
+		d->suspend_at = amd_clock_us ? amd_clock_us() : 0;
+		return;
+	}
 	if (d->op == ABORTED) {
 		/* Only the write-to-buffer-abort reset: AA, 55, F0. */
 		if (d->seq == IDLE && value == 0xAA && low == UNLOCK1)
@@ -298,14 +383,33 @@ void amd_chip_write(uint32_t addr, uint16_t value) {
 		else if (d->seq == AB2 && value == 0xF0)
 			d->op = NONE, reset(d);
 		else
-			bad("%04x at %08x in write-buffer abort", value, addr);
+			amd_any_cycle ? (void)(d->seq = IDLE)
+			              : bad("%04x at %08x in write-buffer abort", value, addr);
 		return;
 	}
 	if (d->op != NONE) {
 		if (value == 0xF0 && (d->dq5 || d->reads_left < 0))
 			d->op = NONE, reset(d);
-		else
+		else if (!amd_any_cycle)
 			bad("%04x at %08x while busy", value, addr);
+		return;
+	}
+	if (amd_any_cycle && ((d->seq == BUF_COUNT && value >= 32) ||
+	                             (d->seq == BUF_LOAD && d->buf_n && off / AMD_PAGE != d->buf_page) ||
+	                             (d->seq == BUF_CONFIRM && value != 0x29))) {
+		d->seq = IDLE;
+		d->op = ABORTED;
+		d->op_bank = off / AMD_BANK_SIZE;
+		d->reads_left = -1;
+		return;
+	}
+	if (amd_any_cycle && d->seq >= DYB_PROGRAM && d->seq != DYB_DATA) {
+		if (value == 0x90)
+			d->seq = DYB_END;
+		else if (d->seq == DYB_END && value == 0)
+			reset(d);
+		else if (value == 0xA0)
+			d->seq = DYB_DATA;
 		return;
 	}
 	switch (d->seq) {
@@ -333,6 +437,7 @@ void amd_chip_write(uint32_t addr, uint16_t value) {
 			d->buf_data[0] = d->last = value;
 			amd_word_programs++;
 			start(d, PROGRAM, off);
+			d->word = true;
 			return;
 		case BUF_COUNT:
 			if (sector_off(off) != d->buf_sector || value >= 32) {
@@ -374,7 +479,10 @@ void amd_chip_write(uint32_t addr, uint16_t value) {
 		return;
 	}
 	if (value == 0x98 && (low == UNLOCK1 || low == 0xAA) && d->seq == IDLE) {
-		d->mode = CFI;
+		if (amd_inject_next == AMD_NO_QUERY)
+			amd_inject_next = AMD_OK;
+		else
+			d->mode = CFI;
 		return;
 	}
 	switch (d->seq) {
@@ -439,6 +547,7 @@ void amd_chip_write(uint32_t addr, uint16_t value) {
 		default:
 			break;
 	}
-	bad("%04x at %08x (sequence state %d)", value, addr, d->seq);
+	if (!amd_any_cycle)
+		bad("%04x at %08x (sequence state %d)", value, addr, d->seq);
 	d->seq = IDLE;
 }

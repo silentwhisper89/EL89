@@ -40,6 +40,8 @@ Configured set, with each part's licence:
   Parsers    h264, hevc, mpeg4video, h263, vp8, mjpeg, mpegvideo, mpegaudio, aac, ac3, flac,
              opus, vorbis                                                      LGPL-2.1+
   libavutil  LGPL-2.1+; adler32.c is zlib's licence, avsscanf.c MIT (NOTICE)
+  The phone has them in two library packages: hevc, theora, vp6, vp6f, vp6a, ac3_fixed and the hevc
+  parser in ffmpeg-extra (package/extra.c), everything else in ffmpeg (doc/video.md, "Two packages").
   Configured with --enable-hardcoded-tables: AAC's tables are generated at
   build time into gen-*/libavcodec/*_tables.h and live in flash rather than static RAM (about
   160 KB less .bss for about as much more flash).
@@ -115,9 +117,19 @@ Local changes (patches/, applied by the script; the files they touch are marked 
   the picture quantizer, refill the ARM bit cache in big-endian order,
   keep diagonal half-pel sums in registers, use signed ARMv5TE IDCT
   multiply-accumulates and reuse the clipping ramp for one-axis adds.
+- 0024-int-option-enums.patch: a last constant that needs an int in every enum an
+  AVOption writes as an int. The phone's ABI makes smaller enums one or two bytes,
+  so setting such an option overwrote the fields next to it.
+- 0025-lend-private-data.patch: avcodec_lend_private() puts a decoder's private
+  data into the caller's memory, for the phone's data TCM.
+- 0026-arm-put-fetch.patch: the ARMv5TE IDCT's put reads each destination line
+  once first, so that its stores stay in the ARM926's cache.
+- 0027-extra-decoders.patch: ff_set_extra_codecs() and ff_set_extra_parsers() add another
+  library's decoders and parsers to the built-in lists. codec_list.c and parser_list.c leave out
+  those of ffmpeg-extra with FW89_LAVC_SPLIT.
 
 nuttx_math.c (FW89's, MIT) adds the C99 math FFmpeg calls and NuttX's libm lacks: lrintf, lrint,
-llrintf, llrint, exp2 and hypot.
+llrintf, llrint, exp2 and hypot. option_enums.c (FW89's, MIT) checks patch 0024 at build time.
 
 The build (CMakeLists.txt) compiles the phone's set as ARM code at -Os with FFmpeg's ARMv5TE
 assembly (libavcodec/hevc/ at -O2: 20% fewer instructions for about 65 KB,

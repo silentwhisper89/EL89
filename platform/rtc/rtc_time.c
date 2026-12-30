@@ -2,7 +2,9 @@
 /* The RTC behind CLOCK_REALTIME (platform/rtc.h). */
 #include <errno.h>
 #include <stdint.h>
+#include <time.h>
 
+#include <hal/os.h>
 #include <hal/rtc.h>
 #include <hal/stm.h>
 #include <hal/wdt.h>
@@ -10,6 +12,15 @@
 
 static enum rtc_state state = RTC_STATE_NONE;
 static bool clock_started;
+static volatile bool guess;
+static uint32_t alarm_start; /* the time of the alarm that had fired, or 0 */
+static uint32_t armed;       /* the alarm wanted, or 0: rtc_write() runs on another thread */
+
+/* The PMIC's watchdog can take 3 s to switch the phone off. */
+#define OFF_S 6u
+/* One that is longer past was dealt with, or the clock was set. */
+#define OFF_LATE_S 600u
+static const struct rtc_zone *volatile zone;
 
 static enum rtc_state from_hal(int ret) {
 	switch (ret) {
@@ -37,7 +48,66 @@ int rtc_start(void) {
 	uint32_t seconds;
 	int ret = hal_rtc_read(&seconds);
 	state = from_hal(ret);
-	return ret < 0 ? ret : 0;
+	if (ret < 0)
+		return ret;
+
+	uint32_t at = 0;
+	int alarm = hal_rtc_alarm_get(&at);
+	bool fired = hal_rtc_alarm_fired();
+	alarm_start = fired ? (alarm == 1 && at ? at : seconds) : 0;
+	armed = alarm == 1 && !fired && at > seconds ? at : 0;
+	if (fired || (alarm != 0 && !armed))
+		hal_rtc_alarm_disable();
+	return 0;
+}
+
+uint32_t rtc_last_mark(void) {
+	static uint32_t mark;
+	static bool read;
+
+	if (!read) {
+		read = true;
+		mark = hal_rtc_mark_get();
+		hal_rtc_mark_set(HAL_RTC_MARK(HAL_RTC_MARK_AWAKE, 0, 0));
+	}
+	return mark;
+}
+
+bool rtc_alarm_started(void) {
+	return alarm_start != 0;
+}
+
+uint32_t rtc_alarm_started_at(void) {
+	return alarm_start;
+}
+
+int rtc_alarm_arm(uint32_t seconds) {
+	if (state == RTC_STATE_NONE)
+		return -ENODEV;
+	hal_irqstate_t irq = hal_irq_save();
+	int ret = hal_rtc_alarm_set(seconds);
+	if (ret == 0 || ret == -EAGAIN)
+		armed = seconds;
+	hal_irq_restore(irq);
+	return ret;
+}
+
+int rtc_alarm_disarm(void) {
+	if (state == RTC_STATE_NONE)
+		return -ENODEV;
+	hal_irqstate_t irq = hal_irq_save();
+	armed = 0;
+	int ret = hal_rtc_alarm_disable();
+	hal_irq_restore(irq);
+	return ret;
+}
+
+void rtc_alarm_going_off(void) {
+	uint32_t now;
+	if (!armed || state == RTC_STATE_NONE || hal_rtc_read(&now) != HAL_RTC_OK)
+		return;
+	if (armed < now + OFF_S && now < armed + OFF_LATE_S)
+		hal_rtc_alarm_set(now + OFF_S);
 }
 
 bool rtc_clock_started(void) {
@@ -68,10 +138,19 @@ int rtc_write(uint32_t seconds) {
 	if (state == RTC_STATE_NONE)
 		return -ENODEV;
 
+	hal_irqstate_t irq = hal_irq_save();
 	int ret = hal_rtc_write(seconds);
 	if (ret == 0)
-		state = RTC_STATE_OK;
+		state = guess && hal_rtc_unset() == 0 ? RTC_STATE_NOT_SET : RTC_STATE_OK;
+	if (ret == 0 && armed)
+		hal_rtc_alarm_set(armed);
+	guess = false;
+	hal_irq_restore(irq);
 	return ret;
+}
+
+void rtc_next_is_guess(void) {
+	guess = true;
 }
 
 const char *rtc_state_name(enum rtc_state s) {
@@ -85,4 +164,18 @@ const char *rtc_state_name(enum rtc_state s) {
 		default:
 			return "none";
 	}
+}
+
+void rtc_set_zone(const struct rtc_zone *z) {
+	zone = z;
+}
+
+time_t rtc_local(time_t utc) {
+	const struct rtc_zone *z = zone;
+	return z ? (time_t)(z->local(utc / 60) * 60 + utc % 60) : utc;
+}
+
+time_t rtc_utc(time_t local) {
+	const struct rtc_zone *z = zone;
+	return z ? (time_t)(z->utc(local / 60) * 60 + local % 60) : local;
 }

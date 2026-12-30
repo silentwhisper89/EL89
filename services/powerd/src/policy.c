@@ -20,7 +20,8 @@ uint32_t policy_activity(struct policy *p, uint32_t now) {
 	p->lock_sent = false;
 	p->off_due = false;
 	if (p->screen == POWERD_SCREEN_ON)
-		return 0;
+		/* A key tries again a light that has failed for good. */
+		return p->fade_blocked ? POLICY_ACT_BACKLIGHT : 0;
 	p->screen = POWERD_SCREEN_ON;
 	return POLICY_ACT_SCREEN;
 }
@@ -60,8 +61,9 @@ uint32_t policy_tick(struct policy *p, uint32_t now) {
 		p->shutdown_sent = true;
 		act |= POLICY_ACT_SHUTDOWN;
 	}
-	if (p->alert == POWERD_ALERT_LOW && reached(now, p->low_at + POLICY_LOW_REPEAT_MS)) {
-		p->low_at = now;
+	if (p->alert == POWERD_ALERT_LOW && p->low_warnings == 1 &&
+	        reached(now, p->low_at + POLICY_LOW_REPEAT_MS)) {
+		p->low_warnings++;
 		act |= POLICY_ACT_ALERT_LOW;
 	}
 	if (p->bl_retry && reached(now, p->bl_retry_at)) {
@@ -112,17 +114,17 @@ uint32_t policy_battery(struct policy *p, int percent, bool empty_mv, bool charg
 	else if (!charging && percent <= POLICY_LOW_PERCENT)
 		level = POWERD_ALERT_LOW;
 	if (percent > POLICY_LOW_PERCENT)
-		p->low_shown = false;
+		p->low_warnings = 0;
 	if (level == POWERD_ALERT_LOW && p->alert != POWERD_ALERT_LOW)
 		p->low_at = now;
 
 	if (level == POWERD_ALERT_EMPTY && p->alert != POWERD_ALERT_EMPTY) {
 		p->empty_due = true;
 		p->empty_at = now;
-		p->low_shown = true;
+		p->low_warnings = 2;
 		act |= POLICY_ACT_ALERT_EMPTY;
-	} else if (level == POWERD_ALERT_LOW && !p->low_shown) {
-		p->low_shown = true;
+	} else if (level == POWERD_ALERT_LOW && p->low_warnings == 0) {
+		p->low_warnings = 1;
 		act |= POLICY_ACT_ALERT_LOW;
 	}
 	if (level != POWERD_ALERT_EMPTY)
@@ -167,8 +169,54 @@ uint32_t policy_sample(struct policy *p, struct gauge *g, struct powerd_battery 
 	return act;
 }
 
+void policy_rested(struct policy *p, int mv, uint32_t now) {
+	if (p->rested_n && now - p->rested_at < POLICY_RESTED_MS) {
+		uint16_t *last = &p->rested[(p->rested_n - 1u) % POLICY_RESTED];
+		if (mv > *last)
+			*last = (uint16_t)mv;
+		return;
+	}
+	p->rested[p->rested_n++ % POLICY_RESTED] = (uint16_t)mv;
+	p->rested_at = now;
+}
+
+void policy_rested_forget(struct policy *p) {
+	p->rested_n = 0;
+}
+
+int policy_rested_high(const struct policy *p) {
+	int high = -1;
+
+	for (unsigned int i = 0; p->rested_n >= POLICY_RESTED && i < POLICY_RESTED; i++)
+		if (p->rested[i] > high)
+			high = p->rested[i];
+	return high;
+}
+
+uint32_t policy_detach_ms(const struct powerd_battery *b) {
+	return b->alert == POWERD_ALERT_EMPTY ? POLICY_DETACH_EMPTY_MS : POLICY_DETACH_MS;
+}
+
+uint32_t policy_collapse(
+        struct policy *p, struct gauge *g, struct powerd_battery *b, int low, int high) {
+	if (b->charging || p->shutdown_sent || low > POLICY_COLLAPSE_LOW_MV || high < 0 ||
+	        high >= POLICY_COLLAPSE_HIGH_MV)
+		return 0;
+	gauge_set_empty(g);
+	p->empty_due = false;
+	p->low_warnings = 2;
+	p->shutdown_sent = true;
+	p->alert = b->alert = POWERD_ALERT_EMPTY;
+	b->capacity = b->percent = 0;
+	return POLICY_ACT_LEVEL | POLICY_ACT_SHUTDOWN;
+}
+
 bool policy_reads_cycle(enum power_charger charger, uint8_t state, uint8_t reason) {
 	return charger != POWER_CHARGER_NONE && charge_supplies(state, reason);
+}
+
+bool policy_update_allowed(const struct powerd_battery *b) {
+	return b->percent >= POWERD_UPDATE_PERCENT;
 }
 
 static uint32_t until(uint32_t now, uint32_t at) {
@@ -181,7 +229,8 @@ uint32_t policy_wait_ms(const struct policy *p, uint32_t now) {
 	if (p->empty_due && !p->shutdown_sent &&
 	        (t = until(now, p->empty_at + POLICY_EMPTY_GRACE_MS)) < wait)
 		wait = t;
-	if (p->alert == POWERD_ALERT_LOW && (t = until(now, p->low_at + POLICY_LOW_REPEAT_MS)) < wait)
+	if (p->alert == POWERD_ALERT_LOW && p->low_warnings == 1 &&
+	        (t = until(now, p->low_at + POLICY_LOW_REPEAT_MS)) < wait)
 		wait = t;
 	if (p->bl_retry && (t = until(now, p->bl_retry_at)) < wait)
 		wait = t;
@@ -220,8 +269,10 @@ bool policy_backlight_result(struct policy *p, int ret, bool fresh, uint32_t now
 	if (fresh)
 		p->bl_tries = 0;
 	p->bl_retry = false;
-	if (ret >= 0)
+	if (ret >= 0) {
+		p->fade_blocked = false;
 		return false;
+	}
 	bool refused = ret == -EPERM || ret == -ENODEV || ret == -EINVAL;
 	if (!refused && p->bl_tries < POLICY_BACKLIGHT_TRIES) {
 		p->bl_tries++;
@@ -235,7 +286,11 @@ bool policy_backlight_result(struct policy *p, int ret, bool fresh, uint32_t now
 enum power_start policy_start_reason(enum power_start reason, bool offline, bool restart) {
 	if (offline)
 		return POWER_START_CHARGER;
-	return restart && reason != POWER_START_ALARM ? POWER_START_KEY : reason;
+	return restart ? POWER_START_KEY : reason;
+}
+
+int policy_start_min(enum power_start reason, int start_min_mv, int empty_mv) {
+	return reason == POWER_START_ALARM && empty_mv > start_min_mv ? empty_mv : start_min_mv;
 }
 
 int policy_start_mode(enum power_start reason, bool charger, int mv, int start_min_mv) {
@@ -245,7 +300,14 @@ int policy_start_mode(enum power_start reason, bool charger, int mv, int start_m
 		return charger ? POWERD_MODE_CHARGE : -1;
 	if (mv >= POLICY_PLAUSIBLE_MV && mv <= start_min_mv)
 		return charger ? POWERD_MODE_CHARGE : -1;
-	return POWERD_MODE_NORMAL;
+	return reason == POWER_START_ALARM ? POWERD_MODE_ALARM : POWERD_MODE_NORMAL;
+}
+
+const char *policy_mode_name(int mode) {
+	return mode == POWERD_MODE_CHARGE  ? "charge"
+	       : mode == POWERD_MODE_ALARM ? "alarm"
+	       : mode < 0                  ? "off"
+	                                   : "normal";
 }
 
 const char *policy_screen_name(unsigned int state) {

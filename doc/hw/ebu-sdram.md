@@ -16,7 +16,7 @@ The stock firmware does it in this order, after the EBU clock is at 104 MHz
    the Intel pair. For two Spansion dies see [S75 cold boot](s75-flash-boot.md).
 
 Every EBU write that affects a chip select code may be fetched through runs from internal SRAM.
-FW89 keeps that rule and runs all of it from SRAM (architecture §5).
+FW89 keeps that rule and runs all of it from SRAM.
 
 Trace names are defined in [boot-handover.md](boot-handover.md#how-the-state-was-captured). Two
 more runs were used here:
@@ -39,7 +39,7 @@ Field names follow bsp `lib/gen/pmb8876_regs.h`.
 | # | Fact | Phones | Source | Confidence |
 |---|---|---|---|---|
 | 1 | SDRAM: CS1, SDRAM controller 0, ADDRSEL1 = 0xA8000031 (0xA8000000, 16 MiB), BUSCON1 = 0x30720200 (AGEN SDRAM0, 16-bit port, BCGEN DQM, DLOAD, AALIGN; WRITE (bit 31) clear), BUSAP1 = 0. | el71, s75 | gdb-post; write list lines 35–48 | verified |
-| 2 | EBU_CON = 0x04000000 (SDCMSEL) while SDRAM is in use. The EBU clock handshake clears SDCMSEL ([clocks.md](clocks.md) fact 5); the SDRAM init sets it again. | el71, s75 | write list lines 3, 37, 55; Ghidra /es89/EL71 A054E58C–A054E594 | verified |
+| 2 | EBU_CON = 0x04000000 (SDCMSEL) while SDRAM is in use. The EBU clock handshake clears SDCMSEL ([clocks.md](clocks.md) fact 5); the SDRAM init sets it again, and the switch to the running clock ends with it clear (clocks.md fact 26). | el71, s75 | write list lines 3, 37, 55; Ghidra /es89/EL71 A054E58C–A054E594 | verified |
 | 3 | SDRMOD0 = 0x00000033: burst length 8, CAS latency 3, burst type sequential, opmode 0. | el71, s75 | trace-el71 0.121199 s | verified |
 | 4 | SDRMCON0 = 0x00D7A870: CRAS 0, CRFSH 7, CRSC 0, CRP 2, AWIDTH 2, CRCD 2, CRC 7, PAGEM 2 (page tag bits 26..10), BANKM 3 (bank tag bits 26..22), CRCE 0. | el71, s75 | trace-el71 0.121200 s; gdb-post | verified |
 | 5 | After writing SDRMOD0, the stock polls SDRSTAT0 bit 1 (SDRM_BUSY) until it is clear before going on. The bsp's preloader does the same (`loaders/dwd-usb-preloader/src/sdram.c:36`). | el71 | Ghidra /es89/EL71 A0547D04–A0547D18 | from stock code |
@@ -49,6 +49,10 @@ Field names follow bsp `lib/gen/pmb8876_regs.h`.
 | 8 | CS5 is set up as a second SDRAM view (ADDRSEL5 = 0xA8000030, BUSCON5 = 0x30420200) but never enabled during boot. | el71, s75 | gdb-post | verified |
 | 9 | The stock waits for nothing between reset and the SDRAM mode-register write except the SDRSTAT busy poll. The SDRAM's power-up wait is covered by the time since reset (≥ 120 ms). | el71, s75 | trace-el71 | inference |
 | 10 | The SDRAM size isn't probed by the stock firmware: 16 MiB is fixed by ADDRSEL1's mask. The bsp preloader probes AWIDTH and size instead (`sdram.c:59-93`). | el71, s75 | trace; bsp | from stock code |
+
+The bootcore can probe two SDRAM geometries (EL71 FUN_a0002578, called only from
+`cgu_initialize_early`, A0017744, on bootcore paths): SDRMCON0 0x208D1070 and 0x00891C70, SDRMOD0
+0x23, test pattern 5555/CAFE. Some EL71 boards may therefore carry another SDRAM die (inference).
 
 ## Facts: flash timings
 
@@ -102,19 +106,22 @@ on.
 8. Write the SDRAM block of step 3 again (same values).
 9. CS3 = 0xC0000000 window (fact 21).
 
-**For FW89 (T1.3):**
+**For FW89:**
 - The minimum to get working SDRAM is steps 2–3, from SRAM, after the EBU clock is final.
 - Burst flash (steps 5–6) is a speed-up and can follow later. It needs the matching RCR write,
   or the flash and the EBU disagree about the read mode.
 - On the S75, step 7 is needed before anything above 0xA2000000 is read.
 
-### FW89's implementation (T1.3)
+### FW89's implementation
 
 `hal/src/boot/ebu.c` writes steps 1–3 and 5–9 above with the recorded values, from SRAM, right
 after the clock switch. It leaves out:
 - intermediate values the stock builds field by field in a BUSCON while that chip select is
   disabled, and rewrites of a value a register already holds (fact 23);
-- the flash probe (step 4), whose result is known. The EL71 therefore ends with CS2 and CS6
+- the stock's flash probe (step 4). FW89 runs its own read-only ID probe earlier, before the clock
+  switch (`hal_boot_flash_probe_ids()`), and `hal_boot_ebu_select()` picks the timings from the dies
+  found: the recorded values for the EL71's die and the S75's Intel pair, others for other dies
+  ([flash-chips.md](flash-chips.md) fact 12). The EL71 therefore ends with CS2 and CS6
   cleared instead of the probe's disabled 0x90000000 windows; the slow alias timings the probe
   leaves in CS6 and CSEMU are written where the stock enables those aliases (steps 7 and 9).
 
@@ -127,7 +134,7 @@ at `fw89_os_start`; CGU differs only in CLK48M and the DMA clock, which FW89 kee
 [clocks.md](clocks.md)). SDRMREF0 reads back 0xA19 there after a write of 0x19, which supports
 fact 6a. The emulator logs `program read configuration register: 5003` (el71) and `20C3` (s75).
 
-**Deliberate deviation from fact 18 (2026-12-17):** FW89 sets BUSCON2's WRITE bit (fact 19) on
+**Deliberate deviation from fact 18:** FW89 sets BUSCON2's WRITE bit (fact 19) on
 the Intel pair's asynchronous CS2, so BUSCON2 = 0x80522601 instead of the stock's writable
 0x00522601 (and instead of the post-init dump above). The sequence is understood: every flash store
 in FW89 goes through `hal_cfi_put()` (`hal/src/cfi/cfi_bus.c`), which clears WRITE on the window

@@ -1,0 +1,206 @@
+# SPDX-License-Identifier: MIT
+#
+# Ringing and the sound profiles (ui/sdk/sounds.c, apps/settings/profiles.c; doc/ui/README.md,
+# "Sound profiles"), with stand-ins for audiod and powerd. Host only (ctest ui.sound.<board>).
+svc sound
+cfg noanim=1 hold=1 clock=10:08 date=2026-12-08 lang=en theme=dark
+status batt=76 card=0 play=none charging=0 locked=0 h24=1 signal=4 registration=registered operator=Beeline
+expect home
+# Normal: a sound and a vibration until the call is answered.
+status call=incoming number=1001
+expect call
+saw ring 0 level 15 loops -1
+saw vibrate pattern 2 5000
+elapse 2600
+wait 100
+saw vibrate pattern 2 5000
+key soft_left
+saw vibrate 0 0
+saw ring off
+saw answer
+status call=active callms=0
+saw ring off
+# Another one meanwhile only vibrates.
+status call=waiting number=1002
+saw vibrate 100 400
+status call=ended
+status call=none
+# A volume key silences it; the call goes on ringing.
+status call=incoming number=1001
+saw ring 0 level 15 loops -1
+saw vibrate pattern 2 5000
+key volume_up
+expect call
+saw vibrate 0 0
+saw ring off
+elapse 5000
+wait 100
+status call=none
+saw ring off resume
+expect home+error             # a missed call
+key soft_right
+expect home
+# Meeting from the Phone menu.
+key end
+expect home+sheet
+shot menu
+key 4
+expect home+sheet
+shot menu-profiles
+key down
+key center
+expect home+toast
+shot vibrate-only
+status call=incoming number=1001
+saw vibrate pattern 2 5000
+status call=none
+saw vibrate 0 0
+saw ring off resume
+expect home+error+toast
+key soft_right
+# A held * on the idle screen: every ringtone off, whatever the profile, the vibration stays.
+key end
+key 4
+key up
+key center                    # Normal
+expect home+toast
+key star:long
+expect home+toast
+text Ringtones off
+shot tones-off
+status call=incoming number=1001
+saw vibrate pattern 2 5000
+status call=none
+saw vibrate 0 0
+saw ring off resume
+key soft_right
+key star:long
+text Ringtones on
+status call=incoming number=1001
+saw ring 0 level 15 loops -1
+status call=none
+saw ring off resume
+key soft_right
+# A profile that is chosen has its ringtones.
+key star:long
+text Ringtones off
+key end
+key 4
+shot menu-silent
+key down
+key center                    # Meeting
+expect home+toast
+key end
+key 4
+key up
+key center                    # Normal
+status call=incoming number=1001
+saw ring 0 level 15 loops -1
+status call=none
+saw ring off resume
+key soft_right
+key end
+key 4
+key down
+key center                    # Meeting, for what follows
+# * alone still starts a number, and held in one it does nothing.
+key star
+key star:long
+expect dial
+key end
+# Settings: Normal for two hours, then Meeting again.
+key center
+key hash
+key 4
+expect settings/sound
+shot settings
+key center
+expect settings/profiles
+shot profiles
+key up
+key soft_left
+expect settings/profiles+sheet
+shot options
+key down
+key down
+key center
+expect settings/profiles
+shot for-a-time
+status call=incoming number=1001
+saw ring 0 level 15 loops -1
+saw vibrate pattern 2 5000
+status call=none
+saw vibrate 0 0
+saw ring off resume
+key soft_right                # the missed call is read
+# Its ringtone volume, tried at each step.
+key soft_left
+key center
+expect settings/profile
+shot profile
+key right
+saw ring 0 level 16 loops 1
+key soft_right
+saw ring off resume
+key soft_right
+# Whole, on the narrow screen too. The profile runs by the computer's clock, whose minute may turn.
+text Normal, 2:00|Normal, 1:59
+key down
+key center
+expect settings/ringtone
+shot ringtone
+key down
+key center
+saw ring 1 level 12 loops 1
+key soft_right
+saw ring off resume
+expect settings/sound
+# The vibration pattern: each plays once when the focus rests on it, the chosen one again.
+key down
+key down
+key center
+expect settings/vibration
+text Standard
+shot vibration-call
+key down
+wait 400
+saw vibrate pattern 3 -2
+key down
+saw vibrate 0 0
+key down                      # passed quickly: not played
+wait 400
+saw vibrate pattern 5 -2
+key center
+saw vibrate pattern 5 -2
+shot vibration-chosen
+cfg lang=ru
+shot vibration-call-ru
+cfg lang=en
+# A call takes it over, with the chosen pattern.
+status call=incoming number=1001
+saw ring 1 level 16 loops -1
+saw vibrate pattern 5 5000
+key down                      # not while it rings
+status call=none
+saw vibrate 0 0
+saw ring off resume
+key soft_right
+expect settings/vibration
+key down
+wait 400
+saw vibrate pattern 6 -2
+key soft_right
+saw vibrate 0 0
+expect settings/sound
+text Shock
+key down
+key center
+expect settings/vibration
+text SMS vibration
+shot vibration-message
+key soft_right
+expect settings/sound
+status call=incoming number=1001
+saw ring 1 level 16 loops -1
+saw vibrate pattern 5 5000
+status call=none

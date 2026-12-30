@@ -45,6 +45,9 @@ void vm_shown(bool shown) {
 	shown_last = shown;
 }
 
+void vm_prepare(void) {
+}
+
 void vm_stop(void) {
 	stopped = true;
 	sem_post(&vm_end);
@@ -55,15 +58,30 @@ void midp_exit_post(void) {
 	sem_post(&vm_end);
 }
 
+static int fronts, front_last = -1;
+
 void midp_event_post(const struct midp_event *ev) {
-	(void)ev;
+	if (ev->type == MIDP_EV_FRONT) {
+		fronts++;
+		front_last = ev->a;
+	}
 }
 
 bool midp_exit_requested(void) {
 	return exit_asked;
 }
 
+static bool announced;
+bool java_frame_due(void) {
+	bool due = !announced;
+	announced = true;
+	return due;
+}
+void java_frame_announced(void) {
+	announced = false;
+}
 void java_frame_reset(void) {
+	announced = false;
 }
 
 int java_frame_prepare(void) {
@@ -71,11 +89,6 @@ int java_frame_prepare(void) {
 }
 
 void java_frame_ended(void) {
-}
-
-bool java_run_path_take(char *out, size_t len) {
-	(void)out, (void)len;
-	return false;
 }
 
 bool java_output_pending(void) {
@@ -149,6 +162,18 @@ int main(void) {
 	CHECK_INT(reply.h.status, -EINVAL);
 	CHECK_INT(bus_send(b, BUS_EP_JAVA, JAVA_REQ_SHOWN, NULL, 0), 0);
 
+	/* An overlapping caller can retry after the first one times out. A late request and
+	 * its cleanup must leave the retry's path alone. A run by name leaves it staged too. */
+	struct java_req expired = {0}, retry = {0};
+	static const char retry_jar[] = "/card/Games/retry.jar";
+	CHECK_INT(java_run_path_set("/card/Games/expired.jar", &expired), 0);
+	CHECK_INT(java_run_path_set(retry_jar, &retry), -EBUSY);
+	java_run_path_clear(expired.path);
+	CHECK_INT(java_run_path_set(retry_jar, &retry), 0);
+	CHECK_INT(bus_call(b, BUS_EP_JAVA, JAVA_REQ_RUN, &expired, sizeof(expired), &reply, 2000), 0);
+	CHECK_INT(reply.h.status, -EINVAL);
+	java_run_path_clear(expired.path);
+
 	/* Hidden before a run: the run starts shown all the same. A status call after a send
 	   makes sure javad has taken it (one queue, in order). */
 	struct java_shown hide = {.shown = 0};
@@ -168,8 +193,39 @@ int main(void) {
 	CHECK_INT(bus_send(b, BUS_EP_JAVA, JAVA_REQ_SHOWN, &show, sizeof(show)), 0);
 	(void)bus_call(b, BUS_EP_JAVA, JAVA_REQ_STATUS, NULL, 0, &reply, 2000);
 	CHECK(shown_calls == 4 && shown_last);
+	/* The MIDlet hears that it is covered, and when it is seen again. */
+	CHECK_INT(fronts, 0);
+	CHECK_INT(bus_send(b, BUS_EP_JAVA, JAVA_REQ_FRONT, &hide, sizeof(hide)), 0);
+	(void)bus_call(b, BUS_EP_JAVA, JAVA_REQ_STATUS, NULL, 0, &reply, 2000);
+	CHECK(fronts == 1 && front_last == 0);
+	CHECK_INT(bus_send(b, BUS_EP_JAVA, JAVA_REQ_FRONT, &show, sizeof(show)), 0);
+	(void)bus_call(b, BUS_EP_JAVA, JAVA_REQ_STATUS, NULL, 0, &reply, 2000);
+	CHECK(fronts == 2 && front_last == 1);
 
 	CHECK_INT(bus_subscribe(b, BUS_TOPIC_JAVA), 0);
+	/* However many frames a game draws, one event waits until the UI has taken it. */
+	for (int i = 0; i < 20; i++)
+		java_frame_announce();
+	CHECK_INT(bus_pending(b), 1);
+	CHECK_INT(bus_recv(b, &reply, 0), 0);
+	CHECK_INT(reply.h.type, JAVA_EVT_FRAME);
+	java_frame_announced();
+	java_frame_announce();
+	java_frame_announce();
+	CHECK_INT(bus_pending(b), 1);
+	CHECK_INT(bus_recv(b, &reply, 0), 0);
+	java_frame_announced();
+	/* One that found the queue full is not waited for. */
+	for (int i = 0; i < BUS_DEPTH_DEFAULT; i++)
+		CHECK_INT(bus_send(b, BUS_EP_TEST0, JAVA_REQ_KEY, NULL, 0), 0);
+	java_frame_announce();
+	while (bus_recv(b, &reply, 0) >= 0)
+		CHECK_INT(reply.h.type, JAVA_REQ_KEY);
+	java_frame_announce();
+	CHECK_INT(bus_recv(b, &reply, 0), 0);
+	CHECK_INT(reply.h.type, JAVA_EVT_FRAME);
+	java_frame_announced();
+
 	long t0 = now_ms();
 	n = bus_call(b, BUS_EP_JAVA, JAVA_REQ_STOP, NULL, 0, &reply, 5000);
 	long took = now_ms() - t0;
@@ -188,9 +244,12 @@ int main(void) {
 	/* Restart as soon as the stop reply arrives, while the previous worker can still
 	 * be publishing its final state. Its EXITED must precede the next RUNNING. */
 	exit_asked = false;
-	strcpy(req.path, "next.jar");
-	n = bus_call(b, BUS_EP_JAVA, JAVA_REQ_RUN, &req, sizeof(req), &reply, 3000);
+	n = bus_call(b, BUS_EP_JAVA, JAVA_REQ_RUN, &retry, sizeof(retry), &reply, 3000);
 	CHECK(n >= 0 && reply.h.status == 0);
+	char path[JAVA_PATH_MAX + 1] = "";
+	CHECK(java_run_jar_get(path, sizeof(path)));
+	CHECK_STR(path, retry_jar);
+	CHECK(!java_run_path_take(retry.path, path, sizeof(path)));
 	CHECK_INT(bus_recv(b, &reply, 2000), sizeof(st));
 	memcpy(&st, reply.data, sizeof(st));
 	CHECK_INT(st.state, JAVA_EXITED);

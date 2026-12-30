@@ -12,13 +12,13 @@
 #include <hal/os.h>
 #include <platform/input.h>
 
-#include "input_core.h"
+#include <platform/input_core.h>
 #ifdef FW89_SK65
+#include <hal/capcom_edge.h>
 #include <hal/sgold.h>
 #endif
 
 #define RAW_SCANS          16
-#define SLIDER_DEBOUNCE_US 97000u /* fact 15: 21 ticks of 4.615 ms */
 #define SLIDER_IRQ_PRIO    2
 #define NEVER              INPUT_CORE_NEVER
 
@@ -62,6 +62,10 @@ static void keypad_changed(const struct hal_keypad_scan *scan, void *arg) {
 	hal_sem_post(&wake);
 }
 
+static uint32_t slider_debounce_us(void) {
+	return fw89_board()->slider_debounce_ms * 1000u;
+}
+
 static uint8_t slider_read(void) {
 	uint8_t levels = 0;
 
@@ -72,7 +76,19 @@ static uint8_t slider_read(void) {
 	return levels;
 }
 
+#ifdef FW89_SK65
+static const struct fw89_board_key *expander_keys;
+static const struct hal_capcom_line sk65_slider_lines[] = {{0, 0}, {1, 0}}; /* P3, P5 */
+#endif
+
 static void slider_lines_enable(bool on) {
+#ifdef FW89_SK65
+	if (expander_keys) {
+		for (unsigned int i = 0; i < 2; i++)
+			hal_capcom_edge(sk65_slider_lines[i], on ? HAL_EXTI_BOTH : HAL_EXTI_OFF);
+		return;
+	}
+#endif
 	for (unsigned int i = 0; i < slider_count; i++) {
 		if (slider_lines[i] < 0)
 			continue;
@@ -87,7 +103,7 @@ static void slider_changed(unsigned int line, void *arg) {
 	(void)line;
 	(void)arg;
 	slider_lines_enable(false);
-	slider_due = hal_time_us() + SLIDER_DEBOUNCE_US;
+	slider_due = hal_time_us() + slider_debounce_us();
 	hal_sem_post(&wake);
 }
 
@@ -112,11 +128,12 @@ static void slider_init(void) {
 
 #ifdef FW89_SK65
 /* The SK65 matrix is scanned and debounced by a COP8. Drain its queued
- * transitions in order, without collapsing simultaneous key changes. */
-static const struct fw89_board_key *expander_keys;
-static uint8_t last_position;
-static uint64_t position_due;
-static uint64_t next_scan;
+ * transitions in order, without collapsing simultaneous key changes.
+ * Its line's falling edge asks for the read (doc/hw/sgold-sk65.md facts 8 and 9). */
+#define EXPANDER_AGAIN_US  10000u
+#define EXPANDER_FAILED_US 100000u
+static int expander_line;
+static volatile uint64_t expander_due = NEVER;
 static bool expander_down[FW89_KEY_EXPANDER_LIMIT];
 
 static uint8_t expander_key(uint8_t code) {
@@ -132,23 +149,59 @@ static uint8_t expander_key(uint8_t code) {
 	return FW89_KEY_NONE;
 }
 
-static void expander_poll(uint64_t now) {
-	next_scan = now + 10000;
-	uint8_t levels = slider_read();
-	if (levels != last_position) {
-		last_position = levels;
-		position_due = now + SLIDER_DEBOUNCE_US;
-	} else if (position_due && now >= position_due) {
-		position_due = 0;
-		input_core_slider(&core, levels, now);
-		hal_log(HAL_LOG_INFO, "sgold: keyboard position %u", levels);
-	}
+static void expander_asks(unsigned int line, void *arg) {
+	(void)arg;
+	hal_exti_disable(line);
+	expander_due = hal_time_us();
+	hal_sem_post(&wake);
+}
+
+static void switch_changed(int irq, void *arg) {
+	(void)irq;
+	slider_changed(0, arg);
+}
+
+static uint64_t expander_deadline(void) {
+	hal_irqstate_t state = hal_irq_save();
+	uint64_t due = expander_due;
+	hal_irq_restore(state);
+	return due;
+}
+
+static void expander_again(uint64_t due) {
+	hal_irqstate_t state = hal_irq_save();
+	if (due < expander_due)
+		expander_due = due;
+	hal_irq_restore(state);
+}
+
+static bool expander_init(void) {
+	unsigned int pin = 7, alt = 0;
+
+	expander_line = hal_gpio_exti_line(pin, &alt);
+	if (expander_line < 0 || hal_exti_attach((unsigned int)expander_line, HAL_EXTI_FALLING, SLIDER_IRQ_PRIO,
+	                                 expander_asks, NULL) < 0)
+		return false;
+	for (unsigned int i = 0; i < 2; i++)
+		if (hal_capcom_edge_attach(sk65_slider_lines[i], switch_changed, NULL) < 0)
+			return false;
+	return true;
+}
+
+static void expander_read(uint64_t now) {
+	hal_irqstate_t state = hal_irq_save();
+	expander_due = NEVER;
+	hal_irq_restore(state);
+	/* Enabling drops a pending edge: the line's level is read after it. */
+	hal_exti_enable((unsigned int)expander_line);
 	uint8_t events[16];
 	if (!hal_sk65_read(events)) {
 		hal_log(HAL_LOG_WARN, "input: SK65 keypad read failed");
-		next_scan = now + 100000;
+		expander_again(now + EXPANDER_FAILED_US);
 		return;
 	}
+	if (events[0])
+		expander_again(now + EXPANDER_AGAIN_US);
 	for (unsigned i = 0; i < sizeof(events) && events[i]; i++) {
 		uint8_t key = expander_key(events[i] & 0x7f);
 		bool down = (events[i] & 0x80) != 0;
@@ -186,11 +239,15 @@ int input_init(const struct input_timing *timing) {
 		bool ru = hal_sk65_ru();
 		expander_keys = ru ? sk65ru_keys : fw89_board()->keys;
 		slider_count = fw89_board()->slider_gpios;
-		last_position = slider_read();
-		hal_log(HAL_LOG_INFO, "sgold: SK65 layout %s position %u", ru ? "RU" : "US",
-		        last_position);
+		if (!expander_init()) {
+			hal_log(HAL_LOG_ERR, "input: SK65 interrupts failed");
+			return -1;
+		}
+		slider_lines_enable(true);
+		uint8_t levels = slider_read();
+		hal_log(HAL_LOG_INFO, "sgold: SK65 layout %s position %u", ru ? "RU" : "US", levels);
 		bool held = !hal_gpio_read(fw89_board()->end_gpio);
-		input_core_init(&core, timing ? timing : &defaults, held, last_position);
+		input_core_init(&core, timing ? timing : &defaults, held, levels);
 		if (held) {
 			expander_down[FW89_KEY_END_CALL] = true;
 			hal_log(HAL_LOG_INFO, "input: END held at start, ignored until released");
@@ -283,12 +340,20 @@ static bool start_scan(uint64_t now) {
 	if (expander_keys) {
 		/* The COP8 reports a held key as a press: held back until the read below. */
 		start_ignored = START_KEYS;
-		expander_poll(now);
+		expander_read(now);
 	}
 #endif
 	start_held = keys_now();
 	start_ignored = start_held & START_KEYS;
 	start_read = true;
+	/* END let go between input_init's read of its level and the controller's start: no scan tells. */
+	hal_irqstate_t state = hal_irq_save();
+	bool quiet = raw_head == raw_tail;
+	hal_irq_restore(state);
+	if (quiet && !core.end_armed && !(start_held & HAL_KEYPAD_KEY(fw89_board()->end_key))) {
+		core.end_armed = true;
+		hal_log(HAL_LOG_INFO, "input: END released");
+	}
 	if (start_ignored)
 		hal_log(HAL_LOG_INFO, "input: * held at start, ignored until released");
 	return true;
@@ -305,8 +370,8 @@ static void drain(uint64_t now) {
 	if (!start_scan(now))
 		return;
 #ifdef FW89_SK65
-	if (expander_keys && now >= next_scan)
-		expander_poll(now);
+	if (expander_keys && now >= expander_deadline())
+		expander_read(now);
 #endif
 	for (;;) {
 		hal_irqstate_t state = hal_irq_save();
@@ -336,7 +401,12 @@ static void drain(uint64_t now) {
 		hal_irq_restore(state);
 		/* Enabling drops a pending edge: read after it, so that no movement is missed. */
 		slider_lines_enable(true);
-		input_core_slider(&core, slider_read(), now);
+		uint8_t levels = slider_read();
+		input_core_slider(&core, levels, now);
+#ifdef FW89_SK65
+		if (expander_keys)
+			hal_log(HAL_LOG_INFO, "sgold: keyboard position %u", levels);
+#endif
 	}
 	input_core_tick(&core, now);
 }
@@ -361,8 +431,8 @@ bool input_wait(struct input_event *ev, uint32_t timeout_ms) {
 			due = s66_next;
 #endif
 #ifdef FW89_SK65
-		if (expander_keys && next_scan < due)
-			due = next_scan;
+		if (expander_keys && start_read && expander_deadline() < due)
+			due = expander_deadline();
 #endif
 		uint64_t slider = slider_deadline();
 		if (slider < due)

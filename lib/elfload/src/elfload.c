@@ -184,6 +184,8 @@ int elfload_parse(struct elfload *m, const void *elf, size_t len) {
 			        s.size > ELFLOAD_REGION_MAX - m->offset[i])
 				return fail(m, -ENOEXEC, "section %u overflows its region", i);
 			m->size[r] = m->offset[i] + s.size;
+			if (r == ELFLOAD_DATA && s.type != SHT_NOBITS)
+				m->data_stored = m->size[r];
 			if (a > m->align[r])
 				m->align[r] = a;
 		}
@@ -261,6 +263,13 @@ int elfload_version_cmp(const char *a, const char *b) {
 
 int elfload_requires(struct elfload *m, const char *(*version_of)(void *ctx, const char *provider),
         void *ctx) {
+	const char *lo = elfload_manifest(m, "sdk-min", 0), *hi = elfload_manifest(m, "sdk-max", 0);
+	if (lo || hi) {
+		const char *sdk = version_of(ctx, "core");
+		if (!sdk || (lo && elfload_version_cmp(sdk, lo) < 0) ||
+		        (hi && elfload_version_cmp(sdk, hi) > 0))
+			return fail(m, -ENOSYS, "incompatible SDK");
+	}
 	const char *req;
 	for (unsigned i = 0; (req = elfload_manifest(m, "requires", i)); i++) {
 		char provider[32];
@@ -274,8 +283,8 @@ int elfload_requires(struct elfload *m, const char *(*version_of)(void *ctx, con
 		if (!have)
 			return fail(m, -ENOENT, "needs %s, which is not installed", provider);
 		if (ge && elfload_version_cmp(have, ge + 2) < 0)
-			return fail(m, -EPROTO, "needs %s %s or newer, %s is installed", provider, ge + 2,
-			        have);
+			return fail(m, strcmp(provider, "core") ? -EPROTO : -ENOSYS,
+			        "needs %s %s or newer, %s is installed", provider, ge + 2, have);
 	}
 	return 0;
 }
@@ -313,8 +322,10 @@ static int resolve_imports(struct state *st) {
 		next = provider + strlen(provider) + 1;
 		struct elfload_symbol s = {0};
 		int ret = l->resolve(l->ctx, name, provider, &s);
+		if (ret == -ENOENT && strcmp(provider, "core"))
+			return fail(m, ret, "made for another version of %s, which has no %s", provider, name);
 		if (ret == -ENOENT)
-			return fail(m, ret, "%s does not export %s", provider, name);
+			return fail(m, -ENOSYS, "core does not export %s", name);
 		if (ret < 0)
 			return fail(m, ret, "%s: cannot resolve %s", provider, name);
 		for (unsigned b = 0; b < 64 && s.structs >> b; b++) {
@@ -325,7 +336,8 @@ static int resolve_imports(struct state *st) {
 			const struct elfload_abi *a = &l->abi[b];
 			long v = elfload_abi_version(elfload_manifest(m, "abi", 0), a->name);
 			if (v < a->min || v > a->version)
-				return fail(m, -EPROTO, "%s: built with struct %s v%ld, firmware takes v%u-%u",
+				return fail(m, v > a->version ? -ENOSYS : -EPROTO,
+				        "%s: built with struct %s v%ld, firmware takes v%u-%u",
 				        name, a->name, v, a->min, a->version);
 		}
 		st->address[i] = s.addr;
@@ -547,9 +559,11 @@ static int relocate(struct state *st, unsigned target, uint32_t off, unsigned ty
 }
 
 int elfload_link(struct elfload *m, const struct elfload_link *l) {
-	for (unsigned r = 0; r < ELFLOAD_REGIONS; r++)
-		if (m->size[r])
-			memset(l->dst[r], 0, m->size[r]);
+	for (unsigned r = 0; r < ELFLOAD_REGIONS; r++) {
+		uint32_t n = r == ELFLOAD_DATA && l->no_bss ? m->data_stored : m->size[r];
+		if (n)
+			memset(l->dst[r], 0, n);
+	}
 	for (unsigned i = 0; i < m->shnum; i++) {
 		struct shdr s = section(m, i);
 		if (m->region[i] != NOT_PLACED && s.type != SHT_NOBITS)

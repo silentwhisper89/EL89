@@ -3,10 +3,8 @@
  * hal/w2182: the stock S75 power-up, host-bus pins and MMICIF set-up as the SGOLD2 sees them, the
  * id read, the power-down, and hal_w2182_hold_flash_off() (D46) (doc/hw/w2182.md). With a chip
  * that answers, a read-only probe prints the registers whose stock values are read-modify-writes
- * or belong to the display path (doc/hw/w2182.md facts 18-23); it writes nothing new. The
- * emulator has no W2182 (doc/emu-gaps/2026-12-07-s75-w2182-host-bus.md), so there the id doesn't
- * match and the GPIO set-up and the probe are skipped; on a board without a W2182 nothing may be
- * touched.
+ * or belong to the display path (doc/hw/w2182.md facts 18-23); it writes nothing new. On a
+ * board without a W2182 nothing may be touched.
  */
 #include <errno.h>
 #include <stdint.h>
@@ -18,7 +16,7 @@
 
 #include "../tap.h"
 
-#if FW89_IMAGE_HAS_S75
+#if FW89_IMAGE_HAS_W2182
 /* An input's DATA bit reads the pin level (hal/gpio.h), so inputs are compared without it. */
 #define LEVEL HAL_GPIO_HIGH
 
@@ -66,7 +64,7 @@ static bool pins_are(const uint8_t *pins, unsigned int n, uint32_t config, unsig
 HALTEST_SUITE(w2182) {
 	uint32_t id = 0, lo = 0, hi = 0;
 
-#if !FW89_IMAGE_HAS_S75
+#if !FW89_IMAGE_HAS_W2182
 	const uint32_t before = GPIO_PIN(GPIO_CLKOUT2);
 	tap_eq_u32("no W2182: power-up", (uint32_t)-ENODEV, (uint32_t)hal_w2182_power_up(&id));
 	tap_eq_u32("no W2182: GPIO set-up", (uint32_t)-ENODEV, (uint32_t)hal_w2182_gpio_safe(&lo, &hi));
@@ -93,13 +91,13 @@ HALTEST_SUITE(w2182) {
 	tap_ok(pins_are(data_pins, sizeof(data_pins), 0x0033, 0, 0), "bus data pins ALT2");
 	tap_eq_u32("MMICIF CLC", 0x00010100, MMICIF_CLC & 0x00FFFF3D);
 	tap_eq_u32("MMICIF CONFIG mode", 1, MMICIF_CONFIG & 3);
-	tap_eq_u32("MMICIF +0x48", 0x0400090A, MMICIF_TRANSFER_CONFIG);
-	tap_eq_u32("MMICIF +0x50", 0x1F1F1F00, MMICIF_UNK50);
-	tap_eq_u32("MMICIF +0x54", 0x09000200, MMICIF_UNK54);
+	tap_eq_u32("MMICIF +0x48", 0x0400090A, MMICIF_TIMA(1));
+	tap_eq_u32("MMICIF +0x50", 0x1F1F1F00, MMICIF_TIMC(1));
+	tap_eq_u32("MMICIF +0x54", 0x09000200, MMICIF_TIMD(1));
 
 	if (ret == 0) {
 		tap_eq_u32("id", HAL_W2182_CHIP_ID, id);
-		tap_eq_u32("MMICIF +0x44 after the id", 0x158, MMICIF_UNK44 & 0x3D8);
+		tap_eq_u32("MMICIF +0x44 after the id", 0x158, MMICIF_BUSCON(1) & 0x3D8);
 		gpio_ret = hal_w2182_gpio_safe(&lo, &hi);
 		tap_eq_u32("GPIO set-up", 0, (uint32_t)gpio_ret);
 		tap_diag("GPIO 0x41C = 0x%08x, 0x420 = 0x%08x", (unsigned)lo, (unsigned)hi);
@@ -107,7 +105,7 @@ HALTEST_SUITE(w2182) {
 		probe();
 	} else {
 		tap_ok(ret == -ENODEV || ret == -ETIMEDOUT, "no chip: -ENODEV or -ETIMEDOUT");
-		tap_eq_u32("MMICIF +0x44 without a chip", 0x140, MMICIF_UNK44 & 0x3D8);
+		tap_eq_u32("MMICIF +0x44 without a chip", 0x140, MMICIF_BUSCON(1) & 0x3D8);
 		tap_eq_u32("no chip: GPIO set-up refused", (uint32_t)-ENODEV,
 		        (uint32_t)hal_w2182_gpio_safe(&lo, &hi));
 		tap_eq_u32("no chip: write refused", (uint32_t)-ENODEV,

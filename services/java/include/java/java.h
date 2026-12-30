@@ -17,7 +17,7 @@
  *                   reply 0, -ENOENT (no such jar), -EBUSY (a VM is running) or -ENOMEM.
  *                   A jar anywhere else (Files opens one on the card) is a path of up to
  *                   JAVA_PATH_MAX bytes, too long for a bus message: the caller stages it
- *                   with java_run_path_set() and sends JAVA_REQ_PATH as the jar's name.
+ *                   with java_run_path_set(), which writes its request ID into java_req.path.
  *   JAVA_REQ_STOP   a MIDlet is asked to end (destroyApp) and the VM is stopped after
  *                   JAVA_MIDLET_STOP_MS otherwise; a CLDC program's VM is stopped at once. The
  *                   VM takes a stop at its next time slice, a Java thread that never waits
@@ -32,9 +32,13 @@
  *                   in the background), javad's floor for the idle waits is 6.5 MHz instead
  *                   of 52 (D70); nothing else changes. Every run starts shown.
  * and publishes on BUS_TOPIC_JAVA
+ *   JAVA_REQ_FRONT  struct java_shown: whether the user sees the MIDlet (the UI's app manager): not
+ *                   while its app is minimized, nor behind a call, the switcher or a dialog of
+ *                   the phone. The MIDlet's canvas gets hideNotify() and showNotify()
  *   JAVA_EVT_OUTPUT  output is waiting in the buffer
  *   JAVA_EVT_STATE   struct java_status: the VM started, exited or failed
- *   JAVA_EVT_FRAME   a MIDlet put a new frame in the frame buffer (java_frame_take)
+ *   JAVA_EVT_FRAME   a MIDlet put a new frame in the frame buffer (java_frame_take); at most one
+ *                    waits for the UI at a time (java_frame_announce)
  *
  * Console: "fw89 java run JAR MAIN", "fw89 java stop", "fw89 java status" and "fw89 java
  * output" (drains the buffer); javad logs "javad: ..." lines.
@@ -45,37 +49,49 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include <strings.h>
 
 #include "bus/bus.h"
 #include "platform/paths.h"
 
 /* Where games go on the phone, a folder per game holding its .jar and .jad (the SDK's
    FW89_JAVA_DIR, doc/java-games.md): javad makes it when it is missing. A jar run by name
-   (java_req.path without JAVA_REQ_PATH) is under it. */
+   (java_req.path without a leading slash) is under it. */
 #define JAVA_DIR              "/data/Java"
 /* FW89's own Java files, under the root of every file FW89 writes for itself (D113): record
    stores, options and the developer switches below. */
 #define JAVA_OWN_DIR          FW89_VAR_JAVA
-#define JAVA_MIDP_DIR         "/rom" /* the image's own read-only files (D68) */
+#ifdef FW89_JAVA_PACKAGE
+#define JAVA_MIDP_DIR "/app/share/j2me" /* the j2me package's files (platform/appfs.h) */
+#else
+#define JAVA_MIDP_DIR "/rom" /* a RAM boot's own read-only files (D68) */
+#endif
 #define JAVA_MIDP_JAR         JAVA_MIDP_DIR "/midp20.jar" /* FW89's MIDP 2.0 classes */
 #define JAVA_RMS_DIR          JAVA_OWN_DIR "/rms" /* a directory per suite, a file per store */
 /* A file per suite, named as its record stores' directory: its options (fw89_java_options_set,
-   read by fw89.midp.Centre, which has the path too): "centre=auto|on|off", "size=WxH". */
+   read by fw89.midp.Centre, which has the path too): "centre=auto|on|off",
+   "scale=fit|smooth|integer|fill|off", "size=WxH", "platform=auto|fw89|siemens". */
 #define JAVA_OPTIONS_DIR      JAVA_OWN_DIR "/options"
+/* The length of the suite's name in its jar's file name: without ".jar", in any case. */
+static inline size_t java_suite_len(const char *file) {
+	size_t n = strlen(file);
+	return n > 4 && strcasecmp(file + n - 4, ".jar") == 0 ? n - 4 : n;
+}
 #define JAVA_MIDP_MAIN        "fw89.midp.Midp" /* their entry point */
 #define JAVA_HEAP_BYTES       (1024u * 1024u) /* the Java heap of a CLDC program */
 #define JAVA_MIDP_HEAP_BYTES  (6u * 1024u * 1024u) /* of a MIDlet suite: images are int[] */
-#ifdef FW89_SGOLD_FULL
-/* The SGOLD phones have 8 MiB of SDRAM, and a RAM-boot image takes 3.3 MiB of it: 3.1 MiB is
-   free when Java starts there. The stock S66's VM has a 1500 KiB heap (its HeapCapacity,
-   0x177000), the floor here; the native reserve is what a run on the S66 needs beside it. */
+/* A RAM boot leaves 3.1 MiB free when Java starts, on the SGOLD phones (8 MiB of SDRAM) as on the
+   others. The stock S66's VM has a 1500 KiB heap (its HeapCapacity, 0x177000), the floor here; the
+   SGOLD native reserve is what a run on the S66 needs beside it. */
 #define JAVA_MIDP_HEAP_MIN_BYTES (1536u * 1024u) /* the last try, after 6 through 2 MiB */
+#ifdef FW89_SGOLD_FULL
 #define JAVA_HEAP_RESERVE_BYTES  (1024u * 1024u) /* left free besides the heap: VM, services */
 #else
-#define JAVA_MIDP_HEAP_MIN_BYTES (2u * 1024u * 1024u) /* fallback only after 6 through 3 fail */
 #define JAVA_HEAP_RESERVE_BYTES  (1536u * 1024u) /* left free besides the heap: VM, services */
 #endif
 #define JAVA_OUTPUT_BYTES     4096 /* the output buffer: the newest lines are kept */
+#define JAVA_OUTPUT_MS        300  /* a running CLDC program's output is announced this often */
 #define JAVA_MIDLET_STOP_MS   1000 /* how long a MIDlet gets to end before the VM stops */
 #define JAVA_VM_STOP_MS       2000 /* how long the stopped VM gets to end before it is stuck */
 #define JAVA_VM_PRIORITY     50 /* SCHED_FIFO, below the UI's and the system's 100: a MIDlet that
@@ -91,7 +107,6 @@
 #define JAVA_FATAL_FILE       JAVA_OWN_DIR "/fatal" /* debug builds: the next run ends in a fatal error of the VM */
 #define JAVA_HANG_FILE        JAVA_OWN_DIR "/hang" /* debug builds: the next run takes its stop too late */
 #define JAVA_PATH_MAX         255 /* bytes of a jar's absolute path (without NUL) */
-#define JAVA_REQ_PATH         "/" /* java_req.path: the path staged with java_run_path_set() */
 
 enum java_state {
 	JAVA_IDLE = 0,
@@ -101,7 +116,7 @@ enum java_state {
 	JAVA_STUCK,  /* a stop was not taken (JAVA_REQ_STOP): the VM's thread goes on, no run starts */
 };
 
-/* The jar's path under JAVA_DIR (at most sizeof(path) - 1 bytes) and the main class; an
+/* The jar's name under JAVA_DIR or a staged request ID starting with '/' and the main class. An
    empty main class means a MIDlet suite: the VM runs JAVA_MIDP_MAIN on the jar and
    JAVA_MIDP_JAR. */
 struct java_req {
@@ -158,12 +173,25 @@ void java_set_library_ops(const struct java_library_ops *ops);
 size_t java_output_read(char *buf, size_t len);
 
 /*
- * The path of the next JAVA_REQ_RUN whose jar is JAVA_REQ_PATH: java_run_path_set() stages it
- * (an absolute path of at most JAVA_PATH_MAX bytes; -EINVAL otherwise), java_run_path_take()
- * copies it out once (false when none is staged or it does not fit len).
+ * Stages an absolute path of at most JAVA_PATH_MAX bytes and writes its ID in req->path.
+ * Returns -EINVAL for an invalid path or -EBUSY while another path is staged.
+ * javad takes the matching path once. The caller clears its ID after the bus call so an
+ * undelivered request releases the slot and a late request cannot take a later path.
  */
-int java_run_path_set(const char *path);
-bool java_run_path_take(char *out, size_t len);
+int java_run_path_set(const char *path, struct java_req *req);
+bool java_run_path_take(const char *id, char *out, size_t len);
+void java_run_path_clear(const char *id);
+/* The path of the jar that runs: javad sets it, "" once the run has ended. False when none runs
+   or it does not fit len. */
+void java_run_jar_set(const char *path);
+/* The phone's language and clock, which the next MIDlets are told (siemens_property.h): the SDK sets
+   them with each run. */
+struct java_locale {
+	bool russian, h12;
+};
+void java_locale_set(struct java_locale l);
+struct java_locale java_locale_get(void);
+bool java_run_jar_get(char *out, size_t len);
 /* True when output arrived since the last read; the reader clears it. */
 bool java_output_pending(void);
 void java_output_clear_pending(void);
@@ -191,6 +219,13 @@ void java_frame_release(void);
 /* What was written since the last call: x, y, w, h in area (w 0: nothing new). Returns the
    frame's number (0: none yet) or -ENOENT when no MIDlet has drawn. */
 int java_frame_take(int area[4]);
+/* The VM's thread, after a write: JAVA_EVT_FRAME, unless the UI has yet to see the one before (a
+   game may draw faster than the UI takes messages). The UI thread, when it has taken that event
+   off the bus and before it looks at the frame: the next write is announced again. */
+void java_frame_announce(void);
+void java_frame_announced(void);
+/* java_frame_announce's: no event waits, and from now on one does. */
+bool java_frame_due(void);
 void java_frame_reset(void);
 /* Makes the next run's buffer, still without a frame: javad does it before the VM's heap
    exists, so that the buffer, which outlives the run, does not split the heap's memory once

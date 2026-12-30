@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The VM's doubles and floats against the host's JDK (doc/java.md "Doubles"), debug image.
+"""The VM's doubles and floats against the host's JDK (doc/java.md "Doubles"), image.
 
 Runs test/java/math.jar (MathCLDC: CLDC 1.1's Math, Double and Float, the casts and the
 arithmetic bytecodes on edge cases, each pass of it again once the VM's compiler has taken the
@@ -81,7 +81,7 @@ def compare(want, got):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=('el71', 's75', 's68'))
+    p.add_argument('--board', required=True, choices=('el71', 's75', 'c81', 's68', 'c81'))
     p.add_argument('--name', help='emulator instance (default: java-math-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
     a = p.parse_args()
@@ -113,7 +113,7 @@ def main():
         sys.exit(f'FAIL {board}: java-math: MathCLDC failed on the host JDK')
 
     if not a.no_build:
-        if run([PY, 'tools/fw89.py', 'build', '--board', board, '--debug']).returncode != 0:
+        if run([PY, 'tools/fw89.py', 'build', '--board', board]).returncode != 0:
             sys.exit(f'FAIL {board}: java-math: the build failed')
     shutil.rmtree(work, ignore_errors=True)
     data = work / 'data'
@@ -123,7 +123,7 @@ def main():
     for f in ('math.jar', 'math.jad'):
         shutil.copyfile(ROOT / 'test/java' / f, data / 'Java' / f)
     flash_bin = work / 'flash.bin'
-    if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--debug', '--data-dir', data,
+    if run([PY, 'tools/fw89.py', 'flash', '--board', board, '--data-dir', data,
             '--no-samples', '--out', flash_bin]).returncode != 0:
         sys.exit(f'FAIL {board}: java-math: the flash failed (is FW89_FULLFLASH_'
                  f'{board.upper()} set?)')

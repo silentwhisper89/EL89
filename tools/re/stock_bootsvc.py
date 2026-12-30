@@ -26,7 +26,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import eeprom  # noqa: E402
 from stock_identity import Verdict, report  # noqa: E402
 
 BASE = 0xA0000000
@@ -46,7 +45,7 @@ KEY_SIZE = 16
 # What FW89's image serves, per image group (platform/power/bootsvc.c, its placement in
 # os/nuttx/boards/pmb887x/scripts/ld.script): the header addresses and the EELITE regions the hook
 # searches. Every flash image has the header at 0xA0080100, the SGOLD2 ones also at 0xA008FE00.
-# Keep in step with bootsvc.c.
+# Keep in step with bootsvc.c and, for the SGOLD phones, os/start/start.S.
 SGOLD2_HOOK = {'headers': (0xA0080100, 0xA008FE00),
                'eelite': ((0xA0040000, 0x40000), (0xA0040000, 0x20000))}
 FW89_HOOK = {
@@ -56,8 +55,9 @@ FW89_HOOK = {
     'e71': SGOLD2_HOOK,
     's75': SGOLD2_HOOK,
     's68': SGOLD2_HOOK,
+    'c81': SGOLD2_HOOK,
 }
-SGOLD2_BOARDS = ('el71', 'e71', 's75', 's68')
+SGOLD2_BOARDS = ('el71', 'e71', 's75', 's68', 'c81')
 
 
 def u16(d, o):
@@ -164,6 +164,7 @@ def partitions(d):
 
 
 def boot_key(d, hash_):
+    import eeprom  # here: it needs the sieeeprom host tool, which the S66 kit doesn't have
     for start, size, nsg in partitions(d):
         p = d[start:start + size]
         for bid in KEY_BLOCKS:

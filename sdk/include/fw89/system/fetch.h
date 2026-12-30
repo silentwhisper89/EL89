@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * One HTTP/1.1 GET on a thread (fetch.c): the app starts it, polls its progress and joins it
+ * One HTTP/1.1 request on a thread (fetch.c): the app starts it, polls its progress and joins it
  * when done. It resolves, connects, secures (https: the SDK's TLS client, fw89/tls.h), sends
  * the request and reads up to FETCH_MAX bytes into memory or streams to a sink. Status, headers
  * of interest and errors come back in the result.
@@ -15,8 +15,8 @@
 
 #include <fw89/system/url.h>
 
-#define FETCH_MAX (64u * 1024u)      /* body bytes kept; the rest of a longer page is dropped */
-#define FETCH_HEADERS_MAX 4096       /* bytes of status line and headers read */
+#define FETCH_MAX         (64u * 1024u) /* body bytes kept; the rest of a longer page is dropped */
+#define FETCH_HEADERS_MAX 4096          /* bytes of status line and headers read */
 #ifndef FETCH_TIMEOUT_MS
 #define FETCH_TIMEOUT_MS 60000 /* without a byte for this long: failed */
 #endif
@@ -28,24 +28,28 @@ enum fetch_state {
 	FETCH_SECURING,
 	FETCH_SENDING,
 	FETCH_RECEIVING,
+	FETCH_PACKING,
 };
 
 struct fetch_progress {
-	uint8_t state;    /* enum fetch_state */
-	uint32_t bytes;   /* body bytes so far */
-	uint32_t total;   /* Content-Length, 0 for none or chunked */
+	uint8_t state;  /* enum fetch_state */
+	uint32_t bytes; /* body bytes so far */
+	uint32_t total; /* Content-Length, 0 for none or chunked */
 	bool finished;
 };
 
 struct fetch_result {
-	int status;        /* the HTTP status code, 0 when the answer wasn't HTTP */
-	char reason[32];   /* the status line's text */
+	int status;      /* the HTTP status code, 0 when the answer wasn't HTTP */
+	char reason[32]; /* the status line's text */
 	char location[URL_MAX + 1];
 	bool location_long; /* there was one, too long for location, which is empty then */
 	char content_type[48];
 	uint32_t content_length; /* the header's value, 0 for none */
+	bool has_length;         /* the header was there: 0 is a length too */
 	bool chunked;
-	bool truncated;    /* more than FETCH_MAX bytes came: the body is cut */
+	bool gzip, unsupported_encoding; /* content coding, independent of chunk framing */
+	bool truncated;                  /* more than FETCH_MAX bytes came: the body is cut */
+	bool incomplete;   /* the connection ended before the length or the last chunk that it said */
 	bool no_body;      /* 1xx, 204, 304 or a HEAD-like answer: nothing to read */
 	int err;           /* 0, -ECANCELED, or the errno of the failure */
 	uint8_t tls_error; /* enum fw89_tls_error: why TLS refused (0: no TLS reason, the socket's) */
@@ -78,3 +82,10 @@ struct fetch_sink {
 	uint32_t size;
 };
 fetch *fetch_stream(const struct url *u, int prio, int *err, const struct fetch_sink *sink);
+/* Pack the system log directory on the worker, then POST the ZIP over HTTPS. */
+fetch *fetch_upload_logs(const struct url *u, int prio, int *err);
+/* Worker only. On success the caller frees the compressed snapshot. */
+int fw89_log_zip(void **data, size_t *size, bool (*cancel)(void *), void *ctx);
+
+/* Decode one bounded HTTP response after transfer framing has been removed. */
+int fetch_gunzip(char **data, size_t *len);

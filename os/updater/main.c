@@ -2,11 +2,11 @@
 /*
  * The updater (doc/updates.md): writes a firmware update after FW89 has ended. It is the only
  * program on the phone while it runs: one thread, no code or data in the flash, its own page
- * table and vectors, and two interrupts, the card's and the display's DMA.
+ * table and vectors, and at most two interrupts, the card's and the display's DMA (none on the SGOLD).
  *
- * In order: the update file into SDRAM if it fits, every CRC, the image's header, the flash's
- * chips and the places; only then the first erase. Blocks that hold their data already are left
- * alone. Any error before the first write restarts the phone as it was.
+ * In order: the flash's chips and the places, the update file into SDRAM if it fits, every CRC and
+ * the image's header, with the contents kept in SDRAM if they fit too; only then the first erase. Blocks that hold their data already are left
+ * alone. Any error before the first write leaves the phone as it was. phone.h has what differs by phone.
  *
  * Console lines: "updater: ...".
  */
@@ -18,7 +18,6 @@
 #include <hal/board.h>
 #include <hal/cfi.h>
 #include <hal/dif.h>
-#include <hal/light.h>
 #include <hal/os.h>
 #include <hal/stm.h>
 #include <hal/usart.h>
@@ -34,16 +33,21 @@
 #include "boot-internal.h"
 #include "mem.h"
 #include "miniz.h"
+#include "phone.h"
 #include "plan.h"
+
+_Static_assert(CACHE_BYTES == UPDATER_RAM_LIMIT, "ADB upload fits in cache");
 
 #define MAX_CHIPS     3
 #define BLOCK_MAX     0x40000u
 #define WINDOW        0x8000u
 #define TRIES         3
+#define FW_START      (FW89_FLASH_BASE + 0x80000u)
 #define CARD_WAIT_S   1800u
 #define NOTICE_MS     6000u
 #define FAILED_MS     120000u
 #define BAR_PIXELS    (320u * 16u)
+#define NUMBER_PIXELS (80u * 32u)
 /* The bar: checking is its first part, writing the rest. */
 #define CHECK_PERCENT 15u
 
@@ -51,14 +55,15 @@
 static uint8_t block[BLOCK_MAX] __attribute__((aligned(32)));
 static uint8_t window[WINDOW] __attribute__((aligned(32)));
 static uint16_t bar[BAR_PIXELS] __attribute__((aligned(32)));
+static uint16_t number[NUMBER_PIXELS] __attribute__((aligned(32)));
 
 static const struct updater_request *req;
 static struct hal_cfi_chip chips[MAX_CHIPS];
 static unsigned nchips;
 static bool cached, screen, writing;
 static uint32_t window_at = UINT32_MAX;
-
-uint32_t updater_reset_busap, updater_reset_record;
+/* All files' contents one after the other, checked, or NULL: they are inflated once more. */
+static uint8_t *contents;
 
 #define say(...) hal_log(HAL_LOG_INFO, "updater: " __VA_ARGS__)
 
@@ -96,12 +101,57 @@ void gfx_stat_add(int stage, uint32_t us, uint32_t pixels) {
 
 /* --- The screen ----------------------------------------------------------------------------- */
 
+static uint32_t tenths[UPDATER_NUMBERS];
+
+static void show_number(enum updater_number_id id) {
+	const struct updater_digits *d = &req->digits;
+	const struct updater_number *n = &req->number[id];
+	const uint16_t *glyphs = (const uint16_t *)((const uint8_t *)req + d->px);
+	uint32_t x = n->w, left = tenths[id];
+
+	if (!screen || !d->w || !n->w || (uint32_t)n->w * d->h > NUMBER_PIXELS)
+		return;
+	for (uint32_t i = 0; i < (uint32_t)n->w * d->h; i++)
+		number[i] = req->number_bg;
+	for (unsigned place = 0; place < 3 || left; place++) {
+		unsigned glyph = place == 1 ? UPDATER_GLYPHS - 1 : left % 10;
+		uint32_t w = d->advance[glyph];
+		if (place != 1)
+			left /= 10;
+		if (w > x || w > d->w)
+			break;
+		x -= w;
+		for (uint32_t y = 0; y < d->h; y++)
+			memcpy(number + y * n->w + x, glyphs + (glyph * d->h + y) * d->w, w * 2);
+	}
+	display_flush(n->x, n->y, n->x + n->w - 1, n->y + d->h - 1, number);
+}
+
+static void count(uint32_t checked, uint32_t written) {
+	static struct tally tally;
+
+	tally_count(&tally, checked, written);
+	const uint32_t now[UPDATER_NUMBERS] = {[UPDATER_NUMBER_CHECKED] = tally.checked,
+	        [UPDATER_NUMBER_WRITTEN] = tally.written, [UPDATER_NUMBER_SAME] = tally.same};
+	for (unsigned i = 0; i < UPDATER_NUMBERS; i++)
+		if (now[i] != tenths[i]) {
+			tenths[i] = now[i];
+			show_number(i);
+		}
+}
+
 static void show(enum updater_picture_id id) {
 	const struct updater_picture *p = &req->picture[id];
 
 	if (screen && p->w)
 		display_flush(p->x, p->y, p->x + p->w - 1, p->y + p->h - 1,
 		        (const uint16_t *)((const uint8_t *)req + p->px));
+	if (id == UPDATER_PICTURE_SCREEN)
+		show_number(UPDATER_NUMBER_CHECKED);
+	if (id == UPDATER_PICTURE_WRITING || id == UPDATER_PICTURE_DONE) {
+		show_number(UPDATER_NUMBER_WRITTEN);
+		show_number(UPDATER_NUMBER_SAME);
+	}
 }
 
 static void progress(uint32_t percent) {
@@ -119,31 +169,12 @@ static void progress(uint32_t percent) {
 
 /* --- The end -------------------------------------------------------------------------------- */
 
-static _Noreturn void restart(void) {
-	int ret = 0;
-
-	/* As power_restart(): the boost must be off before the reset frees the pins on it. */
-	for (unsigned i = 0; i < TRIES; i++)
-		if ((ret = hal_light_boost_off()) == 0)
-			break;
-	if (ret < 0) {
-		say("boost not confirmed off, switching off");
-		hal_usart0_flush();
-		hal_pmic_wdt_force_off(true);
-	}
-	say("restart");
-	hal_usart0_flush();
-	hal_scu_reset();
-	for (;;)
-		;
-}
-
 static _Noreturn void stop(const char *why, uint32_t at) {
 	hal_log(HAL_LOG_ERR, "updater: FAIL %s at %08x, %s", why, (unsigned)at,
 	        writing ? "the firmware is incomplete" : "nothing written");
 	show(writing ? UPDATER_PICTURE_FAILED : UPDATER_PICTURE_REFUSED);
 	hal_msleep(writing ? FAILED_MS : NOTICE_MS);
-	restart();
+	phone_leave();
 }
 
 /* --- The update file ------------------------------------------------------------------------ */
@@ -222,6 +253,10 @@ static uint32_t file_at(uint32_t off, uint32_t want, const uint8_t **p) {
 }
 
 static void load(void) {
+	if (req->where.source == UPDATER_SOURCE_RAM) {
+		cached = true;
+		return;
+	}
 	uint32_t total = 0;
 	const struct updater_run *run = (const void *)((const uint8_t *)req + req->runs);
 
@@ -318,18 +353,6 @@ static bool stream_read(uint8_t *dst, uint32_t len) {
 
 /* --- The checks ----------------------------------------------------------------------------- */
 
-static bool region_kept(uint32_t addr, uint32_t size) {
-	const struct fw89_board *b = fw89_board();
-
-	for (unsigned i = 0; i < b->region_count; i++) {
-		const struct fw89_board_region *r = &b->regions[i];
-		if (strcmp(r->name, "fw") && strncmp(r->name, "apps", 4) &&
-		        addr < r->start + r->size && r->start < addr + size)
-			return true;
-	}
-	return b->exit_size && addr < b->exit_start + b->exit_size && b->exit_start < addr + size;
-}
-
 static const struct hal_cfi_chip *chip_at(uint32_t addr) {
 	for (unsigned i = 0; i < nchips; i++)
 		if (addr >= chips[i].base && addr - chips[i].base < chips[i].size)
@@ -338,7 +361,7 @@ static const struct hal_cfi_chip *chip_at(uint32_t addr) {
 }
 
 static void check_places(void) {
-	const uint32_t end = fw89_board()->data_start;
+	const uint32_t end = phone_end();
 
 	for (uint32_t at = FW89_FLASH_BASE; at < end;) {
 		if (nchips == MAX_CHIPS)
@@ -346,6 +369,8 @@ static void check_places(void) {
 		int err = hal_cfi_probe(at, &chips[nchips]);
 		if (err)
 			stop(hal_cfi_strerror(err), at);
+		if (!phone_chip(&chips[nchips]))
+			stop("chip", at);
 		say("chip %08x %u KiB, %04x:%04x", (unsigned)chips[nchips].base,
 		        (unsigned)(chips[nchips].size >> 10), chips[nchips].vendor, chips[nchips].device);
 		at = chips[nchips].base + chips[nchips].size;
@@ -353,21 +378,28 @@ static void check_places(void) {
 	}
 	for (uint32_t i = 0; i < req->nfiles; i++) {
 		const struct updater_file *f = &req->file[i];
-		if (!f->size || f->addr < FW89_FLASH_FW_START || f->addr >= end || f->size > end - f->addr ||
-		        region_kept(f->addr, f->size) ||
-		        (i && f[-1].addr + f[-1].size > f->addr))
+		if (!phone_writable(f->addr, f->size) || (i && f[-1].addr + f[-1].size > f->addr))
 			stop("place", f->addr);
 		for (uint32_t a = f->addr, start, size; a < f->addr + f->size; a = start + size) {
 			const struct hal_cfi_chip *c = chip_at(a);
 			if (!c || hal_cfi_block(c, a, &start, &size) || size > BLOCK_MAX ||
-			        region_kept(start, size) || start + size > end)
+			        !phone_writable(start, size))
 				stop("block", a);
+			/* Locked down: no unlock lifts it, so the write would fail half-way. */
+			int lock = c->cmdset == HAL_CFI_CMDSET_INTEL_EXT ? hal_cfi_lock_state(c, start) : 0;
+			if (lock < 0 || (lock & 2))
+				stop("lock", start);
 		}
 	}
 }
 
 static void check_files(uint32_t total) {
+	const uint32_t room = (req->file_size + HAL_DCACHE_LINE - 1) & ~(HAL_DCACHE_LINE - 1u);
+	uint8_t *keep = NULL;
 	uint32_t done = 0;
+
+	if (cached && total <= CACHE_BYTES - room)
+		keep = (uint8_t *)(uintptr_t)(CACHE_START + room);
 
 	for (uint32_t i = 0; i < req->nfiles; i++) {
 		const struct updater_file *f = &req->file[i];
@@ -376,10 +408,11 @@ static void check_files(uint32_t total) {
 		stream_open(f);
 		for (uint32_t at = 0, n; at < f->size; at += n) {
 			n = f->size - at < WINDOW ? f->size - at : WINDOW;
-			if (!stream_read(block, n))
+			uint8_t *to = keep ? keep + done : block;
+			if (!stream_read(to, n))
 				stop("contents", f->addr + at);
-			if (at == 0 && f->addr == FW89_FLASH_FW_START &&
-			        (n < UPD89_HEADER_BYTES || memcmp(block + 0x3C, "CJKTFW89", 8)))
+			if (at == 0 && f->addr == FW_START &&
+			        (n < UPD89_HEADER_BYTES || memcmp(to + 0x3C, "CJKTFW89", 8)))
 				stop("header", f->addr);
 			done += n;
 			progress(CHECK_PERCENT / 2 +
@@ -388,40 +421,51 @@ static void check_files(uint32_t total) {
 		if (st.crc != f->crc)
 			stop("CRC", f->addr);
 	}
+	contents = keep;
 }
 
 /* --- Writing -------------------------------------------------------------------------------- */
 
+/* Where to read the flash at ADDR. What was erased or programmed since is read from the chip again
+ * only after flash_changed(). */
+static uint8_t *flash_at(uint32_t addr) {
+	return (uint8_t *)(uintptr_t)(addr - FW89_FLASH_BASE + FLASH_CACHED);
+}
+
+static void flash_changed(uint32_t start, uint32_t size) {
+	hal_dcache_invalidate(flash_at(start), size);
+}
+
 static int program(const struct hal_cfi_chip *c, uint32_t start, uint32_t size, bool erase) {
-	const uint8_t *now = (const uint8_t *)(uintptr_t)start;
+	const uint8_t *now = flash_at(start);
 	int err = erase ? hal_cfi_erase(c, start) : 0;
 
+	flash_changed(start, size);
 	for (uint32_t at = 0; at < size && !err; at += c->buffer_size) {
 		if (memcmp(now + at, block + at, c->buffer_size))
 			err = hal_cfi_program(c, start + at, block + at, c->buffer_size);
 		hal_pmic_wdt_poll();
 	}
+	flash_changed(start, size);
 	return err ? err : memcmp(now, block, size) ? HAL_CFI_ERR_VERIFY : 0;
 }
 
-/* The block at START gets block[]. */
-static void write_block(const struct hal_cfi_chip *c, uint32_t start, uint32_t size) {
+/* The block at START gets block[]; false if it held it already. */
+static bool write_block(const struct hal_cfi_chip *c, uint32_t start, uint32_t size) {
 	int err = 0;
 
 	for (unsigned i = 0; i < TRIES; i++) {
-		enum block_need need =
-		        block_need((const uint8_t *)(uintptr_t)start, block, size, c->buffer_size);
+		enum block_need need = block_need(flash_at(start), block, size, c->buffer_size);
 		if (need == BLOCK_SAME)
-			return;
+			return i > 0;
 		if (!writing)
 			show(UPDATER_PICTURE_WRITING);
 		writing = true;
-		/* From here on the phone doesn't return to a stock firmware. */
-		updater_reset_record = 0;
 		err = hal_cfi_apps_open(start, size);
 		if (!err)
 			err = hal_cfi_unlock(c, start);
-#if FW89_IMAGE_HAS_S75
+		phone_writing();
+#if HAL_CFI_DYB
 		bool protect = false;
 		if (err == HAL_CFI_ERR_LOCKED && c->cmdset == HAL_CFI_CMDSET_AMD) {
 			err = hal_cfi_apps_dyb(c, start, false);
@@ -431,14 +475,14 @@ static void write_block(const struct hal_cfi_chip *c, uint32_t start, uint32_t s
 		if (!err)
 			err = program(c, start, size, need == BLOCK_ERASE);
 		hal_cfi_lock(c, start);
-#if FW89_IMAGE_HAS_S75
+#if HAL_CFI_DYB
 		if (protect && hal_cfi_apps_dyb(c, start, true))
 			say("%08x left unprotected", (unsigned)start);
 #endif
 		hal_cfi_apps_open(0, 0);
 		if (!err) {
 			say("%08x %s", (unsigned)start, need == BLOCK_ERASE ? "erased, written" : "written");
-			return;
+			return true;
 		}
 		say("%08x: %s", (unsigned)start, hal_cfi_strerror(err));
 	}
@@ -446,41 +490,47 @@ static void write_block(const struct hal_cfi_chip *c, uint32_t start, uint32_t s
 }
 
 static void write_files(uint32_t total) {
-	uint32_t i = 0, at = 0, done = 0, same = 0, blocks = 0;
+	uint32_t i = 0, at = 0, done = 0, written = 0, same = 0, blocks = 0;
 
-	stream_open(&req->file[0]);
+	if (!contents)
+		stream_open(&req->file[0]);
 	while (i < req->nfiles) {
-		uint32_t start, size;
+		uint32_t start, size, before = done;
 		const struct hal_cfi_chip *c = chip_at(req->file[i].addr + at);
 		hal_cfi_block(c, req->file[i].addr + at, &start, &size);
 		/* What no file covers keeps its contents. */
-		memcpy(block, (const void *)(uintptr_t)start, size);
+		if (req->file[i].addr + at > start || req->file[i].size - at < size)
+			memcpy(block, flash_at(start), size);
 		while (i < req->nfiles && req->file[i].addr + at < start + size) {
 			const struct updater_file *f = &req->file[i];
 			uint32_t to = f->addr + at - start, n = size - to;
 			if (n > f->size - at)
 				n = f->size - at;
-			if (!stream_read(block + to, n))
+			if (contents)
+				memcpy(block + to, contents + done, n);
+			else if (!stream_read(block + to, n))
 				stop("contents", start);
 			at += n;
 			done += n;
 			if (at < f->size)
 				break;
-			if (st.crc != f->crc)
+			if (!contents && st.crc != f->crc)
 				stop("CRC", f->addr);
 			at = 0;
-			if (++i < req->nfiles)
+			if (++i < req->nfiles && !contents)
 				stream_open(&req->file[i]);
 		}
-		if (block_need((const uint8_t *)(uintptr_t)start, block, size, c->buffer_size) ==
-		        BLOCK_SAME)
-			same++;
+		if (write_block(c, start, size))
+			written += done - before;
 		else
-			write_block(c, start, size);
+			same++;
+		hal_pmic_wdt_poll();
 		blocks++;
+		count(done, written);
 		progress(CHECK_PERCENT + (uint32_t)((uint64_t)done * (100 - CHECK_PERCENT) / total));
 	}
 	say("%u blocks, %u of them already right", (unsigned)blocks, (unsigned)same);
+	say("%u bytes written, %u already there", (unsigned)written, (unsigned)(done - written));
 }
 
 /* --- Start ---------------------------------------------------------------------------------- */
@@ -489,6 +539,14 @@ static void write_files(uint32_t total) {
 _Noreturn void updater_main(const struct updater_request *from, uint32_t size) {
 	extern uint32_t _sbss[], _ebss[];
 
+	/* The image is already in SRAM. Move the upload down first: copying the
+	 * request or clearing .bss could otherwise destroy its last bytes. */
+	if (from->where.source == UPDATER_SOURCE_RAM) {
+		uint32_t n = from->file_size;
+		if (!n || n > CACHE_BYTES || (uintptr_t)from < CACHE_START + updater_ram_span(n))
+			__builtin_trap();
+		memmove((void *)(uintptr_t)CACHE_START, (const uint8_t *)from - updater_ram_span(n), n);
+	}
 	memmove((void *)(uintptr_t)REQUEST_START, from, size);
 	for (uint32_t *p = _sbss; p < _ebss; p++)
 		*p = 0;
@@ -510,33 +568,39 @@ _Noreturn void updater_main(const struct updater_request *from, uint32_t size) {
 	        upd89_crc32(0, (const uint8_t *)req + head, size - head) != req->crc)
 		hal_panic("updater: bad request");
 	fw89_board_set(board);
-	updater_reset_busap = req->reset_busap;
-	updater_reset_record = req->reset_record;
 	bare_os_init();
+	if (!phone_begin(req))
+		hal_panic("updater: no such layout");
 
 	int ret = display_adopt((int)req->panel_strap);
 	screen = ret == 0;
 	say("%s, %u files, %u bytes on the %s, display %d", board->name, (unsigned)req->nfiles,
 	        (unsigned)req->file_size,
+	        req->where.source == UPDATER_SOURCE_RAM ? "RAM buffer" :
 	        req->where.source == UPDATER_SOURCE_CARD ? "card" : "phone", ret);
 	show(UPDATER_PICTURE_SCREEN);
 	show(UPDATER_PICTURE_READING);
 	progress(0);
 
-	uint32_t total = 0;
+	uint32_t total = 0, began = hal_stm_us(), loaded, checked;
 	for (uint32_t i = 0; i < req->nfiles; i++)
 		total += req->file[i].size;
 	if (!total)
 		stop("size", 0);
 	check_places();
 	load();
+	loaded = hal_stm_us();
 	check_files(total);
-	say("checked%s, writing", cached ? " in memory" : "");
+	checked = hal_stm_us();
+	say("checked%s, writing", contents ? ", kept in memory" : cached ? " in memory" : "");
 	show(UPDATER_PICTURE_WRITING);
 	write_files(total);
+	say("%u ms to read the file, %u to check it, %u to compare and write",
+	        (unsigned)((loaded - began) / 1000), (unsigned)((checked - loaded) / 1000),
+	        (unsigned)((hal_stm_us() - checked) / 1000));
 	progress(100);
 	show(UPDATER_PICTURE_DONE);
 	say("done");
-	hal_msleep(1500);
-	restart();
+	hal_msleep(DONE_MS);
+	phone_leave();
 }

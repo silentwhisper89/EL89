@@ -18,11 +18,11 @@
 #pragma once
 
 #define FW89_API_VERSION_MAJOR 0
-#define FW89_API_VERSION_MINOR 86
+#define FW89_API_VERSION_MINOR 105
 #define FW89_API_VERSION       ((FW89_API_VERSION_MAJOR << 8) | FW89_API_VERSION_MINOR)
 
-/* The firmware release version shown by About, the boot screen and the image header. */
-#define FW89_VERSION "0.87.0"
+/* The EL89 release version shown by About, the boot screen and the image header. */
+#define FW89_VERSION "0.88.0"
 
 /* FW89_API_VERSION of the firmware this runs on. */
 unsigned fw89_api_version(void);

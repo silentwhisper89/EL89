@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: MIT
 """One image, the phone found at start (D84; hal/src/board/board_detect.c).
 
-The debug image of sgold2-132x176, the same file in build/s75-debug and build/s68-debug, with
+The image of sgold2-132x176, the same file in build/<board> of its phones, with
 the phone's own stock data put in by fw89img build-flash (FW89_FULLFLASH_<BOARD>):
-  1. --board s75 on siemens-s75 and siemens-s75+spansion (the S75's AMD dies), --board s68 on
-     siemens-s68 and siemens-s68+intel-pair: the banner's "board=<b> hwid=<n>", the start's "board: <b>
+  1. --board s75 on siemens-s75 and siemens-s75+spansion (AMD dies), --board c81 on siemens-c81 and
+     siemens-c81+spansion, --board s68 on siemens-s68 and siemens-s68+intel-pair: the banner's "board=<b> hwid=<n>", the start's "board: <b>
      image=sgold2-132x176, <facts>" with the chip, the dies on CS0/CS2/CS3, the hardware ID and
      the bootcore the emulated phone has, and "fw89 board" saying the same (not on the AMD dies);
      The other dies of the stocks' tables FW89 drives (doc/hw/flash-chips.md), fitted to the phone
@@ -18,7 +18,7 @@ the phone's own stock data put in by fw89img build-flash (FW89_FULLFLASH_<BOARD>
      NuttX.
 The instances are always stopped.
 
-  test/emu/board_detect_test.py --board s75|s68 [--base FULLFLASH] [--name N] [--no-build]
+  test/emu/board_detect_test.py --board s75|s68|c81 [--base FULLFLASH] [--name N] [--no-build]
 """
 import argparse
 import os
@@ -40,10 +40,14 @@ FACTS = {
            'hwid 400, bootcore BC75 0202',
     's75+spansion': 'chip 1b00 rev [0-9a-f]{2}, flash cs0 0001:227e 32M cs2 0001:227e 32M '
                     'cs3 none, hwid 400, bootcore BC75 0202',
+    'c81+spansion': 'chip 1b00 rev [0-9a-f]{2}, flash cs0 0001:227e 32M cs2 0001:227e 32M '
+                    'cs3 none, hwid 412, bootcore BC85 0300',
     's68+intel-pair': 'chip 1b00 rev [0-9a-f]{2}, flash cs0 0089:880d 32M cs2 0089:881c 32M '
                       'cs3 none, hwid 404, bootcore BC85 0300',
     's68': 'chip 1b00 rev [0-9a-f]{2}, flash cs0 0020:8819 64M cs2 none cs3 none, hwid 404, '
            'bootcore BC85 0300',
+    'c81': 'chip 1b00 rev [0-9a-f]{2}, flash cs0 0089:880d 32M cs2 0089:881c 32M cs3 none, '
+           'hwid 412, bootcore BC85 0300',
     'el71': 'chip 1b00 rev [0-9a-f]{2}, flash cs0 0020:8819 64M cs2 none cs3 none, hwid 408, '
             'bootcore BC85 0300',
 }
@@ -59,14 +63,15 @@ for device, (cs0, cs2) in SWAPS.items():
             else f'cs0 0089:{cs0} 32M cs2 0089:{cs2} 32M')
     FACTS[device] = (f'chip 1b00 rev [0-9a-f]{{2}}, flash {dies} cs3 none, hwid {400 if phone == "s75" else 404}, '
                      f'bootcore {"BC75 0202" if phone == "s75" else "BC85 0300"}')
-HWID = {'s75': 400, 's68': 404}
-PHONES = ('s75', 's68')
+HWID = {'s75': 400, 's68': 404, 'c81': 412}
+PHONES = ('s75', 's68', 'c81')
 # The emulated phones each phone's flash is started on: the S75's with its Intel and its AMD dies,
 # the S68's as an S68 and on the EL71 (hardware ID 408), which no board of the image is.
 DEVICES = {'s75': ('s75', 's75+spansion', 's75+flash-0089.880d-0089.880d',
                    's75+flash-0089.8819-0089.881c'),
            's68': ('s68', 's68+intel-pair', 's68+flash-0089.880d-0089.880d', 's68+flash-0089.887e',
-                   'el71')}
+                   'el71'),
+           'c81': ('c81', 'c81+spansion')}
 
 
 def log_of(name):
@@ -88,7 +93,7 @@ def check_flash_boot(device, path, failures):
     """The emulator can fetch code even when the die ignored its read configuration."""
     with path.open('rb') as stream:
         boot = stream.read(512 * 1024).decode(errors='replace')
-    if device == 's75+spansion':
+    if device.endswith('+spansion'):
         if 'at 00004186 ignored' in boot:
             failures.append(f'{device}: Intel command on Spansion flash')
         expected = []
@@ -144,9 +149,9 @@ def good(name, flash, device, board, failures):
             failures.append(f'{label}: "{text}", expected board {board}, image {IMAGE}, '
                             f'{FACTS[device]}')
         check_flash_boot(device, log_of(name).with_name('trace.log'), failures)
-        if device == 's75+spansion':
+        if device.endswith('+spansion'):
             return
-        if not wait(name, re.compile(rb'fw89_main: start board=%s ' % board.encode()), 90):
+        if not wait(name, re.compile(rb'fw89_main: start board=%s\r?\n' % board.encode()), 90):
             failures.append(f'{label}: no "fw89_main: start board={board}"')
             return
         # The flash carries an empty /data (test/emu/data_image.py): the boot mounts it.
@@ -195,15 +200,15 @@ def main():
     if not base:
         sys.exit(f'board_detect_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', IMAGE, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', IMAGE])
     failures = []
-    images = [ROOT / 'build' / f'{b}-debug' / f'fw89-{b}.img' for b in PHONES]
+    images = [ROOT / 'build' / f'{b}' / f'fw89-{b}.img' for b in PHONES]
     if images[0].read_bytes() != images[1].read_bytes():
         failures.append(f'{images[0].relative_to(ROOT)} and {images[1].relative_to(ROOT)} differ')
     else:
         print(f'image: {images[0].stat().st_size} bytes, the same for {" and ".join(PHONES)}',
               flush=True)
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     flash = out / 'flash-test-detect.bin'
     run([FW89IMG, 'build-flash', '--flashmap', out / 'gen/flashmap.json', '--base',
          str(Path(base).resolve()), '--image', out / f'fw89-{a.board}.img', '--out', flash] +

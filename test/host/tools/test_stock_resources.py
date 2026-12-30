@@ -33,12 +33,13 @@ def synthetic(board):
 
 
 def image():
+    regions = [(16, 0xa0080000, 0x780000), (21, 0xa0800000, 0x800000), (21, 0xa1000000, 0x800000)]
     data = bytearray(b'\xff') * 0x70401
     struct.pack_into('<II', data, 0, 0xe51ff004, 0xa0080110)
-    # The shared 132x176 image on flash map 5: header version 2, fw and one apps region.
-    struct.pack_into('<I8sBBH', data, 56, 0xa0080000, b'CJKTFW89', 2, 2, 5)
+    # The shared 132x176 image on flash map 5: header version 2, fw and two apps regions.
+    struct.pack_into('<I8sBBH', data, 56, 0xa0080000, b'CJKTFW89', 2, len(regions), 5)
     struct.pack_into('<H8sII', data, 0x52, 0, b'132x176', len(data), 0xffffffff)
-    for i, (kind, start, size) in enumerate([(16, 0xa0080000, 0x780000), (21, 0xa0800000, 0x800000)]):
+    for i, (kind, start, size) in enumerate(regions):
         struct.pack_into('<III', data, 0x84 + i * 12, kind, start, size)
     data[0x64:0x84] = bytes(32)
     data[0x64:0x84] = hashlib.sha256(data).digest()
@@ -114,7 +115,7 @@ class Resources(unittest.TestCase):
             f.check_image(old, m)
 
     def test_compact_install(self):
-        for board in ('s75', 's68'):
+        for board in ('s75', 's68', 'c81'):
             with self.subTest(board=board):
                 self.check_install(board)
 
@@ -126,24 +127,58 @@ class Resources(unittest.TestCase):
             img = image()
             (out / f'fw89-{board}.img').write_bytes(img)
             with patch.object(fw89, 'out_dir', return_value=out):
-                fw89.publish_install(board, False)
+                fw89.publish_install(board)
                 self.assertFalse(list(out.glob('*.bin')))
                 with patch.object(f, 'embedded', return_value=True):
-                    fw89.publish_install(board, False)
+                    fw89.publish_install(board)
                 path, = out.glob('*.bin')
                 self.assertEqual(path.name, f'FW89_{board.upper()}_From_0008.bin')
                 self.assertEqual(path.read_bytes(), img.ljust(0x80000, b'\xff'))
                 self.assertFalse(list(out.rglob('*.zip')))
 
-    def test_no_donor(self):
+    def test_vendor_resources(self):
+        for name in json.loads((f.VENDOR / 'sha256.json').read_bytes()):
+            self.assertTrue(f.vendor(name))
+        for phone, m in self.maps.items():
+            bank = f.vendor(f'{phone}.f89s')
+            self.assertEqual(f.index_size(bank), len(bank))
+            self.assertTrue(f.embedded(f.marker(phone) + bank, phone, m))
+
+    def test_one_dump_for_shared_image(self):
         with tempfile.TemporaryDirectory() as directory:
+            gen = Path(directory)
+            for phone, m in self.maps.items():
+                (gen / f'flashmap-{phone}.json').write_text(json.dumps(m))
+            for phone in self.maps:
+                group = [p for p in self.maps if f.IMAGE[p] == f.IMAGE[phone]]
+                path = gen / 'dump'
+                path.write_bytes(synthetic(phone))
+                env = {f'FW89_FULLFLASH_{phone.upper()}': str(path)}
+                with patch.dict('os.environ', env, clear=True), patch.object(
+                        f, 'stock_area', return_value=f.vendor(f'{phone}.f89s')) as area:
+                    fallback = embedded_audio.generate(group, gen)
+                    area.assert_called_once()
+                    self.assertEqual(set(fallback), set(group) - {phone})
+                    for sibling, (_, stream) in fallback.items():
+                        self.assertIn(f.sha(stream), self.maps[sibling]['dsp']['stream_sha256'])
+                with patch.dict('os.environ', env, clear=True), self.assertRaises(ValueError):
+                    embedded_audio.generate(group, gen)
+
+    def test_no_donor(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict('os.environ', {}, clear=True):
             root = Path(directory)
+            phones = ['s75', 's68', 'c81']
+            for phone in phones:
+                (root / f'flashmap-{phone}.json').write_text(json.dumps(self.maps[phone]))
+            fallback = embedded_audio.generate(phones, root)
+            self.assertEqual(set(fallback), set(phones))
             header = root / 'fw89_embedded.h'
-            header.write_bytes(b'stale private bytes')
-            with patch.dict('os.environ', {}, clear=True):
-                with self.assertRaisesRegex(ValueError, 'FW89_FULLFLASH_S75'):
-                    embedded_audio.generate(['s75', 's68'], root)
-            self.assertEqual(header.read_bytes(), b'stale private bytes')
+            for phone in phones:
+                self.assertIn(f'resources_{phone}[]', header.read_text())
+            saved = header.read_bytes()
+            with patch.object(f, 'vendor', return_value=b'corrupt'), self.assertRaises(ValueError):
+                embedded_audio.generate(phones, root)
+            self.assertEqual(header.read_bytes(), saved)
 
     def test_reject_damaged_index(self):
         for tail in (b'', b'F89S', bytes(4096), f.marker('s75')):

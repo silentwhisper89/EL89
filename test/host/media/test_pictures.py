@@ -47,8 +47,8 @@ def scene(w, h, seed=1):
 
 
 def smooth(w, h):
-    """A scene without detail finer than a twentieth of the picture, for scaling: the decoders'
-    box filter and Pillow's differ on what is finer than the output's pixels."""
+    """A scene without detail finer than a twentieth of the picture, for scaling: JPEG's reduced
+    transform and Pillow's box filter differ on what is finer than the output's pixels."""
     return scene(max(w // 20, 2), max(h // 20, 2)).resize((w, h), Image.BICUBIC)
 
 
@@ -229,6 +229,19 @@ def box(a, tw, th):
     return np.asarray(Image.fromarray(a, 'RGB').resize((tw, th), Image.BOX))
 
 
+def area(a, tw, th):
+    """An exact reduction, a pixel shared between the targets it lies under (Pillow's box filter
+    takes whole pixels)."""
+    def along(m, n):  # differences of the running sum at the targets' edges
+        total = np.concatenate([np.zeros((1,) + m.shape[1:]), np.cumsum(m, 0)])
+        at = np.arange(n + 1) * m.shape[0] / n
+        i = np.minimum(at.astype(int), m.shape[0] - 1)
+        edge = total[i] + (at - i).reshape(-1, 1, 1) * m[i]
+        return np.diff(edge, axis=0) * n / m.shape[0]
+    out = along(along(a.astype(np.float64), th).transpose(1, 0, 2), tw).transpose(1, 0, 2)
+    return np.clip(out + 0.5, 0, 255).astype(np.uint8)
+
+
 class Pictures(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -278,6 +291,23 @@ class Pictures(unittest.TestCase):
         p = self.path(name)
         im.save(p, **kw)
         return p
+
+    def test_bmx_strip(self):
+        # Four distinct frames, odd width and padded scan lines.
+        strip = Image.new('RGB', (13, 28))
+        colors = ['red', 'green', 'blue', 'white']
+        for i, color in enumerate(colors):
+            strip.paste(color, (0, 7*i, 13, 7*(i+1)))
+        p = self.path('strip.BMX')
+        strip.save(p, format='BMP')
+        info = self.probe(p)
+        self.assertEqual((info['w'], info['h'], info['frames']), (13, 7, 4))
+        for i in range(5):
+            want = np.asarray(Image.new('RGB', (13, 7), colors[i % 4]))
+            self.close_to(self.decode(p, frames=i+1), want, 0)
+        self.assertEqual(self.decode(p, 6, 6).shape, (3, 6, 3))
+        Image.new('RGB', (13, 27)).save(p, format='BMP')
+        self.assertLess(self.probe(p), 0)
 
     # --- Formats against Pillow --------------------------------------------------------------
 
@@ -558,9 +588,7 @@ class Pictures(unittest.TestCase):
 
     def test_gif_memory(self):
         """Memory follows the picture: a still streams (a few KB beside the copy, however
-        large), an animation holds a 2-byte canvas whatever its frame count (D76 amended
-        2026-12-11; stb_image held 4 bytes a pixel, 8 animated, and wanted 1.5 MiB more
-        free in one block)."""
+        large), an animation holds a 2-byte canvas whatever its frame count (D76)."""
         big = scene(2000, 2000).quantize(256)
         p = self.save(big, 'still-2000.gif', interlace=False)
         self.assertEqual(self.decode(p, 246, 246).shape, (246, 246, 3))
@@ -685,6 +713,24 @@ class Pictures(unittest.TestCase):
                 self.assertEqual(self.probe(p)['format'], formats[name.split('.')[1]])
                 self.close_to(self.decode(p), over(Image.open(p)), 0.01, 1, name)
 
+    def test_bmp_top_down(self):
+        im = scene(61, 40)  # rows padded to four bytes
+        a = np.asarray(im)[..., ::-1]
+        rows = b''.join(r.tobytes() + b'\0' for r in a)
+        p = self.path('down.bmp')
+        p.write_bytes(b'BM' + struct.pack('<IIIIiiHHIIiiII', 54 + len(rows), 0, 54, 40, 61, -40, 1,
+                                          24, 0, len(rows), 0, 0, 0, 0) + rows)
+        self.close_to(self.decode(p), np.asarray(im), 0.0, 0, 'top-down')
+
+    def test_read_ahead(self):
+        """Files of many reads, which a thread does ahead of the decoder."""
+        im = scene(700, 500)
+        for name, limit in (('a.png', 0), ('a.bmp', 0), ('a.ppm', 0), ('a.tga', 0), ('a.jpg', 40)):
+            p = self.save(im, name, **({'quality': 98, 'subsampling': 0} if limit else {}))
+            self.assertGreater(p.stat().st_size, 100_000, name)
+            self.close_to(self.decode(p), np.asarray(im), 2.0 if limit else 0.0, limit, name)
+            self.run_tool('decode-mem', p, 4096, 4096, self.path('mem.ppm'))
+
     def test_tga_needs_name_or_footer(self):
         p = self.save(scene(16, 16), 'x.tga')
         q = self.path('x-tga.bin')
@@ -753,6 +799,19 @@ class Pictures(unittest.TestCase):
                       what='fit')
         small = self.save(scene(20, 10), 'small.png')
         self.assertEqual(self.decode(small, 132, 176).shape, (10, 20, 3))
+
+    def test_fit_detail(self):
+        """The scaler is a mean by area: lines a pixel wide come out even at every reduction."""
+        y, x = np.mgrid[0:330, 0:250]
+        a = np.full((330, 250, 3), 255, np.uint8)
+        a[(x % 7 == 0) | (y % 5 == 0)] = (10, 40, 90)
+        rgb = self.save(Image.fromarray(a, 'RGB'), 'lines.png')
+        alpha = self.save(Image.fromarray(a, 'RGB').convert('RGBA'), 'lines-alpha.png')
+        for box_ in (240, 200, 176, 150, 132, 97, 60, 11):
+            for p in (rgb, alpha):
+                with self.subTest(p.name, box=box_):
+                    got = self.decode(p, box_, box_)
+                    self.close_to(got, area(a, got.shape[1], got.shape[0]), 1.5, 9, 'lines')
 
     def test_oversized(self):
         # Headers that claim more than the limits, with no data behind them.

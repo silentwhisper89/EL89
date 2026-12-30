@@ -8,24 +8,23 @@
  * - Where the stock builds a BUSCON value field by field while its chip select is disabled, only
  *   the last value is written, and repeated writes of the value a register already holds are left
  *   out (ebu-sdram.md fact 23).
- * - Step 4, the probe for more flash on CS2/CS6 and CS3/CSEMU, is left out: its result is known
- *   (nothing on the EL71; the S75's second chip is CS2, step 7). The slow timing the probe leaves
- *   in the aliases CS6 and CSEMU is written where the stock later enables them (steps 7 and 9).
- *   The EL71 therefore ends with CS2 and CS6 cleared instead of the probe's disabled 0x90000000
+ * - Step 4, the probe for more flash on CS2/CS6 and CS3/CSEMU, is left out: FW89's own ID probe
+ *   (below) has found the dies. The slow timing the probe leaves in the aliases CS6 and CSEMU is
+ *   written where the stock later enables them (steps 7 and 9). The EL71 therefore ends with CS2
+ *   and CS6 cleared instead of the probe's disabled 0x90000000
  *   windows.
  * - SDRMREF0 is written as 0x19 rather than 0xA19 (fact 6a).
  *
- * RAM-boot images (FW89_RAMBOOT, doc/ramboot.md) run from SDRAM that the bsp's preloader set up,
- * so they use hal_boot_ebu_ram() instead: the SDRAM controller keeps the preloader's settings, as
- * the bsp's hardware-validated flasher89 does after the same clock switch, and the flash is mapped
+ * RAM-boot images (FW89_RAMBOOT, doc/ramboot.md) run from SDRAM that the bsp's preloader set up, so
+ * they use hal_boot_ebu_ram() instead: the SDRAM controller keeps the preloader's settings, as the
+ * bsp's hardware-validated flasher89 does after the same clock switch, and the flash is mapped
  * write-protected with the stock's asynchronous timing, CS4 as CS0's alias for the NOR driver's
- * commands to the stock FFS volumes (D38 amended 2026-12-11).
+ * commands to the stock FFS volumes and to EEFULL's two fields (D38, D130, D137).
  *
  * Every image first runs hal_boot_flash_probe_ids(), for the board detection (D84), before the
  * clock switch and before any board-specific write: the stock's read-only ID probe on CS0, CS2 and
- * CS3 (doc/hw/nor-flash.md facts 22-26; D38 amended 2026-12-10) and CS0's OTP read for the IMEI
- * (D38 amended 2026-12-11, the IMEI). The board's values below are chosen by the descriptor it
- * finds (hal_boot_ebu_for()).
+ * CS3 (doc/hw/nor-flash.md facts 22-26; D38) and CS0's OTP read for the IMEI (D38). The board's
+ * values below are chosen by the descriptor it finds (hal_boot_ebu_for()).
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -44,10 +43,6 @@
 
 /* CS0 as the bootcore leaves it: 0xA0000000, 64 MiB (boot-handover.md fact 18), disabled. */
 #define BOOT_WINDOW 0xA0000010u
-
-/* Slowest asynchronous timing, write-protected (fact 11). */
-#define SLOW_BUSCON 0x80520637u
-#define SLOW_BUSAP  0xFFFFFFFFu
 
 /* The stock's restart (doc/hw/watchdog.md fact 29, its SRAM routine 0x8AA88). */
 #define RESET_BUSAP_SLOWEST 0xFFFFFFFFu
@@ -134,7 +129,7 @@ static const struct hal_boot_ebu ebu_spansion_pair = {
         .reset_busap = 0x88F21000u,
 };
 
-/* Any other die FW89 drives (D84 amendment 2026-12-16): the probe's timing, write protected. */
+/* Any other die FW89 drives (D84): the probe's timing, write protected. */
 static const struct hal_boot_ebu ebu_async_single = {
         .flash_window = 0xA0000010u,
         .async_buscon = SLOW_BUSCON,
@@ -158,7 +153,8 @@ const struct hal_boot_ebu *hal_boot_ebu_select(const struct fw89_board *board,
                                                const struct hal_board_facts *facts) {
 	switch (hal_board_flash_timing(facts)) {
 	case HAL_FLASH_SINGLE_BURST:
-		/* Each stock writes its own (flash-chips.md fact 5); the S75's has none, so the EL71's. */
+		/* Each stock writes its own (flash-chips.md fact 5); the S75's and C81's have none, so
+		 * the EL71's. */
 		return board->phone == FW89_PHONE_S68 ? &ebu_s68 : &ebu_el71;
 	case HAL_FLASH_INTEL_PAIR:
 		return &ebu_intel_pair;
@@ -171,14 +167,23 @@ const struct hal_boot_ebu *hal_boot_ebu_select(const struct fw89_board *board,
 	}
 }
 
+#if !defined(FW89_UPDATER)
+/* C81 and S68 use the same restart timing even with two dies (board-c81.md fact 36). */
+static uint32_t reset_busap(const struct hal_boot_ebu *ebu) {
+	if (fw89_board_is(FW89_PHONE_C81) || fw89_board_is(FW89_PHONE_S68))
+		return RESET_BUSAP_SLOWEST;
+	return ebu->reset_busap;
+}
+#endif
+
 uint32_t hal_boot_ebu_reset_busap(void) {
 #ifdef FW89_UPDATER
 	extern uint32_t updater_reset_busap; /* os/updater/main.c */
 	return updater_reset_busap;
 #elif defined(FW89_RAMBOOT)
-	return hal_boot_ebu_for(fw89_board())->reset_busap;
+	return reset_busap(hal_boot_ebu_for(fw89_board()));
 #else
-	return hal_boot_ebu_select(fw89_board(), hal_board_facts())->reset_busap;
+	return reset_busap(hal_boot_ebu_select(fw89_board(), hal_board_facts()));
 #endif
 }
 
@@ -190,6 +195,7 @@ const struct hal_boot_ebu *hal_boot_ebu_for(const struct fw89_board *board) {
 	case FW89_PHONE_S68:
 		return &ebu_s68;
 	case FW89_PHONE_S75:
+	case FW89_PHONE_C81:
 		return &ebu_intel_pair;
 	default:
 		return NULL;
@@ -679,17 +685,27 @@ HAL_RAMFUNC void hal_boot_ebu_ram(const struct hal_boot_ebu *e) {
 }
 #endif /* FW89_RAMBOOT */
 
-/* Puts the SDRAM into self-refresh or takes it out (the bsp's flasher89 clocks.c). */
+/* More polls than the controller can need; past them the clock switch goes on as without them. */
+#define SELF_REFRESH_POLLS 10000u
+
+/* Puts the SDRAM into self-refresh or takes it out, and waits until the controller says so, as the
+ * stock does (its SRAM routines 0x8A1E4 and 0x8A228). */
 HAL_RAMFUNC void hal_boot_sdram_self_refresh(bool enter) {
 	uint32_t cmd = enter ? EBU_SDRMREF_SELFREN : EBU_SDRMREF_SELFREX;
+	uint32_t done = enter ? EBU_SDRMREF_SELFRENST : EBU_SDRMREF_SELFREXST;
 
 	EBU_SDRMREF(0) |= cmd;
+	for (unsigned int n = SELF_REFRESH_POLLS; !(EBU_SDRMREF(0) & done) && n; n--)
+		;
 	EBU_SDRMREF(0) &= ~cmd;
 }
 
+#endif
+
+#if !defined(FW89_SGOLD_ONLY) || !defined(FW89_RAMBOOT)
 /* The stock's restart (doc/hw/watchdog.md fact 29, its SRAM routine 0x8AA88): RF_CLK parked
    around CS0 and CS2 going asynchronous with the slowest timing the stock uses there (busap:
-   the board's). */
+   the board's). The SGOLD stocks set CS2 only where they found a second die. */
 #define RESET_BUSCON  0x80520600u
 #define RF_CLK_IN     GPIO_PS_MANUAL
 #define RF_CLK_LOW    (GPIO_PS_MANUAL | GPIO_DIR_OUT)
@@ -701,24 +717,54 @@ HAL_RAMFUNC void hal_boot_ebu_restart(uint32_t busap) {
 	GPIO_PIN(GPIO_RF_CLK) = RF_CLK_LOW;
 	EBU_BUSCON(0) = RESET_BUSCON;
 	EBU_BUSAP(0) = busap;
-	EBU_BUSCON(2) = RESET_BUSCON;
-	EBU_BUSAP(2) = busap;
+#ifdef FW89_SGOLD_ONLY
+	if (EBU_ADDRSEL(2) & ENABLE)
+#endif
+	{
+		EBU_BUSCON(2) = RESET_BUSCON;
+		EBU_BUSAP(2) = busap;
+	}
 	GPIO_PIN(GPIO_RF_CLK) = RF_CLK_PULLUP;
 	GPIO_PIN(GPIO_RF_CLK) = RF_CLK_IN;
 	for (volatile unsigned i = 0; i < RF_CLK_SETTLE; i++)
 		;
 }
+#endif
+
+#ifdef FW89_DIAG_132
+/* S66 A11E8B58: alias off. A replacement pair keeps WP on between commands. */
+static HAL_ALWAYS_INLINE void sgold_async(const struct sgold_cs *c, unsigned cs) {
+	EBU_ADDRSEL(cs) = c->window;
+	EBU_BUSCON(cs) = c->async_buscon;
+	EBU_BUSAP(cs) = c->async_busap;
+	EBU_ADDRSEL(cs + 4) = 0;
+	EBU_ADDRSEL(cs) = c->window | ENABLE;
+}
+
+static inline struct sgold_found found_of(const struct hal_boot_flash_id *d) {
+	return (struct sgold_found){d->vendor, d->device, d->device2, d->cmdset, d->size_log2};
+}
 
 #endif
 
 #if defined(FW89_SGOLD_ONLY) && defined(FW89_RAMBOOT)
+/* Match an installed image on the SK65. The loader maps CS0 only. The timings are for the
+ * 104 MHz bus, so a slower one is safe too. */
+void hal_sgold_second_die(const struct hal_board_facts *f) {
+	struct sgold_found cs0 = found_of(&f->die[0]), cs2 = found_of(&f->die[1]);
+	struct sgold_flash flash;
+
+	if (sgold_flash_of(&cs0, &cs2, sgold_layout(f->model), &flash) && flash.cs[1].kind == SGOLD_ASYNC)
+		sgold_async(&flash.cs[1], 2);
+}
+
 /* Keep the base fixed, widen only after board identification. */
 HAL_RAMFUNC void hal_sgold_expand_ram(void) {
 	EBU_ADDRSEL(1) = SDRAM_WINDOW | ENABLE;
 }
 #endif
 
-#if defined(FW89_DIAG_132) && !defined(FW89_RAMBOOT)
+#if defined(FW89_DIAG_132) && !defined(FW89_RAMBOOT) && !defined(FW89_UPDATER)
 /* The S66 uses the same EBU registers but distinct timings. doc/hw/sgold-startup.md. */
 static HAL_ALWAYS_INLINE void set_mode(unsigned bank) {
 	EBU_SDRMOD(bank) = 0x23;
@@ -798,24 +844,11 @@ static HAL_ALWAYS_INLINE void sgold_burst(const struct sgold_cs *c, unsigned cs)
 	EBU_BUSCON(cs + 4) = c->async_buscon | WP;
 }
 
-/* The stock's asynchronous driver (S66 A11E8B58): writable, its alias off. */
-static HAL_ALWAYS_INLINE void sgold_async(const struct sgold_cs *c, unsigned cs) {
-	EBU_ADDRSEL(cs) = c->window;
-	EBU_BUSCON(cs) = c->async_buscon;
-	EBU_BUSAP(cs) = c->async_busap;
-	EBU_ADDRSEL(cs + 4) = 0;
-	EBU_ADDRSEL(cs) = c->window | ENABLE;
-}
-
 static HAL_ALWAYS_INLINE void sgold_cs(const struct sgold_cs *c, unsigned cs) {
 	if (c->kind == SGOLD_BURST)
 		sgold_burst(c, cs);
 	else if (c->kind == SGOLD_ASYNC)
 		sgold_async(c, cs);
-}
-
-static struct sgold_found found_of(const struct hal_boot_flash_id *d) {
-	return (struct sgold_found){d->vendor, d->device, d->device2, d->cmdset, d->size_log2};
 }
 
 /* Controller 0 with the 16 MiB type for the stock's probe, then CS0, then controller 1 with the

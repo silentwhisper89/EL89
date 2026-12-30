@@ -7,7 +7,7 @@ AMPLIFIER_GAIN_2 (0x44) = 0x62, TONE_CONTROL (0x46) = 0x67 and MONO_CONTROL (0x4
 over its routing. With key clicks off nothing is written. The writes are read from the emulator's
 PMIC trace; the sound itself is not judged.
 
-  test/emu/key_click_test.py --board e71|el71|s68|s75 [--base FULLFLASH] [--name N] [--no-build]
+  test/emu/key_click_test.py --board e71|el71|s68|s75|c81 [--base FULLFLASH] [--name N] [--no-build]
 """
 import argparse
 import os
@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_image  # noqa: E402
-from settings_test import (BOOTED, OPEN_SETTINGS, SCRIPT_OPEN_SOUND, SCRIPT_SOUND,  # noqa: E402
+from settings_test import (BOOTED, SCRIPT_OPEN_SOUND, SCRIPT_SOUND,  # noqa: E402
                            TRACE,  # noqa: E402
                            Phone, emu_ok, run, setup_ui)
 from uidemo import EMU, FW89IMG, ROOT, wait_registered  # noqa: E402
@@ -26,8 +26,8 @@ import emu  # noqa: E402
 
 GAIN_2, TONE, MONO = 0x44, 0x46, 0x42
 KEY_CLICK_EN = 0x08
-# SCRIPT_OPEN_SOUND leaves the volume row selected; this reaches "Key clicks" and switches it on.
-CLICKS_ON = SCRIPT_SOUND[:10]
+# From Sound's first row to "Key clicks", and on.
+CLICKS_ON = SCRIPT_SOUND[:SCRIPT_SOUND.index('center') + 1]
 
 
 def pmic_writes(rundir, first_line):
@@ -68,9 +68,9 @@ def press(phone, key, failures, label):
 
 def check(a, base):
     failures = []
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     flash = out / f'flash-test-key-click.bin'
     run([FW89IMG, 'build-flash', '--flashmap', out / 'gen/flashmap.json', '--base', base,
          '--image', out / f'fw89-{a.board}.img', '--out', flash] +
@@ -91,7 +91,7 @@ def check(a, base):
             print(f'note: {err}', flush=True)
         if not setup_ui(phone, failures, 'setup'):
             return failures
-        for k in OPEN_SETTINGS + SCRIPT_OPEN_SOUND + CLICKS_ON:
+        for k in SCRIPT_OPEN_SOUND + CLICKS_ON:
             press(phone, k, failures, 'key clicks on')
 
         mark = trace_lines(rundir)
@@ -114,7 +114,7 @@ def check(a, base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['e71', 'el71', 's68', 's75'])
+    p.add_argument('--board', required=True, choices=['e71', 'el71', 's68', 's75', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: key-click-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')

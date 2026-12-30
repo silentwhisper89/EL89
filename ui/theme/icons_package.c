@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* The icons package's library: ui/theme/icon_package.c pins it to learn when the package's files,
- * the icon packs under /app/share/icons, can be read. */
+/* The icons package's library: ui/theme/icons.c pins it to learn when the package's files, the
+ * icon packs, can be read. */
 #include <fw89/package.h>
 
 FW89_LIBRARY("icons", "1.0");

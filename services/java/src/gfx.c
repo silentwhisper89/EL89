@@ -48,7 +48,7 @@ void gfx_fill(int32_t *px, int scan, int x0, int y0, int x1, int y1, uint32_t ar
 
 bool gfx_blit_inside(int x0, int y0, int x1, int y1, int sp, int du, int dv, int len) {
 	if (x1 <= x0 || y1 <= y0)
-		return true;
+		return false;
 	int64_t ex = (int64_t)(x1 - 1 - x0) * du, ey = (int64_t)(y1 - 1 - y0) * dv;
 	int64_t lo = sp + (ex < 0 ? ex : 0) + (ey < 0 ? ey : 0);
 	int64_t hi = sp + (ex > 0 ? ex : 0) + (ey > 0 ? ey : 0);
@@ -86,15 +86,29 @@ int gfx_image_copy(int32_t *dst, int w, int h, const int32_t *src,
    left-to-right order for overlapping self copies. */
 static __attribute__((noinline)) void copy_opaque(uint32_t *d, const uint32_t *s, int n) {
 	typedef uint32_t pixels4 __attribute__((vector_size(16), aligned(4)));
-	int i = 0;
-	for (; i <= n - 4; i += 4) {
-		pixels4 v;
-		__builtin_memcpy(&v, __builtin_assume_aligned(s + i, 4), sizeof(v));
-		v |= (uint32_t)0xff000000u;
-		__builtin_memcpy(__builtin_assume_aligned(d + i, 4), &v, sizeof(v));
+	/* End at the right edge as in gfx_fill. Repeating up to three
+	   pixels avoids a scalar tail on every clipped row. */
+	if (n >= 4) {
+		int i = 0;
+		for (;;) {
+			pixels4 v;
+			__builtin_memcpy(&v, __builtin_assume_aligned(s + i, 4), sizeof(v));
+			v |= (uint32_t)0xff000000u;
+			__builtin_memcpy(__builtin_assume_aligned(d + i, 4), &v, sizeof(v));
+			if (i == n - 4)
+				return;
+			i = i + 4 < n - 4 ? i + 4 : n - 4;
+		}
 	}
-	for (; i < n; i++)
+	for (int i = 0; i < n; i++)
 		d[i] = 0xff000000u | s[i];
+}
+
+static inline void put_alpha(uint32_t *d, uint32_t p) {
+	if (p >= 0xff000000u)
+		*d = p;
+	else if (p >= 0x01000000u)
+		*d = blend(p, *d);
 }
 
 void gfx_blit(int32_t *dst, int scan, int x0, int y0, int x1, int y1, const int32_t *src,
@@ -102,6 +116,18 @@ void gfx_blit(int32_t *dst, int scan, int x0, int y0, int x1, int y1, const int3
 	int n = x1 - x0;
 	if (n <= 0)
 		return;
+	/* A one-pixel column needs only the vertical stride. */
+	if (n == 1 && alpha == GFX_BLEND) {
+		for (int y = y0; y < y1; y++, sp += dv)
+			put_alpha((uint32_t *)dst + (size_t)y * scan + x0, (uint32_t)src[sp]);
+		return;
+	}
+	/* If both rectangles have tightly packed rows, process the whole
+	   span in order, paying the row setup and tail cost only once. */
+	if (du == 1 && dv == n && scan == n && y1 > y0) {
+		n *= y1 - y0;
+		y1 = y0 + 1;
+	}
 	for (int y = y0; y < y1; y++, sp += dv) {
 		uint32_t *d = (uint32_t *)dst + (size_t)y * scan + x0;
 		const uint32_t *s = (const uint32_t *)src + sp;
@@ -126,13 +152,8 @@ void gfx_blit(int32_t *dst, int scan, int x0, int y0, int x1, int y1, const int3
 			}
 			continue;
 		}
-		for (int i = 0; i < n; i++, s += du) {
-			uint32_t p = *s, a = p >> 24;
-			if (a == 255)
-				d[i] = p;
-			else if (a != 0)
-				d[i] = blend(p, d[i]);
-		}
+		for (int i = 0; i < n; i++)
+			put_alpha(d + i, s[i * du]);
 	}
 }
 

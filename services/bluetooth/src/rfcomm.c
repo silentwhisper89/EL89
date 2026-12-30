@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* One RFCOMM stream, for incoming FTP or outgoing Object Push. */
+/* One RFCOMM stream, for incoming FTP or Object Push, or outgoing Object Push. */
 #include "rfcomm.h"
+#include "inbox.h"
 #include <obex/server.h>
 #include <obex/packet.h>
+#include <platform/rtc.h>
+#include <storaged/storaged.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <stdatomic.h>
@@ -21,6 +24,8 @@ enum { SABM = 0x3f, UA = 0x73, DISC = 0x53, UIH = 0xef, PF = 0x10,
 
 struct rfcomm {
 	struct obex_server obex;
+	struct inbox *inbox; /* a server's */
+	bool files;
 	FILE *file;
 	const char *name;
 	enum { CONNECT, HEADERS, BODY, FINAL, DONE } stage;
@@ -42,6 +47,8 @@ struct rfcomm {
 	unsigned head, tail;
 };
 
+enum { LOGGED_BYTES = 32768 }; /* a listing is smaller */
+
 /* Only one file session can own the link. Settings reads the snapshot
  * without blocking the worker on a UI lock during transfers. */
 static atomic_uint get_percent;
@@ -61,18 +68,23 @@ static int space(void *ctx, const char *path, uint64_t *total, uint64_t *avail) 
 	return 0;
 }
 
-struct rfcomm *rfcomm_open(bool writable) {
+struct rfcomm *rfcomm_open(bool files, bool writable) {
 	static const struct obex_root roots[] = {
 	        {"Data", "/data", "W", ""},
 	        {"MMCard", "/card", "RW", "R"},
 	};
 	struct rfcomm *r = calloc(1, sizeof(*r));
+	if (r && !(r->inbox = inbox_open())) {
+		free(r);
+		r = NULL;
+	}
 	if (r) {
 		r->frame = 127;
+		r->files = files;
 		obex_server_init(&r->obex, &(struct obex_server_config){
 		    .roots = roots, .nroots = sizeof(roots) / sizeof(roots[0]),
 		    .max_packet = MAX_PACKET, .body_chunk = MAX_PACKET - 32,
-		    .listing_max = 128 * 1024, .ops.space = space, .file_browsing = 1,
+		    .listing_max = 128 * 1024, .ops = {.space = space, .local_time = rtc_local}, .file_browsing = 1,
 		    .read_only = !writable});
 	}
 	return r;
@@ -83,9 +95,14 @@ void rfcomm_close(struct rfcomm *r) {
 		fclose(r->file);
 	else if (r) {
 		get_percent = 0;
+		inbox_close(r->inbox);
 		obex_server_free(&r->obex);
 	}
 	free(r);
+}
+
+static bool served(const struct rfcomm *r, unsigned dlci) {
+	return dlci == INBOX_CHANNEL << 1 || (r->files && dlci == FILES_CHANNEL << 1);
 }
 
 static uint8_t fcs(const uint8_t *p, size_t n) {
@@ -231,7 +248,7 @@ static int mcc(struct rfcomm *r, const uint8_t *p, size_t n) {
 	if (!(p[0] & 2))
 		return 0;
 	uint8_t reply[10];
-	if (!r->file && p[0] == PN && n == 10 && !r->open && p[2] == 2) {
+	if (!r->file && p[0] == PN && n == 10 && !r->open && served(r, p[2])) {
 		unsigned size = p[6] | (p[7] << 8);
 		if (size < 23)
 			return -EPROTO;
@@ -271,6 +288,13 @@ static int dispatch(struct rfcomm *r) {
 		return 0;
 	if (r->file)
 		return client_reply(r, len);
+	if (r->dlci == INBOX_CHANNEL << 1) {
+		r->total = inbox_request(r->inbox, r->input, len, r->output, MAX_PACKET);
+		r->sent = 0;
+		r->received -= len;
+		memmove(r->input, r->input + len, r->received);
+		return 0;
+	}
 	unsigned op = r->input[0] & 127;
 	if (r->op != op || !r->packets) {
 		r->report = r->start = milliseconds();
@@ -284,6 +308,9 @@ static int dispatch(struct rfcomm *r) {
 	r->total = obex_server_request(&r->obex, r->input, len, r->output, sizeof(r->output));
 	uint32_t now = milliseconds();
 	r->processing += now - before;
+	bool create = r->input[0] == OBEX_OP_SETPATH && len >= 5 && !r->input[3];
+	if (r->output[0] == OBEX_RSP_SUCCESS && !r->obex.cfg.read_only && (op == 2 || create))
+		storaged_files_changed();
 	if (r->input[0] == OBEX_OP_CONNECT || r->input[0] == OBEX_OP_SETPATH) {
 		unsigned depth = 0;
 		if (r->obex.root >= 0) {
@@ -292,8 +319,11 @@ static int dispatch(struct rfcomm *r) {
 			for (; *p; p++)
 				depth += *p == '/';
 		}
-		printf("bluetooth: OBEX %s status=%02x depth=%u\n",
-		       r->input[0] == OBEX_OP_CONNECT ? "CONNECT" : "SETPATH", r->output[0], depth);
+		/* A PC's file manager opens the same folder several times a second. */
+		if (r->input[0] == OBEX_OP_CONNECT || r->output[0] != 0xa0 || create)
+			printf("bluetooth: OBEX %s status=%02x depth=%u writable=%d\n",
+			       r->input[0] == OBEX_OP_CONNECT ? "CONNECT" : "SETPATH", r->output[0], depth,
+			       !r->obex.cfg.read_only);
 	}
 	if (op == 2 || op == 3) {
 		const uint8_t *packet = op == 2 ? r->input : r->output;
@@ -307,7 +337,7 @@ static int dispatch(struct rfcomm *r) {
 		uint32_t total = r->body_bytes + r->obex.remaining;
 		unsigned percent = (uint64_t)r->body_bytes * 100 / total;
 		get_percent = percent ? percent : 1;
-		if (r->packets == 1 || now - r->report >= 10000) {
+		if (now - r->report >= 10000) {
 			printf("bluetooth: GET %u/%u ms=%u processing=%u max=%u frame=%u credits=%u\n",
 			       r->body_bytes, (unsigned)total, (unsigned)(now - r->start), (unsigned)r->processing,
 			       (unsigned)r->obex.peer_max, r->frame, r->credits);
@@ -317,7 +347,10 @@ static int dispatch(struct rfcomm *r) {
 		get_percent = 0;
 	}
 	if (r->output[0] != 0x90) {
-		if (r->output[0] == 0xa0 && (op == 2 || op == 3) && r->packets > 1)
+		if (op == 2)
+			printf("bluetooth: PUT status=%02x bytes=%u writable=%d\n", r->output[0],
+			       r->body_bytes, !r->obex.cfg.read_only);
+		if (r->output[0] == 0xa0 && (op == 2 || op == 3) && r->body_bytes >= LOGGED_BYTES)
 			printf("bluetooth: OBEX %s requests=%u ms=%u bytes=%u\n", op == 2 ? "PUT" : "GET",
 			       r->packets, (unsigned)(milliseconds() - r->start), r->body_bytes);
 		r->packets = 0;
@@ -358,7 +391,7 @@ int rfcomm_receive(struct rfcomm *r, const uint8_t *p, size_t n) {
 	if (type == SABM && !len) {
 		if (!dlci)
 			r->control = true;
-		else if (r->control && dlci == 2 && (!r->dlci || r->dlci == dlci)) {
+		else if (r->control && served(r, dlci) && (!r->dlci || r->dlci == dlci)) {
 			r->open = true;
 			r->dlci = dlci;
 		} else
@@ -371,6 +404,8 @@ int rfcomm_receive(struct rfcomm *r, const uint8_t *p, size_t n) {
 	}
 	if (type == DISC && !len) {
 		obex_server_reset(&r->obex);
+		if (r->inbox)
+			inbox_reset(r->inbox);
 		r->open = false;
 		r->control = dlci != 0 && r->control;
 		r->received = r->sent = r->total = 0;
@@ -413,6 +448,8 @@ int rfcomm_next(struct rfcomm *r, uint8_t *out, size_t mtu) {
 	}
 	if (!r->open)
 		return 0;
+	if (r->inbox)
+		inbox_poll(r->inbox);
 	int rc = dispatch(r);
 	if (rc)
 		return rc;

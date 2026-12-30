@@ -6,7 +6,7 @@
   lint.py --root DIR    scan every file under DIR as if DIR were the repository root
   lint.py --self-test   run each case in test/lint/ and check that its EXPECT rules fire
 
-Rules are described in doc/development.md.
+Rules are described in doc/testing.md.
 """
 
 import argparse
@@ -39,7 +39,7 @@ C_SUFFIXES = {".c", ".h", ".S", ".s", ".cc", ".cpp", ".hpp"}
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
 
 NUTTX_INCLUDE_RE = re.compile(r"^(nuttx|arch)/")
-NUTTX_ALLOWED = ("os/",)
+NUTTX_ALLOWED = ("os/", "test/host/fat/", "test/host/sieffs/")
 
 # The bsp's generated register headers and FW89's shim over them (hal/regs/pmb887x.h).
 REGS_INCLUDE_RE = re.compile(
@@ -184,11 +184,14 @@ def check_includes(root, rel, text, out):
         bracket, inc = m.groups()
         if NUTTX_INCLUDE_RE.match(inc) and not rel.startswith(NUTTX_ALLOWED):
             out.append(Violation("layering-nuttx", rel, lineno,
-                f"NuttX header {inc} included outside os/"))
+                f"NuttX header {inc} included outside " + ", ".join(NUTTX_ALLOWED)))
         if REGS_INCLUDE_RE.search(inc) and not rel.startswith(REGS_ALLOWED):
             out.append(Violation("layering-regs", rel, lineno,
                 f"register header {inc} included outside " + ", ".join(REGS_ALLOWED)))
         reported = NUTTX_INCLUDE_RE.match(inc) or REGS_INCLUDE_RE.search(inc)
+        if rel.startswith("hal/") and "platform" in inc.split("/"):
+            out.append(Violation("layering-hal", rel, lineno,
+                f"hal/ may not include platform headers: {inc}"))
         if in_lib and not reported and not lib_include_ok(root, rel, bracket, inc):
             out.append(Violation("layering-lib", rel, lineno,
                 f"lib/ may include only libc/POSIX headers and lib/ headers, not {inc}"))

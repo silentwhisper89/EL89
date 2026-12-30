@@ -7,7 +7,7 @@ status batt=100 charging=0
 key center
 key 0
 expect files/drives
-key down
+key up                          # the card is the last drive
 key center                      # the card: Text
 key center                      # Text
 expect files/folder
@@ -57,55 +57,88 @@ shot readme-hex
 key soft_right
 expect files/folder
 key down
+key center                      # stream.txt: save and undo beyond the old 64 KiB limit
+@state stream.txt text UTF-8 detected text
+key soft_left
+key up
+key up
+key up
+key up
+key center
+@wait viewer/editor 60
+key 2
+key soft_left
+@wait viewer/viewer 60
+@edit saved
+key soft_left
+key up
+key up
+key up
+key center
+@wait viewer/viewer 60
+@edit restored
+key soft_right
+expect files/folder
+key down
 key down
 key center
-expect documents/documents
-@document page 1/2 entries 0 error 0
+expect pdfviewer/pdfviewer
+@pdfviewer page 1/2 error 0
 shot pdf
+key center
+shot pdf-reflow
+key center
 key right
-@document page 2/2 entries 0 error 0
+@pdfviewer page 2/2 error 0
 shot pdf-next
 key soft_left
 key center
-expect documents/page
+expect pdfviewer/page
 key 2
 key soft_right                  # erase
 key 1
 key center
-@document page 1/2 entries 0 error 0
+@pdfviewer page 1/2 error 0
 key soft_right
 expect files/folder
-key soft_left
-key up
-key up
-key up
-key up
+key 1:long                      # Extra
+expect files/folder+sheet
+key down
+key down
 key center                      # Create ZIP
-expect documents/documents
-@document entries 1 error 0
+expect files/folder+sheet
+key center                      # default compression level
+expect files/editor
+key center                      # welcome.pdf.zip
+@wait archives/archives 30
+@archives entries 1 error 0
 key soft_right
 expect files/folder
 key down                        # welcome.pdf.zip
 key down
 key center
-expect documents/documents
-@document entries 1 error 0
+expect archives/archives
+@archives entries 1 error 0
 shot archive
 key soft_left
-expect documents/extract-to
+expect archives/archives+sheet
+key center                      # Unzip all
+expect archives/extract-to
 key soft_left
-@wait documents/documents+dialog 30
+@wait archives/archives+dialog 30
 shot extracted
 key soft_right
 key soft_left
-expect documents/extract-to
+expect archives/archives+sheet
+key center                      # Unzip all
+expect archives/extract-to
 key left                        # Text -> Memory card
 key left                        # drives
 key center                      # Phone
 key down
 key center                      # documents
 key soft_left
-@wait documents/documents+dialog 30
+@wait archives/archives+dialog 30
 @phone-copy
 key soft_right
 key soft_right

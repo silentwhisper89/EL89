@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Acceptance run of the display (doc/tasks/T3.2-display.md) in the emulator.
+"""Acceptance run of the display (doc/hw/display.md) in the emulator.
 
-For one board: builds FW89's debug image (tools/fw89.py build --debug), makes a flash from the
+For one board: builds FW89's image (tools/fw89.py build), makes a flash from the
 user's fullflash, boots it with the serial console and a PMIC and GPIO trace, sends
 "fw89 display-test" and checks
   - the screen after the windowed drawing and again after the timed full-screen updates, each
@@ -15,25 +15,22 @@ user's fullflash, boots it with the serial console and a PMIC and GPIO trace, se
   - the panel line: id "ok" and detected "jbt6k71" on the EL71, whose strap the emulator reads
     as 0x00 (doc/emu-gaps/2026-12-14-el71-panel-strap.md), logged at start and shown by
     "fw89 display-info"; on the S75 the id isn't read (as in stock) and the panel
-    strap says "unknown" in the emulator, which reads it as all low
-    (doc/emu-gaps/2026-12-06-s75-panel-strap.md), so FW89 takes the SSD1286 as the stock does;
+    strap, read through the W2182, says "pcf8882";
   - the full-screen update time, printed as "full-screen update: ...";
-  - EL71: the backlight in the PMIC trace: LIGHT_CONTROL 0x3E (boost on), then LIGHT_PWM1 0 and
+  - EL71, S75: the backlight in the PMIC trace: LIGHT_CONTROL 0x3E (boost on), then LIGHT_PWM1 0 and
     LIGHT_CONTROL 0x3A (off), then 0x3E again; LED_FL_OFF (GPIO 43) driven low. The emulator
     doesn't model the light itself (doc/emu-gaps/2026-12-06-pmic-d1094xx.md);
-  - S75 (D46): the emulator has no W2182, so it can't hold the flash LED off: the W2182 is
-    powered up (MM_EN, GPIO 112, then DIF_RESET, 89, high) and down again (MM_EN low, DIF_BYPASS
-    87 high, doc/hw/w2182.md facts 5, 9, 10), "backlight refused" twice, no LIGHT_CONTROL write
-    with the boost at all, LED_FL_OFF driven low; the DIF draws as the stock does when its id
-    read fails (on hardware the panel then stays dark);
+  - S75 (D46): the W2182 answers and holds the flash LED off;
   - EL71: the stock's VD loopback logged at start and in "fw89 display-info" as 00 (no frame
     sync; the emulator reads GPIO 108 low); "fw89 display-standby-test" runs its four steps;
   - EL71: the sleep and the wake-up in the LCD0 trace are the stock JBT6K71 sequences
     (doc/hw/display.md facts 70-72); the screen drawn again after the wake-up is the golden;
+  - EL71: the backlight's off and on before that put the panel into the stock's power mode 3 and
+    back (fact 72);
   - "display-test: done" and no "FAIL" line.
 The instance is always stopped. Screenshots: build/run/<name>/display-test-{windows,full}.png.
 
-  test/emu/display_test.py --board el71|s75|s68 [--name N] [--no-build] [--update-goldens]
+  test/emu/display_test.py --board el71|s75|s68|c81 [--name N] [--no-build] [--update-goldens]
 """
 import argparse
 import os
@@ -45,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_image  # noqa: E402
-from uidemo import wait_registered  # noqa: E402
+from uidemo import emu_golden, shot_below_bar, wait_registered  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 EMU = [sys.executable, str(ROOT / 'tools/emu/emu.py')]
@@ -92,40 +89,11 @@ def check_led_fl_off(trace, failures):
         failures.append('GPIO trace: LED_FL_OFF (43) never driven low')
 
 
-def check_no_boost(trace, failures):
-    writes = [(m.group(1), m.group(2), m.group(3)) for m in map(PMIC_WRITE.match, trace) if m]
-    boost = [t for t, reg, val in writes if reg == LIGHT_CONTROL and int(val, 16) & 0x04]
-    print(f'backlight: {len(boost)} boost writes', flush=True)
-    if boost:
-        failures.append(f'S75: LIGHT_CONTROL enabled the boost at {boost[0]} s without the W2182')
-    check_led_fl_off(trace, failures)
-
-
-def check_w2182(trace, serial, failures):
-    """S75 without a W2182 (the emulator): powered up, not held off, powered down, no boost."""
-    steps = []
-    for m in map(GPIO_WRITE.match, trace):
-        if not m or m.group(3) not in ('112', '89', '87'):
-            continue
-        v = int(m.group(2), 16)
-        if v & (GPIO_MANUAL | GPIO_OUT) != GPIO_MANUAL | GPIO_OUT:
-            continue
-        step = f'{m.group(3)} {"high" if v & GPIO_HIGH else "low"}'
-        if not steps or steps[-1] != step:
-            steps.append(step)
-    want = ['112 high', '89 high', '87 high', '89 low', '89 high', '112 low', '89 low']
-    print(f'W2182 steps: {", ".join(steps) or "none"}', flush=True)
-    rest = iter(steps)
-    if not all(step in rest for step in want):  # want in this order, other steps between
-        failures.append('GPIO trace: no W2182 power-up (MM_EN, DIF_RESET high) and power-down '
-                        f'(DIF_BYPASS high, reset pulse, MM_EN low) ({steps})')
-    if not re.search(r'w2182: flash LED not held off \([^\r\n]*\): powered down, no backlight',
-                     serial):
-        failures.append('no "w2182: flash LED not held off ...: powered down" line')
-    refused = len(re.findall(r'display-test: backlight refused', serial))
-    print(f'backlight: refused {refused} times (no W2182 to hold the flash LED off)', flush=True)
-    if refused != 2:
-        failures.append(f'"display-test: backlight refused" {refused} times, expected 2')
+def check_w2182(serial, failures):
+    m = re.search(r'w2182: id 0x574b1002, flash LED held off[^\r\n]*', serial)
+    print(m.group(0) if m else 'w2182: none', flush=True)
+    if not m:
+        failures.append('no "w2182: id ..., flash LED held off" line')
 
 
 def check_el71_strap(serial, failures):
@@ -175,6 +143,37 @@ JBT_SLEEP = [('001E', '000A', 0), ('0100', 'F7EE', 0), ('0100', 'F012', 50), ('0
              ('0000', '0001', 1), ('0305', '0070', 0), ('0100', 'F7FE', 0)]
 
 
+# Power mode 3 for a dark screen, then the light again; no off ramp and no oscillator stop.
+JBT_IDLE = [('0007', '0004', 0), ('000D', '0110', 0), ('0007', '4004', 1), ('05FF', '0000', 10),
+            ('0305', '0070', 0), ('0100', 'F7FE', 0)]
+
+
+def check_jbt_idle(writes, failures):
+    """The last screen-off and -on before display-test's sleep."""
+    i, prev = None, None
+    for n in range(len(writes) - 1, -1, -1):
+        if writes[n][1:] == JBT_IDLE[0][:2]:
+            i = n
+            break
+    if i is None:
+        failures.append('LCD0 trace: no power mode 3 when the light goes off (0007 = 0004)')
+        return
+    start = writes[i][0]
+    for reg, val, ms in JBT_IDLE:
+        while i < len(writes) and writes[i][1:] != (reg, val):
+            i += 1
+        if i == len(writes):
+            failures.append(f'LCD0 trace: power mode 3 and back: {reg} = {val} missing')
+            return
+        if prev is not None and writes[i][0] - prev < ms / 1000 * 0.95:
+            failures.append(f'LCD0 trace: {reg} = {val} sooner than {ms} ms after the step before')
+        prev = writes[i][0]
+        i += 1
+    if any(w[1:] == ('0000', '0000') for w in writes):
+        failures.append('LCD0 trace: the oscillator stopped before the sleep')
+    print(f'panel: dark and lit again as stock ({(prev - start) * 1000:.0f} ms)', flush=True)
+
+
 def check_jbt_sleep(trace, failures):
     """EL71: display-test's sleep in and out are the stock JBT6K71 sequences, in order, with
     at least the stock waits (by trace time) before the steps that have one."""
@@ -185,6 +184,7 @@ def check_jbt_sleep(trace, failures):
     if start is None:
         failures.append('LCD0 trace: no sleep (001E = 000A)')
         return
+    check_jbt_idle(writes[:start], failures)
     i, prev, found = start, None, []
     for reg, val, ms in JBT_SLEEP:
         while i < len(writes) and writes[i][1:] != (reg, val):
@@ -205,10 +205,11 @@ def check_jbt_sleep(trace, failures):
 
 
 def shot(name, out, golden, update, failures):
-    # The UI's screens show the status bar: taken once the phone has registered (the
+    # The UI's screens, taken once the phone has registered and compared below the status bar (the
     # display-test patterns are drawn with the UI paused).
-    if not out.name.startswith('display-test') and (err := wait_registered(name)):
-        failures.append(f'{out.name}: {err}')
+    if not out.name.startswith('display-test'):
+        if err := wait_registered(name) or shot_below_bar(name, out, golden, update):
+            failures.append(f'{out.name}: {err}')
         return
     if update:
         if not emu_ok('shot', name, out):
@@ -225,20 +226,20 @@ def shot(name, out, golden, update, failures):
 
 def check(a, base):
     failures = []
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     flashmap = out / 'gen/flashmap.json'
     flash = out / 'flash-test-display.bin'
     run([FW89IMG, 'build-flash', '--flashmap', flashmap, '--base', base,
          '--image', out / f'fw89-{a.board}.img', '--out', flash] + data_image.args(a.board, flashmap))
     name = a.name or f'display-test-{a.board}'
     rundir = ROOT / 'build/run' / name
-    golden = ROOT / 'test/emu' / a.board / 'goldens/display-test.png'
-    pin = ROOT / 'test/emu' / a.board / 'goldens/pin-dialog.png'
+    golden = emu_golden(a.board, 'display-test.png', a.update_goldens)
+    pin = emu_golden(a.board, 'pin-dialog.png', a.update_goldens)
 
     def call(state):
-        return ROOT / 'test/emu' / a.board / 'goldens' / f'call-{state}.png'
+        return emu_golden(a.board, f'call-{state}.png', a.update_goldens)
     trace_io = 'PMIC,GPIO,LCD0' if a.board == 'el71' else 'PMIC,GPIO'
     run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', flash, '--serial',
                '--trace-io', trace_io, '--trace-time'])
@@ -320,14 +321,11 @@ def check(a, base):
     else:
         print(f'panel: {m.group(1)} {m.group(2)} id {m.group(3)} {m.group(4)} '
               f'detected {m.group(5)}', flush=True)
-        if a.board == 's75':
+        if a.board in ('s75', 'c81'):
             if m.group(4) != 'unread':
-                failures.append(f'S75 panel id read ({m.group(4)}); the stock never reads it')
-            if m.group(5) != 'unknown':
-                failures.append(f'S75 panel strap {m.group(5)}; the emulator reads it as unknown')
-            else:
-                print('panel: strap unknown in the emulator '
-                      '(doc/emu-gaps/2026-12-06-s75-panel-strap.md)', flush=True)
+                failures.append(f'{a.board.upper()} panel id read ({m.group(4)}); the stock never reads it')
+            if m.group(5) != 'pcf8882':
+                failures.append(f'{a.board.upper()} panel strap {m.group(5)}, expected pcf8882')
         elif a.board == 's68':
             # The L2F50333T driver reads no id: the stock S68 never does (board-s68.md fact 10).
             if m.group(4) != 'unread' or m.group(5) != 'none':
@@ -346,11 +344,9 @@ def check(a, base):
               f'({1e6 / avg:.1f} frames/s, emulated bus timing)', flush=True)
 
     trace = (rundir / 'trace.log').read_text(errors='replace').splitlines()
-    if a.board == 's75':
-        check_w2182(trace, serial, failures)
-        check_no_boost(trace, failures)
-    else:
-        check_backlight(trace, failures)
+    if a.board in ('s75', 'c81'):
+        check_w2182(serial, failures)
+    check_backlight(trace, failures)
     if a.board == 'el71':
         check_jbt_sleep(trace, failures)
     return failures
@@ -358,7 +354,7 @@ def check(a, base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: display-test-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')

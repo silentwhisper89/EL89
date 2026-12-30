@@ -1,287 +1,480 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Apps (D111): the installed UI apps, from the menu's key 1, and with "manage" (Settings → Apps)
- * every installed package: name, version, sizes, hot code and RAM in use, state, dependencies,
- * and Uninstall. Rows show the friendly name (FW89_TITLE, English), else the name.
+ * Apps (D111): the installed UI apps but the hidden ones (FW89_HIDDEN) and the Java programs of
+ * the phone and the card, by name, from the menu's key 7; and with "manage" (Settings → Apps)
+ * every installed package as one entry, and what several of them share: name, version, size, parts, RAM
+ * in use, state, dependencies, and Uninstall. Rows show the friendly name (FW89_TITLE, English), else the name.
  */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
-#include <fw89/fw89.h>
 #include <fw89/program.h>
-#include <fw89/system/store.h>
+#include <fw89/system/camera.h>
 
-#define ROWS_MAX 96
+#include "apps.h"
+#include "icon.h"
+#include "work.h"
 
-struct list {
-	bool manage;
-	unsigned n;
-	int index[ROWS_MAX]; /* store items shown */
-};
-
-static void collect(struct list *l) {
-	struct fw89_store_item it;
-	l->n = 0;
-	for (int i = 0; l->n < ROWS_MAX && fw89_store_item(i, &it) == 0; i++)
-		if (l->manage || it.kind == FW89_MODULE_UI)
-			l->index[l->n++] = i;
-}
-
-static const char *kind_key(int kind) {
-	switch (kind) {
-		case FW89_MODULE_CONSOLE:
-			return "apps.kind_program";
-		case FW89_MODULE_UI:
-			return "apps.kind_app";
-		case FW89_MODULE_LIBRARY:
-			return "apps.kind_library";
-		default:
-			return "apps.kind_files";
-	}
-}
-
-static const char *state_text(const struct fw89_store_item *it, char *buf, size_t len) {
-	static const char *const keys[] = {
-	        "apps.ready", "apps.waiting", "apps.rebuild", "apps.stale"};
-	const char *label = fw89_tr(keys[it->state & 3]);
-	bool named = (it->state == FW89_STORE_WAITING || it->state == FW89_STORE_REBUILD) && *it->missing;
-	snprintf(buf, len, "%s%s%s", label, named ? " " : "", named ? it->missing : "");
-	return buf;
-}
-
-/* --- Details ---------------------------------------------------------------------------------- */
-
-#define DETAIL_ROWS 12
-
-struct detail {
-	char name[48];
-	char title[96];  /* the friendly name, "" for none */
-	char bundle[48]; /* its package's name */
-	char target[56]; /* what Uninstall removes: "NAME.elf" or "BUNDLE.pkg89" */
-	unsigned n;
-	const char *label[DETAIL_ROWS];
-	char value[DETAIL_ROWS][96];
-};
-
-static void add(struct detail *d, const char *label, const char *value) {
+void detail_add(struct detail *d, const char *label, const char *value) {
 	if (d->n < DETAIL_ROWS) {
 		d->label[d->n] = label;
 		snprintf(d->value[d->n++], sizeof(d->value[0]), "%s", value);
 	}
 }
 
-static void fill(struct detail *d) {
-	struct fw89_store_item it;
-	char buf[96], size[24];
-	int i = fw89_store_find(d->name);
-	d->n = 0;
-	if (i < 0 || fw89_store_item(i, &it)) {
-		/* A bundle's files are not found by name: look among them. */
-		for (i = 0; fw89_store_item(i, &it) == 0; i++)
-			if (it.kind == FW89_STORE_FILES && !strcmp(it.name, d->name))
-				break;
-		if (fw89_store_item(i, &it))
-			return;
-	}
-	snprintf(d->bundle, sizeof(d->bundle), "%s", it.bundle);
-	snprintf(d->title, sizeof(d->title), "%s", it.title ? it.title : "");
-	if (it.title)
-		add(d, "apps.id", it.name);
-	if (it.kind != FW89_STORE_FILES)
-		add(d, "apps.version", it.version);
-	add(d, "apps.kind", fw89_tr(kind_key(it.kind)));
-	add(d, "apps.state", state_text(&it, buf, sizeof(buf)));
-	if (strcmp(it.bundle, it.name))
-		add(d, "apps.bundle", it.bundle);
-	fw89_format_size(size, sizeof(size), it.size);
-	add(d, "apps.size", size);
-	if (it.kind == FW89_STORE_FILES) {
-		snprintf(buf, sizeof(buf), "%u", it.files);
-		add(d, "apps.files", buf);
-	} else {
-		fw89_format_size(size, sizeof(size), it.code_size);
-		add(d, "apps.code", size);
-		fw89_format_size(size, sizeof(size), it.hot_size);
-		add(d, "apps.hot", size);
-		fw89_format_size(size, sizeof(size), it.data_size);
-		snprintf(buf, sizeof(buf), "%s%s", size, it.open ? fw89_tr("apps.in_use") : "");
-		add(d, "apps.ram", buf);
-	}
-	char provider[48], min[16];
-	for (unsigned k = 0; fw89_store_requires(i, k, provider, sizeof(provider), min, sizeof(min));
-	        k++) {
-		snprintf(buf, sizeof(buf), "%s %s %s", provider, *min ? ">=" : "", min);
-		add(d, "apps.requires", buf);
-	}
-	if (it.flasher_only)
-		add(d, "apps.where", fw89_tr("apps.flasher_only"));
-}
+static struct detail *shown; /* of the information screen that is built */
 
 static void detail_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
-	struct detail *d = fw89_screen_ctx(s);
-	r->label = fw89_tr(d->label[i]);
-	r->sub = d->value[i];
+	(void)s;
+	r->label = fw89_tr(shown->label[i]);
+	r->sub = shown->value[i];
+	r->flags = FW89_ROW_DATA2;
 }
 
-static void detail_build(fw89_screen *s) {
-	struct detail *d = fw89_screen_ctx(s);
-	fill(d);
-	fw89_title(s, d->title[0] ? d->title : d->name);
+void detail_list(fw89_screen *s, struct detail *d) {
+	shown = d;
 	fw89_list(s, d->n, FW89_ROW_DOUBLE, detail_row, 0);
-	fw89_softkeys(s, fw89_tr("apps.uninstall"), FW89_ICON_NONE, fw89_tr("ui.back"));
 }
 
-static void uninstalled(fw89_screen *s, int ret, const char *why) {
-	if (ret) {
-		fw89_error(why);
-		return;
-	}
-	fw89_toast(why, FW89_ICON_TRASH);
-	fw89_screen_pop(s);
+/* --- The packages (Settings → Apps) --------------------------------------------------------- */
+
+struct packages {
+	int n;
+	struct fw89_store_package *p;
+};
+
+static uint16_t package_icon(uint16_t icon, int kind) {
+	return icon != FW89_ICON_NONE        ? icon
+	       : kind == FW89_MODULE_UI      ? FW89_ICON_SQUARES_FOUR
+	       : kind == FW89_MODULE_CONSOLE ? FW89_ICON_CARET_RIGHT
+	       : kind == FW89_MODULE_LIBRARY ? FW89_ICON_CARDS
+	                                     : FW89_ICON_FOLDER_SIMPLE;
 }
 
-static void uninstall_done(fw89_screen *s, bool left) {
-	if (left)
-		fw89_store_run(s, FW89_STORE_JOB_UNINSTALL, ((struct detail *)fw89_screen_ctx(s))->target,
-		        uninstalled);
-}
-
-static void ask_uninstall(fw89_screen *s) {
-	struct detail *d = fw89_screen_ctx(s);
-	char text[400], title[96];
-	if (fw89_store_title(d->target, title, sizeof(title)))
-		snprintf(title, sizeof(title), "%s", d->target);
-	fw89_store_close_note(text, sizeof(text));
-	size_t n = strlen(text);
-	snprintf(text + n, sizeof(text) - n, "\n%s", fw89_tr("files.uninstall_text"));
-	struct fw89_dialog dlg = {.icon = FW89_ICON_TRASH,
-	        .tone = FW89_TONE_DANGER,
-	        .title = fw89_tr("files.uninstall_title"),
-	        .name = title,
-	        .text = text,
-	        .left = fw89_tr("apps.uninstall"),
-	        .right = fw89_tr("ui.cancel"),
-	        .done = uninstall_done};
-	fw89_dialog_show(s, &dlg);
-}
-
-static void scope_chosen(fw89_screen *s, int index) {
-	struct detail *d = fw89_screen_ctx(s);
-	if (index < 0)
-		return;
-	if (index == 0)
-		snprintf(d->target, sizeof(d->target), "%s.elf", d->name);
+/* "1.2 · 40 KB"; of what others need, who that is: "2.1 MB · for Video". */
+static void packages_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	const struct packages *l = fw89_screen_ctx(s);
+	const struct fw89_store_package *p = &l->p[i];
+	static char sub[160];
+	char size[24];
+	r->icon = package_icon(p->icon, p->kind);
+	r->app = p->app[0] ? p->app : NULL;
+	r->label = p->title;
+	r->sub = sub;
+	r->flags = FW89_ROW_DATA | (p->users[0] ? FW89_ROW_DATA2 : 0);
+	fw89_format_size(size, sizeof(size), p->size);
+	if (p->state != FW89_STORE_READY)
+		package_state(p->state, p->missing, sub, sizeof(sub));
+	else if (p->app[0])
+		snprintf(sub, sizeof(sub), "%s · %s", p->memory ? fw89_tr("apps.in_memory") : p->version, size);
+	else if (p->system)
+		snprintf(sub, sizeof(sub), "%s · %s%s%s", size, fw89_tr("apps.system"), p->users[0] ? ", " : "",
+		        p->users);
+	else if (p->users[0])
+		snprintf(sub, sizeof(sub), "%s · %s %s", size, fw89_tr("apps.for"), p->users);
 	else
-		snprintf(d->target, sizeof(d->target), "%s.pkg89", d->bundle);
-	ask_uninstall(s);
+		snprintf(sub, sizeof(sub), "%s · %s", size, fw89_tr("apps.unused"));
 }
 
-/* Uninstall removes the whole package; a module of a package with another name may go alone. */
-static bool detail_key(fw89_screen *s, const struct fw89_key *k) {
-	struct detail *d = fw89_screen_ctx(s);
-	if (k->type != FW89_KEY_PRESS || k->role != FW89_ROLE_SOFT_LEFT)
-		return false;
-	if (d->bundle[0] && strcmp(d->bundle, d->name)) {
-		const char *items[] = {fw89_tr("apps.uninstall_module"), fw89_tr("apps.uninstall_package")};
-		fw89_sheet(s, fw89_tr("apps.uninstall"), items, 2, 0, scope_chosen);
-		return true;
+static void empty(fw89_screen *s) {
+	bool area = fw89_store_available();
+	fw89_empty(s, FW89_ICON_SQUARES_FOUR, fw89_tr(area ? "apps.none" : "store.no_area"),
+	        fw89_tr(area ? "apps.none_hint" : "apps.none_hint_ram"));
+}
+
+static void packages_build(fw89_screen *s) {
+	struct packages *l = fw89_screen_ctx(s);
+	free(l->p);
+	l->n = fw89_store_packages(&l->p);
+	fw89_title(s, fw89_tr("settings.apps"));
+	if (l->n > 0)
+		fw89_list(s, (unsigned)l->n, FW89_ROW_DOUBLE, packages_row, 0);
+	else
+		empty(s);
+	fw89_softkeys(s, NULL, l->n > 0 ? FW89_ICON_CHECK : FW89_ICON_NONE, fw89_tr("ui.back"));
+}
+
+static void packages_activate(fw89_screen *s, unsigned row) {
+	const struct packages *l = fw89_screen_ctx(s);
+	if ((int)row < l->n)
+		package_show(fw89_screen_app(s), l->p[row].name);
+}
+
+static void packages_destroy(fw89_screen *s) {
+	struct packages *l = fw89_screen_ctx(s);
+	free(l->p);
+	free(l);
+}
+
+static const struct fw89_screen_def packages_def = {.id = "packages",
+        .build = packages_build,
+        .activate = packages_activate,
+        .destroy = packages_destroy};
+
+static void push_packages(fw89_app *app) {
+	struct packages *l = calloc(1, sizeof(*l));
+	if (l && !fw89_screen_push(app, &packages_def, l))
+		free(l);
+}
+
+/* --- The list ------------------------------------------------------------------------------- */
+
+struct entry {
+	const char *title; /* what the row says */
+	const char *name;  /* a package's, or a Java program's path */
+	int jar;           /* its number in g.jars, or -1: a package */
+	uint16_t icon;
+	bool ready;
+};
+
+/* Text of the entries that is in no list. */
+struct texts {
+	struct texts *next;
+	size_t used;
+	char s[1000];
+};
+
+static struct {
+	fw89_app *app;
+	fw89_screen *screen; /* the list, while it exists */
+	struct entry *entries;
+	unsigned n, room;
+	struct texts *texts;
+	struct jars jars;
+	bool known;    /* there was a list of the Java programs: before that no row is shown */
+	bool updating; /* this build shows another list of them */
+	char focus[FW89_JAVA_PATH_MAX + 1]; /* the name of the entry in focus */
+	struct icons *icons;
+	uint32_t icons_bg;
+	int card; /* its state in the last event */
+	/* What the open options are about: the list may change under them. */
+	struct {
+		bool java;
+		char name[48];
+		struct java_jar jar;
+	} target;
+} g;
+
+static void keep_focus(void) {
+	unsigned at = g.screen ? fw89_list_focus(g.screen) : 0;
+	if (at < g.n)
+		snprintf(g.focus, sizeof(g.focus), "%s", g.entries[at].name);
+}
+
+static int by_label(const void *a, const void *b) {
+	const struct entry *x = a, *y = b;
+	int d = fw89_collate(x->title, y->title);
+	return d ? d : strcmp(x->name, y->name);
+}
+
+static void clear(void) {
+	for (struct texts *t; (t = g.texts) != NULL;) {
+		g.texts = t->next;
+		free(t);
 	}
-	snprintf(d->target, sizeof(d->target), "%s.pkg89", d->bundle[0] ? d->bundle : d->name);
-	ask_uninstall(s);
-	return true;
+	g.n = 0;
 }
 
-static void detail_destroy(fw89_screen *s) {
-	free(fw89_screen_ctx(s));
+static const char *text(const char *s) {
+	size_t len = strlen(s) + 1;
+	if (!g.texts || g.texts->used + len > sizeof(g.texts->s)) {
+		struct texts *t = malloc(sizeof(*t));
+		if (!t || len > sizeof(t->s)) {
+			free(t);
+			return "";
+		}
+		t->next = g.texts;
+		t->used = 0;
+		g.texts = t;
+	}
+	char *at = memcpy(g.texts->s + g.texts->used, s, len);
+	g.texts->used += len;
+	return at;
 }
 
-static const struct fw89_screen_def detail_def = {
-        .id = "package", .build = detail_build, .key = detail_key, .destroy = detail_destroy};
+static struct entry *add(void) {
+	if (g.n == g.room) {
+		unsigned room = g.room ? 2 * g.room : 64;
+		struct entry *more = realloc(g.entries, room * sizeof(*more));
+		if (!more)
+			return NULL;
+		g.entries = more;
+		g.room = room;
+	}
+	return &g.entries[g.n++];
+}
 
-static void push_detail(fw89_app *app, const char *name) {
-	struct detail *d = calloc(1, sizeof(*d));
-	if (!d)
+bool java_shares_data(const struct java_jar *jar) {
+	char path[FW89_JAVA_PATH_MAX + 1];
+	struct java_jar other;
+	for (unsigned i = 0; i < g.jars.n; i++) {
+		jars_at(&g.jars, i, &other);
+		if (!strcasecmp(other.name, jar->name) && strcasecmp(other.path, jar->path))
+			return true;
+	}
+	/* One that runs from another folder, opened in Files. */
+	if (!java_running(path, sizeof(path)) || !strcasecmp(path, jar->path) || !strrchr(path, '/'))
+		return false;
+	const char *file = strrchr(path, '/') + 1;
+	size_t n = strlen(jar->name);
+	return !strncasecmp(file, jar->name, n) && !strcasecmp(file + n, ".jar");
+}
+
+static const char *file_of(const struct entry *e) {
+	return strrchr(e->name, '/') + 1;
+}
+
+static bool same_file(const struct entry *a, const struct entry *b) {
+	size_t n = strlen(file_of(a)) - 4;
+	return strlen(file_of(b)) - 4 == n && !strncmp(file_of(a), file_of(b), n);
+}
+
+static int by_title(const void *a, const void *b) {
+	const struct entry *x = a, *y = b;
+	int d = strcmp(x->title, y->title);
+	return d ? d : strcmp(file_of(x), file_of(y));
+}
+
+/* Two games of one name, for two screen sizes, say: their file names tell them apart, or else
+   where they are. */
+static void label_jars(struct entry *e, unsigned n) {
+	enum {
+		FILE_NAME = 1,
+		FOLDER = 2
+	};
+	qsort(e, n, sizeof(*e), by_title);
+	uint8_t *say = calloc(n, 1);
+	for (unsigned i = 1; say && i < n; i++)
+		if (!strcmp(e[i - 1].title, e[i].title)) {
+			uint8_t how = same_file(&e[i - 1], &e[i]) ? FILE_NAME | FOLDER : FILE_NAME;
+			say[i - 1] |= how;
+			say[i] |= how;
+		}
+	for (unsigned i = 0; say && i < n; i++) {
+		char label[JAR_TITLE_MAX], folder[FW89_JAVA_PATH_MAX + 1];
+		if (!say[i])
+			continue;
+		int len = snprintf(
+		        label, sizeof(label), "%.*s", (int)strlen(file_of(&e[i])) - 4, file_of(&e[i]));
+		if (say[i] & FOLDER) {
+			snprintf(folder, sizeof(folder), "%.*s", (int)(file_of(&e[i]) - e[i].name) - 1,
+			        e[i].name);
+			len += snprintf(label + len, sizeof(label) - (size_t)len, ", ");
+			fw89_folder_display(label + len, sizeof(label) - (size_t)len, folder);
+		}
+		e[i].title = text(label);
+	}
+	free(say);
+}
+
+/* The S68, SP65 and SK65 have the other phones' packages, but no camera. */
+static bool listed(const struct fw89_store_item *it) {
+	struct fw89_device d;
+	unsigned w, h;
+	if (it->kind != FW89_MODULE_UI || it->hidden)
+		return false;
+	fw89_device_info(&d);
+	return strcmp(it->name, "camera") ||
+	       (strcmp(d.model, "S68") && fw89_camera_size(0, &w, &h) != -ENODEV);
+}
+
+static void collect(void) {
+	struct fw89_store_item it;
+	struct entry *e;
+	clear();
+	for (int i = 0; fw89_store_item(i, &it) == 0; i++) {
+		if (!listed(&it) || !(e = add()))
+			continue;
+		e->name = text(it.name);
+		e->title = it.title ? text(it.title) : e->name;
+		e->jar = -1;
+		e->icon = package_icon(it.icon, it.kind);
+		e->ready = it.state == FW89_STORE_READY;
+	}
+	const unsigned packages = g.n;
+	for (unsigned i = 0; i < g.jars.n && (e = add()) != NULL; i++) {
+		char name[FW89_JAVA_NAME_MAX + 1];
+		const char *title = jars_title(&g.jars, i, name);
+		e->name = jars_path(&g.jars, i);
+		e->title = title == name ? text(name) : title;
+		e->jar = (int)i;
+		e->icon = FW89_ICON_COFFEE;
+		e->ready = true;
+	}
+	if (!g.n)
 		return;
-	snprintf(d->name, sizeof(d->name), "%s", name);
-	if (!fw89_screen_push(app, &detail_def, d))
-		free(d);
+	label_jars(g.entries + packages, g.n - packages);
+	qsort(g.entries, g.n, sizeof(g.entries[0]), by_label);
 }
 
-/* --- The lists -------------------------------------------------------------------------------- */
+/* The colour under the icons, the theme's raised one, as 0xRRGGBB. */
+static uint32_t icons_bg(void) {
+	uint16_t c = fw89_rgb565(FW89_C_RAISED);
+	uint32_t r = (c >> 11) & 0x1F, gr = (c >> 5) & 0x3F, b = c & 0x1F;
+	return (r << 3 | r >> 2) << 16 | (gr << 2 | gr >> 4) << 8 | (b << 3 | b >> 2);
+}
 
 static void list_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
-	struct list *l = fw89_screen_ctx(s);
-	static char sub[96];
-	struct fw89_store_item it;
-	if (fw89_store_item(l->index[i], &it))
+	(void)s;
+	if (i >= g.n)
 		return;
-	r->icon = it.kind == FW89_MODULE_UI        ? FW89_ICON_SQUARES_FOUR
-	        : it.kind == FW89_MODULE_CONSOLE   ? FW89_ICON_CARET_RIGHT
-	        : it.kind == FW89_MODULE_LIBRARY   ? FW89_ICON_CARDS
-	                                           : FW89_ICON_FOLDER_SIMPLE;
-	r->label = it.title ? it.title : it.name;
-	if (it.state != FW89_STORE_READY) {
-		r->sub = state_text(&it, sub, sizeof(sub));
-	} else {
-		char size[24];
-		fw89_format_size(size, sizeof(size), it.size);
-		snprintf(sub, sizeof(sub), "%s · %s",
-		        it.kind == FW89_STORE_FILES ? fw89_tr("apps.kind_files") : it.version, size);
-		r->sub = sub;
+	const struct entry *e = &g.entries[i];
+	r->icon = e->icon;
+	r->label = e->title;
+	r->flags = FW89_ROW_DATA | FW89_ROW_IMAGE | (e->ready ? 0 : FW89_ROW_DIM); /* opening it says why */
+	if (e->jar < 0) {
+		r->app = e->name;
+		return;
 	}
+	struct java_jar jar;
+	jars_at(&g.jars, (unsigned)e->jar, &jar);
+	icons_row(g.icons, jar.path, jar.stamp, r);
 }
 
 static void list_build(fw89_screen *s) {
-	struct list *l = fw89_screen_ctx(s);
-	collect(l);
-	fw89_title(s, fw89_tr(l->manage ? "settings.apps" : "apps.name"));
-	if (!l->n) {
-		fw89_empty(s, FW89_ICON_SQUARES_FOUR,
-		        fw89_tr(fw89_store_available() ? "apps.none" : "store.no_area"),
-		        fw89_tr("apps.none_hint"));
-	} else {
-		fw89_list(s, l->n, FW89_ROW_DOUBLE, list_row, 0);
+	keep_focus();
+	if (!g.updating)
+		jars_open();
+	/* Asked first: once the thread is done, the list is there. */
+	const bool coming = !jars_wait(0);
+	g.known |= jars_get(&g.jars);
+	const bool reading = !g.known && coming;
+	if (reading)
+		clear();
+	else
+		collect();
+	/* Icons decoded over another theme's colour are made again. */
+	if (!g.icons || g.icons_bg != icons_bg()) {
+		icons_free(g.icons);
+		g.icons_bg = icons_bg();
+		g.icons = icons_new(g.app, (unsigned)fw89_ui_size(FW89_SIZE_ROW_IMAGE), g.icons_bg);
 	}
-	const char *left = NULL;
-#ifdef FW89_MARKET
-	if (!l->manage)
-		left = fw89_tr("market.name");
+	icons_set_screen(g.icons, s);
+	fw89_title(s, fw89_tr("apps.name"));
+	if (g.n) {
+		fw89_list(s, g.n, FW89_ROW_SINGLE, list_row, 0);
+		for (unsigned i = 0; g.focus[0] && i < g.n; i++)
+			if (!strcmp(g.entries[i].name, g.focus)) {
+				fw89_list_follow(s, i);
+				break;
+			}
+	} else if (reading) {
+		fw89_empty(s, FW89_ICON_SQUARES_FOUR, fw89_tr("apps.reading"), NULL);
+	} else {
+		empty(s);
+	}
+	fw89_softkeys(s, g.n ? fw89_tr("ui.options") : NULL, g.n ? FW89_ICON_CHECK : FW89_ICON_NONE,
+	        fw89_tr("ui.back"));
+#if FW89_DIAGNOSTICS
+	printf("apps: built %u rows, %u Java%s\n", g.n, g.jars.n, reading ? ", reading" : "");
 #endif
-	fw89_softkeys(s, left, l->n ? FW89_ICON_CHECK : FW89_ICON_NONE, fw89_tr("ui.back"));
+}
+
+/* Another list of Java programs: its rows come and go around the one in focus. */
+static void update(void) {
+	if (!g.screen || !jars_newer(&g.jars))
+		return;
+	g.updating = true;
+	fw89_screen_rebuild(g.screen);
+	g.updating = false;
+}
+
+/* Whether the image has Java, or a stub of its package. */
+static bool has_java(void) {
+	const struct fw89_app_def *def;
+	for (unsigned i = 0; (def = fw89_app_at(i)) != NULL; i++)
+		if (def->id && !strcmp(def->id, "j2me"))
+			return true;
+	return false;
 }
 
 static void list_activate(fw89_screen *s, unsigned row) {
-	struct list *l = fw89_screen_ctx(s);
-	struct fw89_store_item it;
-	char path[64], why[160];
-	if (row >= l->n || fw89_store_item(l->index[row], &it))
+	char path[FW89_JAVA_PATH_MAX + 1], why[160];
+	(void)s;
+	if (row >= g.n || java_removing())
 		return;
-	if (l->manage) {
-		push_detail(fw89_screen_app(s), it.name);
+	const struct entry *e = &g.entries[row];
+	if (e->jar >= 0) {
+		snprintf(path, sizeof(path), "%s", e->name);
+		if (has_java())
+			fw89_app_start("j2me", path);
+		else
+			fw89_error(fw89_tr("files.no_java"));
 		return;
 	}
-	snprintf(path, sizeof(path), "/app/bin/%s", it.name);
+	snprintf(path, sizeof(path), "/app/bin/%s", e->name);
 	if (fw89_app_start_file(path, NULL, why, sizeof(why)) < 0)
 		fw89_error(why);
 }
 
-static void list_destroy(fw89_screen *s) {
-	free(fw89_screen_ctx(s));
+/* --- Options -------------------------------------------------------------------------------- */
+
+enum { INFO, SETTINGS, UNINSTALL };
+
+static uint8_t choices[3];
+
+static void option_chosen(fw89_screen *s, int index) {
+	fw89_app *app = fw89_screen_app(s);
+	const struct java_jar *jar = g.target.java ? &g.target.jar : NULL;
+	if (index < 0)
+		return;
+	switch (choices[index]) {
+		case INFO:
+			if (jar)
+				java_show(app, jar);
+			else
+				package_show(app, g.target.name);
+			break;
+		case SETTINGS:
+			java_options_show(app, jar);
+			break;
+		default:
+			if (jar)
+				java_uninstall(s, jar, fw89_screen_rebuild);
+			else
+				package_uninstall(s, g.target.name, fw89_screen_rebuild);
+	}
+}
+
+static void options(fw89_screen *s) {
+	unsigned at = fw89_list_focus(s), n = 0;
+	const char *items[3];
+	struct fw89_store_item it;
+	if (at >= g.n || java_removing())
+		return;
+	const struct entry *e = &g.entries[at];
+	g.target.java = e->jar >= 0;
+	if (g.target.java)
+		jars_at(&g.jars, (unsigned)e->jar, &g.target.jar);
+	else
+		snprintf(g.target.name, sizeof(g.target.name), "%s", e->name);
+	int i = g.target.java ? -1 : fw89_store_find(g.target.name);
+	bool memory = i >= 0 && fw89_store_item(i, &it) == 0 && it.memory;
+	choices[n] = INFO;
+	items[n++] = fw89_tr("apps.info");
+	if (g.target.java && g.target.jar.kind == JAR_MIDLET) {
+		choices[n] = SETTINGS;
+		items[n++] = fw89_tr("apps.java_options");
+	}
+	choices[n] = UNINSTALL;
+	items[n++] = fw89_tr(memory ? "apps.remove" : "apps.uninstall");
+	fw89_sheet(s, fw89_tr("ui.options"), items, n, 0, option_chosen);
 }
 
 static bool list_key(fw89_screen *s, const struct fw89_key *k) {
+	if (k->type != FW89_KEY_PRESS || k->role != FW89_ROLE_SOFT_LEFT || !g.n)
+		return false;
+	options(s);
+	return true;
+}
+
+static void list_destroy(fw89_screen *s) {
 	(void)s;
-#ifdef FW89_MARKET
-	if (k->type == FW89_KEY_PRESS && k->role == FW89_ROLE_SOFT_LEFT) {
-		fw89_app_start("market", NULL);
-		return true;
-	}
-#else
-	(void)k;
-#endif
-	return false;
+	icons_set_screen(g.icons, NULL);
+	g.screen = NULL;
 }
 
 static const struct fw89_screen_def list_def = {.id = "apps",
@@ -290,41 +483,124 @@ static const struct fw89_screen_def list_def = {.id = "apps",
         .activate = list_activate,
         .destroy = list_destroy};
 
-static const struct fw89_screen_def manage_def = {.id = "packages",
-        .build = list_build,
-        .activate = list_activate,
-        .destroy = list_destroy};
+/* --- The app -------------------------------------------------------------------------------- */
 
-static int push_list(fw89_app *app, bool manage) {
-	struct list *l = calloc(1, sizeof(*l));
-	if (!l)
-		return -ENOMEM;
-	l->manage = manage;
-	if (!fw89_screen_push(app, manage ? &manage_def : &list_def, l)) {
-		free(l);
-		return -ENOMEM;
+static void event(const struct fw89_event *ev, void *ctx) {
+	(void)ctx;
+	if (ev->type == FW89_EV_JAVA) {
+		update();
+		return;
 	}
-	return 0;
+	if (ev->u.card.state == g.card)
+		return;
+	g.card = ev->u.card.state;
+	icons_again(g.icons);
+	if (g.screen)
+		fw89_screen_rebuild(g.screen);
 }
 
 static int apps_create(fw89_app *app) {
-	return push_list(app, false);
+	struct fw89_status st;
+	fw89_status_get(&st);
+	g.app = app;
+	g.card = st.card;
+	if (fw89_subscribe(app, FW89_EV_MASK(FW89_EV_CARD) | FW89_EV_MASK(FW89_EV_JAVA), event, NULL) <
+	        0)
+		return -ENOMEM;
+	g.screen = fw89_screen_push(app, &list_def, NULL);
+	return g.screen ? 0 : -ENOMEM;
 }
 
 static void apps_open(fw89_app *app, const char *arg) {
-	if (arg && !strcmp(arg, "manage"))
-		push_list(app, true);
+	if (!strcmp(arg, "manage"))
+		push_packages(app);
 }
 
-#ifdef FW89_DEBUG
-/* "fw89 apps manage" opens Settings → Apps; "fw89 apps show NAME" a package's details. */
+static void apps_destroy(fw89_app *app) {
+	(void)app;
+	java_stop();
+	icons_free(g.icons);
+	clear();
+	free(g.entries);
+	jars_put(&g.jars);
+	memset(&g, 0, sizeof(g));
+}
+
+#ifdef FW89_DIAGNOSTICS
+/* Each program's icon decoded again, with the time it took. */
+static void time_icons(void) {
+	struct jars l = {0};
+	uint32_t all = fw89_ms();
+	jars_get(&l);
+	for (unsigned i = 0; i < l.n; i++) {
+		struct java_jar j;
+		uint16_t *px = NULL, w = 0, h = 0;
+		jars_at(&l, i, &j);
+		uint32_t t0 = fw89_ms();
+		char jad[FW89_JAVA_PATH_MAX + 1];
+		jar_jad(j.path, jad, sizeof(jad));
+		int err = jar_icon(j.path, jad, (unsigned)fw89_ui_size(FW89_SIZE_ROW_IMAGE), &px, &w, &h);
+		printf("apps: icon %s %d %ux%u %lu ms\n", (const char *)j.name, err, (unsigned)w,
+		        (unsigned)h, (unsigned long)(fw89_ms() - t0));
+		free(px);
+	}
+	printf("apps: icons %u in %lu ms\n", l.n, (unsigned long)(fw89_ms() - all));
+	jars_put(&l);
+}
+
+/* 0 once nothing went on for QUIET_MS of the UI's time, else 1. It waits for the threads itself, so
+   how long they take isn't seen on the UI's clock (a toast stays up): for the walks' "until". */
+#define QUIET_MS 100
+static int idle(void) {
+	static uint32_t since;
+	const uint32_t now = fw89_ms();
+	bool busy = !jars_wait(0);
+	busy |= !work_rest(10000);
+	busy |= !jars_wait(10000);
+	update(); /* the host tests have no bus that tells of another list */
+	if (icons_busy(g.icons)) {
+		busy = true;
+		icons_wait(g.icons, 10000);
+	}
+	if (busy || !since) {
+		since = now ? now : 1;
+		return 1;
+	}
+	if (now - since < QUIET_MS)
+		return 1;
+	since = 0;
+	return 0;
+}
+
+/* "fw89 apps manage" opens Settings → Apps; "show NAME" a package's information; "wait" until the
+   list has its Java programs and their icons so far (up to 10 s each); "idle" is 0 when no thread
+   of Apps has anything left; "icons" times them; "dir PATH" takes the Java programs from PATH and
+   its folders instead ("" for the usual ones). */
 static int apps_command(fw89_app *app, int argc, char *argv[]) {
 	if (argc == 1 && !strcmp(argv[0], "manage")) {
-		push_list(app, true);
+		push_packages(app);
 	} else if (argc == 2 && !strcmp(argv[0], "show")) {
-		push_detail(app, argv[1]);
+		package_show(app, argv[1]);
+	} else if (argc == 1 && !strcmp(argv[0], "icons")) {
+		time_icons();
+	} else if (argc == 1 && !strcmp(argv[0], "idle")) {
+		return idle();
+	} else if (argc == 1 && !strcmp(argv[0], "wait")) {
+		bool done = jars_wait(10000);
+		update();
+		if (!done || (g.icons && !icons_wait(g.icons, 10000))) {
+			printf("apps: FAIL wait\n");
+			return -1;
+		}
+	} else if (argc == 2 && !strcmp(argv[0], "dir")) {
+		jars_dir(argv[1]);
+		clear();
+		jars_put(&g.jars);
+		g.known = false;
+		if (g.screen)
+			fw89_screen_rebuild(g.screen);
 	} else {
-		printf("apps: FAIL usage: manage | show NAME\n");
+		printf("apps: FAIL usage: manage | show NAME | wait | idle | icons | dir PATH\n");
 		return -1;
 	}
 	printf("apps: OK %s\n", argv[0]);
@@ -339,7 +615,8 @@ const struct fw89_app_def fw89_app_apps = {
         .icon = FW89_ICON_SQUARES_FOUR,
         .create = apps_create,
         .open = apps_open,
-#ifdef FW89_DEBUG
+        .destroy = apps_destroy,
+#ifdef FW89_DIAGNOSTICS
         .command = apps_command,
 #endif
 };

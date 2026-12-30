@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /* One worker owns H4 from reset through power-down. UI calls only touch the snapshot. */
+#include "bluemoon.h"
 #include "link.h"
+#include "inbox.h"
 #include "audio.h"
+#include "speaker.h"
 #include "rfcomm.h"
 #include <platform/paths.h>
 #include <platform/ssh.h>
@@ -17,6 +20,7 @@
 #include <platform/board.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,8 +29,10 @@
 enum {
 	INQUIRY = 0x0401, CANCEL_INQUIRY = 0x0402, REMOTE_NAME = 0x0419, CANCEL_NAME = 0x041a,
 	RESET = 0x0c03, WRITE_NAME = 0x0c13, WRITE_SCAN = 0x0c1a, INQUIRY_ACTIVITY = 0x0c1e, WRITE_CLASS = 0x0c24,
+	WRITE_PAGE_TIMEOUT = 0x0c18, WRITE_ADDRESS = 0xfc06,
 	UPDATE_BAUD = 0xff36, SLEEP_MODE = 0xff0c, READ_NAME = 0x0c14,
-	READ_VERSION = 0x1001, READ_ADDRESS = 0x1009,
+	START_LOCK = 0xfe37, STOP_LOCK = 0xfe38, READ_PATCH = 0xff22,
+	READ_VERSION = 0x1001, READ_ADDRESS = 0x1009, READ_BUFFERS = 0x1005,
 	INQUIRY_DONE = 1, RESULT = 2, CONNECTION_REQUEST = 4, NAME_DONE = 7, COMPLETE = 14, STATUS = 15,
 	RESULT_RSSI = 0x22, EXTENDED_RESULT = 0x2f,
 };
@@ -69,7 +75,10 @@ static struct {
 	unsigned head, tail;
 } pad;
 enum { DEFAULT_BAUD = 1625000, SAFE_BAUD = 921600, RESET_BAUD = 115200 };
+enum { BLUEMOON_TRIES = 5, BLUEMOON_RESTARTS = 3 };
 enum { IDLE_WAIT_MS = 60000 };
+enum { MAX_MISSES = 6 }; /* an absent peer is paged every 21 minutes, and when the screen lights up */
+enum { SEARCH_TRIES = 3, SEARCH_RETRY_MS = 1500 };
 enum { COMMAND_MS = 2500, VERSION_MS = 500, BAUD_SETTLE_MS = 20 };
 static unsigned benchmark_baud, active_baud, trial_baud;
 static uint32_t listen_until;
@@ -88,13 +97,15 @@ struct preference {
 	/* The old last byte held only 0..7. Keep the record size and offsets. */
 	uint8_t last : 3, selected : 1, kind : 4;
 	uint8_t used, reported, flags;
-	uint32_t order;
+	/* Keep no_high in bit 31. Even one new connection per second takes eight years to reach bit 28. */
+	uint32_t order : 28, speaker_last : 1, speaker_used : 1, speaker_reported : 1, no_high : 1;
 	char name[sizeof(((struct bt_device *)0)->name)];
 };
 static struct preference prefs[MAX_BONDS];
 static uint32_t order, retry_at[MAX_BONDS];
 static uint8_t misses[MAX_BONDS];
 static bool peer_paused[MAX_BONDS];
+static bool user_ended[MAX_BONDS]; /* Disconnect on the phone, and no connection since */
 static bool paused[MAX_BONDS], automatic, probing;
 static uint8_t deferred_page[10], incoming_kind;
 static bool page_waiting;
@@ -131,14 +142,32 @@ static uint8_t category[BT_DEVICES];
 enum { CODECS = 3u << 3, PREFERRED = 3u << 5, HEADSET = 128 };
 
 /* Read/write permissions are local choices, never SDP results. Reuse
- * those two reserved bits without resizing existing peer records. */
-enum { SBC_LOW = 1u << BT_BROWSE, SBC_HIGH = 1u << BT_WRITE, QUALITY = SBC_LOW | SBC_HIGH };
+ * a reserved bit without resizing existing peer records. */
+enum { SBC_HIGH = 1u << BT_WRITE };
+
+/* The three-bit last field and eight-bit masks are full. Store the three
+ * speaker bits here so old preferences and every profile number stay valid. */
+static unsigned last_mode(const struct preference *p) {
+	return p->speaker_last ? BT_SPEAKER : p->last;
+}
+
+static void select_mode(struct preference *p, unsigned mode) {
+	p->last = mode == BT_SPEAKER ? BT_AUDIO : mode;
+	p->speaker_last = mode == BT_SPEAKER;
+	p->selected = true;
+}
+
+static unsigned used_modes(const struct preference *p) {
+	return p->used | (p->speaker_used ? 1u << BT_SPEAKER : 0);
+}
+
+static bool selectable(unsigned mode) {
+	return mode <= BT_HEADPHONES || mode == BT_SPEAKER;
+}
 
 static unsigned codec_choice(const struct preference *p) {
 	unsigned codec = (p->flags & PREFERRED) >> 5;
-	if (codec == 1 && (p->reported & QUALITY))
-		return p->reported & SBC_LOW ? 3 : 4;
-	return codec;
+	return codec == 1 && (p->reported & SBC_HIGH) ? 3 : codec;
 }
 
 /* Its presence is the setting; the check is for a .tmp left by a power cut. */
@@ -184,8 +213,10 @@ static int store_pref(unsigned i, const struct preference *next) {
 	prefs[i] = *next;
 	safefile_mkdirs(FW89_VAR_SETTINGS);
 	int rc = safefile_replace(PEER_FILE, prefs, sizeof(prefs));
-	if (rc)
+	if (rc) {
+		printf("bluetooth: device settings not saved, %d\n", rc);
 		prefs[i] = old;
+	}
 	return rc;
 }
 
@@ -283,9 +314,14 @@ static void remember(bool connected) {
 	unsigned i = slot - bonds;
 	struct preference p = preference(i);
 	if (connected && request.mode == BT_HEADPHONES && request.codecs) {
-		p.flags = (p.flags & ~CODECS) | (request.codecs << 3);
+		p.flags = (p.flags & ~CODECS) | ((request.codecs & 3) << 3);
 		if (!(request.codecs & ((p.flags & PREFERRED) >> 5)))
 			p.flags &= ~PREFERRED;
+		if (request.codecs & SINK_SBC) {
+			p.no_high = !(request.codecs & SINK_SBC_HIGH);
+			if (p.no_high)
+				p.reported &= ~SBC_HIGH;
+		}
 	}
 	if (request.incoming && incoming_kind)
 		p.kind = incoming_kind;
@@ -294,12 +330,14 @@ static void remember(bool connected) {
 			p.kind = category[j];
 	if (p.kind >= 4 && p.kind <= 6)
 		p.flags |= HEADSET;
-	if (connected && request.mode <= BT_HEADPHONES) {
-		p.used |= 1u << request.mode;
-		if (!p.order || p.order != order || p.last != request.mode)
+	if (connected && selectable(request.mode) && !request.push_only) {
+		if (request.mode == BT_SPEAKER)
+			p.speaker_used = true;
+		else
+			p.used |= 1u << request.mode;
+		if (!p.order || p.order != order || last_mode(&p) != request.mode)
 			p.order = ++order;
-		p.last = request.mode;
-		p.selected = true;
+		select_mode(&p, request.mode);
 	}
 	if (store_pref(i, &p))
 		puts("bluetooth: cannot save device settings");
@@ -337,6 +375,9 @@ void bt_link_update(enum bt_link link, const char *ip) {
 		if (link == BT_CONNECTED) {
 			request.established = true;
 			request.peer_closed = false;
+			struct bond *b = find_bond(request.remote, false);
+			if (b)
+				user_ended[b - bonds] = false;
 		}
 		snapshot.link = link;
 		if (ip)
@@ -358,17 +399,14 @@ struct packet {
 	uint8_t data[255];
 };
 
-struct peer {
-	uint8_t addr[6];
+/* How a found device listens for a page, beside DETECTED. */
+static struct page_scan {
 	uint8_t repetition;
-	uint8_t clock[2];
-};
+	uint8_t clock[2]; /* offset */
+} page_scans[BT_DEVICES];
 
 bool bluetooth_supported(void) {
-	/* Every phone with the BRF6150 (doc/hw/bluetooth.md, "Connections"). */
-	const char *board = platform_board_name();
-	return strcmp(board, "el71") == 0 || strcmp(board, "e71") == 0 ||
-	       strcmp(board, "s75") == 0 || strcmp(board, "s68") == 0;
+	return platform_bt_present();
 }
 
 /* A speculative page is not evidence that a saved peer is nearby.
@@ -477,7 +515,7 @@ static void clear_offer(void) {
 static void prepare_service(unsigned mode, const char *pin, const struct bond *b);
 
 static bool incoming_mode(unsigned mode) {
-	return mode >= BT_BROWSE && mode <= BT_AUDIO;
+	return (mode >= BT_BROWSE && mode <= BT_AUDIO) || mode == BT_SPEAKER;
 }
 
 /* A mode selected in Settings is effective even if the host connects
@@ -487,10 +525,9 @@ static void select_incoming(const struct bond *b, unsigned mode) {
 		return;
 	unsigned i = b - bonds;
 	struct preference p = preference(i);
-	if (p.last == mode && p.selected)
+	if (last_mode(&p) == mode && p.selected)
 		return;
-	p.last = mode;
-	p.selected = true;
+	select_mode(&p, mode);
 	if (store_pref(i, &p))
 		puts("bluetooth: cannot save selected mode");
 }
@@ -537,16 +574,25 @@ static bool accept_peer(const uint8_t *remote, bool search) {
 	}
 	bool accept = snapshot.state == BT_READY && snapshot.link == BT_LISTENING &&
 	              (int32_t)(listen_until - now()) > 0 && !memcmp(remote, request.remote, 6);
-	if (idle() || (search && snapshot.state == BT_SCANNING && !next_service.pending)) {
+	struct bond *b = find_bond(remote, false);
+	const struct preference *pref = b ? &prefs[b - bonds] : NULL;
+	unsigned mode = pref ? last_mode(pref) : BT_PAIR_ONLY;
+	bool selected = pref && (pref->selected || (used_modes(pref) & (1u << mode)));
+	bool headphones = selected && mode == BT_HEADPHONES;
+	if ((idle() || (search && snapshot.state == BT_SCANNING && !next_service.pending)) &&
+	    !(headphones && user_ended[b - bonds])) {
 		snapshot.state = BT_READY;
-		/* Only a saved incoming mode can bypass the service picker. */
-		automatic = false;
-		request.incoming = request.unsolicited = true;
+		/* Only a saved mode can bypass the service picker. */
+		automatic = headphones;
+		request.paged = headphones;
+		request.incoming = request.unsolicited = !headphones;
 		request.mode = BT_PAIR_ONLY;
-		struct bond *b = find_bond(remote, false);
-		if (b && incoming_mode(prefs[b - bonds].last) &&
-		    (prefs[b - bonds].selected || (prefs[b - bonds].used & (1u << prefs[b - bonds].last)))) {
-			prepare_service(prefs[b - bonds].last, "", b);
+		request.push_only = false;
+		if (headphones) {
+			paused[b - bonds] = peer_paused[b - bonds] = false;
+			prepare_service(BT_HEADPHONES, "", b);
+		} else if (selected && incoming_mode(mode)) {
+			prepare_service(mode, "", b);
 			request.unsolicited = false;
 		}
 		memcpy(request.remote, remote, 6);
@@ -649,7 +695,7 @@ int bluetooth_answer(unsigned id, unsigned mode, const char *pin) {
 		silence_peer(request.remote);
 		clear_offer();
 		snapshot.link = BT_DISCONNECTING;
-	} else if ((!pin_request && mode != BT_PAIR_ONLY && (mode < BT_BROWSE || mode > BT_AUDIO)) ||
+	} else if ((!pin_request && mode != BT_PAIR_ONLY && mode != BT_RECEIVE && !incoming_mode(mode)) ||
 	           !valid_pin(pin) || (pin_request && !*pin))
 		rc = -EINVAL;
 	else if (!find_bond(request.remote, true))
@@ -659,12 +705,13 @@ int bluetooth_answer(unsigned id, unsigned mode, const char *pin) {
 		approved = pin_request ? BT_PAIR_ONLY : mode;
 		memcpy(offer_pin, pin, strlen(pin) + 1);
 	}
-	pthread_mutex_unlock(&lock);
+	unlock_and_wake();
 	return rc;
 }
 
 static void prepare_service(unsigned mode, const char *pin, const struct bond *b) {
-	request.mode = mode;
+	request.push_only = mode == BT_RECEIVE;
+	request.mode = request.push_only ? BT_BROWSE : mode;
 	request.preferred = b ? codec_choice(&prefs[b - bonds]) : 0;
 	request.bonded = b && !*pin;
 	if (request.bonded)
@@ -703,6 +750,12 @@ static void expire_listener(void) {
 		snapshot.link = BT_DISCONNECTED;
 	}
 	pthread_mutex_unlock(&lock);
+}
+
+static int refuse_page(const uint8_t *remote) {
+	uint8_t reject[] = {1, 0x0a, 0x04, 7, 0, 0, 0, 0, 0, 0, 0x0f};
+	memcpy(reject + 4, remote, 6);
+	return platform_bt_write(reject, sizeof(reject));
 }
 
 enum reception { RX_COMMAND, RX_IDLE, RX_SEARCH };
@@ -774,9 +827,7 @@ again:
 	if (!rc && p->event == CONNECTION_REQUEST && p->len == 10) {
 		if (kind != RX_COMMAND && p->data[9] == 1 && accept_peer(p->data, kind == RX_SEARCH))
 			return 0;
-		uint8_t reject[] = {1, 0x0a, 0x04, 7, 0, 0, 0, 0, 0, 0, 0x0f};
-		memcpy(reject + 4, p->data, 6);
-		rc = platform_bt_write(reject, sizeof(reject));
+		rc = refuse_page(p->data);
 	}
 	return rc;
 }
@@ -831,7 +882,7 @@ static void version(char *out, size_t size) {
 	         v[6] | v[7] << 8, v[4] | v[5] << 8);
 }
 
-/* The board's name in capitals: the local name is "FW89 <EL71|E71|S75|S68>". */
+/* The board's name in capitals: the local name is "FW89 <EL71|E71|S75|...>". */
 static const char *local_name(const char *board) {
 	static char name[8];
 	for (size_t i = 0; i < sizeof(name) - 1 && board[i]; i++)
@@ -876,7 +927,7 @@ static int benchmark(unsigned baud) {
 	return 0;
 }
 
-static const uint8_t phone_class[] = {4, 2, 0};
+static const uint8_t phone_class[] = {4, 2, 0x12}; /* a phone with Object Transfer and Networking */
 static const uint8_t gamepad_class[] = {8, 5, 0};
 
 #define LOCAL_FILE PAN_FILE ".identity"
@@ -940,12 +991,111 @@ int bluetooth_local(char name[64], const char *set, int visible) {
 	return rc;
 }
 
+static bool script_failed; /* since power-on: the next try goes without it */
+
+/* TI's service pack and the stock's radio settings (doc/hw/bluetooth.md, "Service pack"). An error
+ * between the locks can leave half a pack in the controller: it needs a reset. */
+static int send_script(void) {
+	size_t size;
+	const uint8_t *p = platform_bt_script(&size), *end = p + size;
+	if (!p || script_failed) {
+		printf("bluetooth: service pack %s\n", p ? "left out, it failed" : "none in this build");
+		return 0;
+	}
+	struct packet r;
+	uint32_t start = now();
+	unsigned sent = 0, refused = 0;
+	bool locked = false;
+	while (p < end) {
+		unsigned op = p[0] | p[1] << 8;
+		int rc = command(op, p + 3, p[2], &r);
+		if (rc == -EIO && op == START_LOCK) {
+			puts("bluetooth: the service pack is for another controller version");
+			return 0;
+		}
+		if (rc && (rc != -EIO || locked)) {
+			printf("bluetooth: service pack failed at command %u, %d\n", sent, rc);
+			script_failed = true;
+			return rc;
+		}
+		refused += rc != 0;
+		locked = op == START_LOCK || (locked && op != STOP_LOCK);
+		sent++;
+		p += 3 + p[2];
+	}
+	unsigned ms = now() - start;
+	bool known = !command(READ_PATCH, NULL, 0, &r) && r.event == COMPLETE && r.len >= 10;
+	const uint8_t *v = r.data + 4;
+	printf("bluetooth: service pack commands=%u refused=%u ms=%u traps=%03x version=%u.%u package=%u build=%u\n",
+	       sent, refused, ms, known ? v[0] | v[1] << 8 : 0, known ? v[2] : 0, known ? v[3] : 0,
+	       known ? v[4] : 0, known ? v[5] : 0);
+	return 0;
+}
+
+static bool address_failed; /* since power-on: the next try goes without it */
+
+/* The stock gives the controller the phone's factory address at each start (doc/hw/bluetooth.md,
+ * "Factory address"). *source tells the log whose address is in use, never the address itself. */
+static int send_address(const char **source) {
+	uint8_t factory[6], address[6];
+	struct packet r;
+	*source = "controller";
+	if (address_failed || !platform_bt_address(factory))
+		return 0;
+	for (unsigned i = 0; i < sizeof(address); i++)
+		address[i] = factory[5 - i];
+	int rc = command(READ_ADDRESS, NULL, 0, &r);
+	if (rc)
+		return rc == -EIO ? 0 : rc;
+	if (r.event != COMPLETE || r.len != 10)
+		return -EPROTO;
+	bool same = !memcmp(r.data + 4, address, sizeof(address));
+	if (!same) {
+		rc = command(WRITE_ADDRESS, address, sizeof(address), &r);
+		address_failed = rc && rc != -EIO;
+		if (rc)
+			return address_failed ? rc : 0;
+	}
+	printf("bluetooth: factory address, the controller had %s\n", same ? "the same" : "another");
+	*source = "factory";
+	return 0;
+}
+
+/* After the service pack, as the stock: the ROM has six buffers of 339 bytes. */
+static int read_buffers(void) {
+	struct packet r;
+	request.acl_size = request.acl_packets = 0;
+	int rc = command(READ_BUFFERS, NULL, 0, &r);
+	if (rc)
+		return rc == -EIO ? 0 : rc;
+	if (r.event != COMPLETE || r.len != 11)
+		return -EPROTO;
+	unsigned size = r.data[4] | r.data[5] << 8, packets = r.data[7] | r.data[8] << 8;
+	printf("bluetooth: buffers %u of %u bytes\n", packets, size);
+	if (size >= 27 && packets) {
+		request.acl_size = size;
+		request.acl_packets = packets;
+	}
+	return 0;
+}
+
+/* The SGOLD phones' controller, once it has its configuration; version 0: it hasn't, or the phone
+ * has the BRF6150. */
+static struct bluemoon bluemoon;
+static struct platform_bluemoon bluemoon_config;
+
+static bool stopping(void) {
+	return state() == BT_STOPPING;
+}
+
 static int setup(unsigned baud, bool probe) {
 	struct packet p;
+	const bool moon = bluemoon.version != 0;
 	static uint8_t name[248];
 	uint8_t inquiry_scan;
 	const char *step = "hci-reset";
 	char addr[18] = "", ver[64] = "";
+	const char *source = "";
 	pthread_mutex_lock(&lock);
 	read_identity();
 	memset(name, 0, sizeof(name));
@@ -955,13 +1105,30 @@ static int setup(unsigned baud, bool probe) {
 	pthread_mutex_unlock(&lock);
 	int rc = command(RESET, NULL, 0, &p);
 	printf("bluetooth: hci reset %d\n", rc);
-	if (!rc && baud != RESET_BAUD) {
+	if (!rc && moon) {
+		step = "bluemoon";
+		rc = bluemoon_tune(&bluemoon_config, stopping);
+		source = "factory";
+	}
+	if (!rc && baud != RESET_BAUD && !moon) {
 		step = "baud";
 		rc = switch_baud(baud);
 	}
 	if (!rc && probe) {
 		step = "benchmark";
 		rc = benchmark(baud);
+	}
+	if (!rc && !moon) {
+		step = "service-pack";
+		rc = send_script();
+	}
+	if (!rc && !moon) {
+		step = "factory-address";
+		rc = send_address(&source);
+	}
+	if (!rc) {
+		step = "read-buffers";
+		rc = read_buffers();
 	}
 	if (!rc) {
 		version(ver, sizeof(ver));
@@ -995,15 +1162,26 @@ static int setup(unsigned baud, bool probe) {
 			rc = 0;
 	}
 	if (!rc) {
+		/* 10 s in slots of 0.625 ms, as the stock; the controller's own 5.12 s miss a device
+		 * that listens rarely. */
+		const uint8_t timeout[] = {0x80, 0x3e};
+		step = "page-timeout";
+		rc = command(WRITE_PAGE_TIMEOUT, timeout, sizeof(timeout), &p);
+		if (rc == -EIO)
+			rc = 0;
+	}
+	if (!rc) {
 		step = "write-scan";
 		rc = command(WRITE_SCAN, &inquiry_scan, 1, &p);
 	}
 	const char *sleep = "-";
-	if (!rc) {
+	request.may_sleep = request.kept_awake = false;
+	if (!rc && !moon) {
 		/* The stock's own setting: sleep and deep sleep on. Without it the phone can't sleep
 		 * either (doc/hw/bluetooth.md, "Controller sleep"), but Bluetooth works. */
 		const uint8_t on[] = {1, 1};
 		int err = command(SLEEP_MODE, on, sizeof(on), &p);
+		request.may_sleep = !err;
 		sleep = !err ? "on" : err == -EIO ? "refused" : "failed";
 		if (err != -EIO && err != -ETIMEDOUT) {
 			step = "sleep-mode";
@@ -1017,8 +1195,8 @@ static int setup(unsigned baud, bool probe) {
 		pthread_mutex_lock(&lock);
 		active_baud = baud;
 		pthread_mutex_unlock(&lock);
-		printf("bluetooth: controller ready board=%s bdaddr=%s %s baud=%u sleep=%s\n",
-		       platform_board_name(), addr, ver, baud, sleep);
+		printf("bluetooth: controller ready board=%s address=%s %s baud=%u sleep=%s\n",
+		       platform_board_name(), source, ver, baud, sleep);
 	}
 	return rc;
 }
@@ -1050,7 +1228,7 @@ static void save_name(const uint8_t *remote, const uint8_t *data, size_t len) {
 		if (!memcmp(detected[j], remote, 6))
 			memcpy(devices[j].name, name, sizeof(name));
 	struct bond *b = find_bond(remote, false);
-	if (b) {
+	if (b && strcmp(prefs[b - bonds].name, name)) {
 		struct preference p = preference(b - bonds);
 		memcpy(p.name, name, sizeof(name));
 		if (store_pref(b - bonds, &p))
@@ -1075,7 +1253,7 @@ void bt_name_received(const uint8_t *name, size_t len) {
 	pthread_mutex_unlock(&lock);
 }
 
-static void found(struct peer *peers, const struct packet *p) {
+static void found(const struct packet *p) {
 	/* Standard results have three repetition/reserved bytes. RSSI replaces one. */
 	unsigned stride = p->event == EXTENDED_RESULT ? 254 : 14;
 	if (!p->len || 1u + p->data[0] * stride != p->len)
@@ -1086,9 +1264,10 @@ static void found(struct peer *peers, const struct packet *p) {
 		unsigned j = 0;
 		while (j < device_count && memcmp(detected[j], r, 6))
 			j++;
+		struct page_scan scan = {.repetition = r[6] < 3 ? r[6] : 1};
+		memcpy(scan.clock, r + (p->event == RESULT ? 12 : 11), 2);
 		if (j < seen) {
-			peers[j].repetition = r[6];
-			memcpy(peers[j].clock, r + (p->event == RESULT ? 12 : 11), 2);
+			page_scans[j] = scan;
 		} else if (seen < BT_DEVICES) {
 			/* Keep the current inquiry first, then earlier results in
 			 * recency order. Evict only the oldest when full. */
@@ -1103,12 +1282,11 @@ static void found(struct peer *peers, const struct packet *p) {
 			memmove(devices + n + 1, devices + n, (j - n) * sizeof(*devices));
 			memmove(detected + n + 1, detected + n, (j - n) * sizeof(*detected));
 			memmove(category + n + 1, category + n, j - n);
+			memmove(page_scans + n + 1, page_scans + n, (j - n) * sizeof(*page_scans));
 			const uint8_t *cod = r + (p->event == RESULT ? 9 : 8);
 			category[n] = device_kind(cod);
 			devices[n] = saved_device;
-			memcpy(peers[n].addr, r, 6);
-			peers[n].repetition = r[6];
-			memcpy(peers[n].clock, r + (p->event == RESULT ? 12 : 11), 2);
+			page_scans[n] = scan;
 			address(devices[n].address, r);
 			memcpy(detected[n], r, 6);
 		}
@@ -1128,13 +1306,15 @@ static void found(struct peer *peers, const struct packet *p) {
 	}
 }
 
-static int resolve(const struct peer *peer, uint32_t until) {
+static int resolve(unsigned i, uint32_t until) {
 	uint8_t req[10];
-	memcpy(req, peer->addr, 6);
-	req[6] = peer->repetition;
+	pthread_mutex_lock(&lock);
+	memcpy(req, detected[i], 6);
+	req[6] = page_scans[i].repetition;
 	req[7] = 0;
-	req[8] = peer->clock[0];
-	req[9] = peer->clock[1] | 0x80;
+	req[8] = page_scans[i].clock[0];
+	req[9] = page_scans[i].clock[1] | 0x80;
+	pthread_mutex_unlock(&lock);
 	struct packet p;
 	int rc = command(REMOTE_NAME, req, sizeof(req), &p);
 	if (rc == -EIO)
@@ -1152,14 +1332,14 @@ static int resolve(const struct peer *peer, uint32_t until) {
 		if (p.data[0])
 			return 0;
 		pthread_mutex_lock(&lock);
-		save_name(peer->addr, p.data + 7, p.len - 7);
+		save_name(req, p.data + 7, p.len - 7);
 		pthread_mutex_unlock(&lock);
 		break;
 	}
 	return rc;
 }
 
-static int inquiry(struct peer *peers, unsigned *cursor) {
+static int inquiry(unsigned *cursor) {
 	/* Repeat searches get twice as many 1.28 s inquiry periods. */
 	uint8_t periods = searched ? 16 : 8;
 	searched = true;
@@ -1171,14 +1351,19 @@ static int inquiry(struct peer *peers, unsigned *cursor) {
 		rc = receive(&p, deadline, false, RX_SEARCH);
 		if (rc == -EINTR || (!rc && p.event == CONNECTION_REQUEST && pending()))
 			return cancel_search(NULL);
+		if (rc == -ETIMEDOUT) {
+			puts("bluetooth: the inquiry did not end");
+			rc = cancel_search(NULL);
+			return rc ? rc : -EAGAIN;
+		}
 		if (rc)
 			break;
 		if (p.event == RESULT || p.event == RESULT_RSSI || p.event == EXTENDED_RESULT)
-			found(peers, &p);
+			found(&p);
 		if (p.event == INQUIRY_DONE) {
 			if (p.len != 1 || p.data[0]) {
 				printf("bluetooth: inquiry ended len %u status 0x%02x\n", p.len, p.data[0]);
-				return -EIO;
+				return -EAGAIN;
 			}
 			pthread_mutex_lock(&lock);
 			unsigned count = seen;
@@ -1197,7 +1382,7 @@ static int inquiry(struct peer *peers, unsigned *cursor) {
 					break;
 				if (named)
 					continue;
-				rc = resolve(peers + i, until);
+				rc = resolve(i, until);
 				if (rc)
 					break;
 			}
@@ -1207,11 +1392,24 @@ static int inquiry(struct peer *peers, unsigned *cursor) {
 	return rc;
 }
 
+/* A search the controller gave up is tried again after a pause, and costs only the search. */
 static int discover(void) {
-	struct peer peers[BT_DEVICES];
-	unsigned cursor = 0;
+	unsigned cursor = 0, failed = 0;
 	for (;;) {
-		int rc = inquiry(peers, &cursor);
+		int rc = inquiry(&cursor);
+		if (rc == -EAGAIN) {
+			if (++failed == SEARCH_TRIES)
+				return 0;
+			struct packet p;
+			uint32_t deadline = now() + SEARCH_RETRY_MS;
+			do
+				rc = receive(&p, deadline, false, RX_SEARCH);
+			while (!rc && state() == BT_SCANNING);
+			if (rc != -ETIMEDOUT)
+				return rc == -EINTR ? 0 : rc;
+			continue;
+		}
+		failed = 0;
 		pthread_mutex_lock(&lock);
 		bool again = continuous && !stop_search && snapshot.state == BT_SCANNING;
 		pthread_mutex_unlock(&lock);
@@ -1222,16 +1420,31 @@ static int discover(void) {
 
 /* Only the H4 worker changes the advertised class. Keep receiving pages
  * while the controller applies the change, including a page from Android. */
-static int advertise(bool *gamepad) {
+static int advertise(unsigned *advertised) {
 	pthread_mutex_lock(&lock);
-	bool pad_mode = snapshot.link == BT_LISTENING && request.mode == BT_GAMEPAD;
+	unsigned mode = snapshot.link == BT_LISTENING &&
+	                (request.mode == BT_GAMEPAD || request.mode == BT_SPEAKER) ? request.mode : 0;
 	pthread_mutex_unlock(&lock);
-	if (pad_mode == *gamepad)
+	if (mode == *advertised)
 		return 0;
 	uint8_t packet[] = {1, WRITE_CLASS & 255, WRITE_CLASS >> 8, 3, 0, 0, 0};
-	memcpy(packet + 4, pad_mode ? gamepad_class : phone_class, 3);
-	*gamepad = pad_mode;
+	static const uint8_t speaker_class[] = {0x14, 4, 0x34}; /* loudspeaker, rendering, transfer, audio */
+	memcpy(packet + 4, mode == BT_SPEAKER ? speaker_class :
+	                   mode == BT_GAMEPAD ? gamepad_class : phone_class, 3);
+	*advertised = mode;
 	return platform_bt_write(packet, sizeof(packet));
+}
+
+/* A device that a search found answers a page sooner with what the search learned. */
+static void set_page_scan(void) {
+	request.repetition = request.clock = 0;
+	pthread_mutex_lock(&lock);
+	for (unsigned i = 0; i < device_count; i++)
+		if (!memcmp(detected[i], request.remote, 6)) {
+			request.repetition = page_scans[i].repetition;
+			request.clock = 0x8000 | page_scans[i].clock[0] | page_scans[i].clock[1] << 8;
+		}
+	pthread_mutex_unlock(&lock);
 }
 
 static bool outgoing(unsigned i) {
@@ -1269,6 +1482,21 @@ static void reconnect(void) {
 	pthread_mutex_unlock(&lock);
 }
 
+void bluetooth_screen_on(void) {
+	pthread_mutex_lock(&lock);
+	bool due = false;
+	if (idle())
+		for (unsigned i = 0; i < MAX_BONDS; i++)
+			if (misses[i] && outgoing(i)) {
+				retry_at[i] = now();
+				due = true;
+			}
+	if (due)
+		unlock_and_wake();
+	else
+		pthread_mutex_unlock(&lock);
+}
+
 /* How long the idle worker may wait for the controller: until the listener ends or the next
  * outgoing attempt. Anything else comes with unlock_and_wake(). */
 static unsigned idle_wait(void) {
@@ -1297,7 +1525,43 @@ static int open_transport(unsigned baud, bool verify) {
 	return setup(baud, verify);
 }
 
+/* FC1E changes both ends of the UART. Only edit the RAM copy of block 218. */
+static int start_bluemoon(unsigned trial) {
+	struct platform_bluemoon factory = bluemoon_config;
+	if (trial) {
+		bluemoon_config.baud = trial;
+		bluemoon_config.uart[10] = trial == 460800 ? 0x1b : trial == 230400 ? 0x37 : 0x70;
+	}
+	int rc = -EIO;
+	for (unsigned i = 0; i < BLUEMOON_TRIES && rc && state() != BT_STOPPING; i++) {
+		rc = platform_bt_open();
+		if (rc) {
+			printf("bluetooth: start failed board=%s step=transport error=%d\n", platform_board_name(), rc);
+			return rc;
+		}
+		rc = bluemoon_start(&bluemoon_config, stopping, &bluemoon);
+		if (!rc)
+			rc = setup(bluemoon.baud, trial != 0);
+		if (rc)
+			platform_bt_close();
+		if (rc && trial && i + 1 >= BLUEMOON_TRIES - 2) {
+			printf("bluetooth: trial baud=%u failed, restoring %u\n", trial, factory.baud);
+			bluemoon_config = factory;
+			trial = 0;
+		}
+	}
+	return rc;
+}
+
 static int start_transport(unsigned trial) {
+	bluemoon.version = 0;
+	int moon = platform_bt_bluemoon(&bluemoon_config);
+	if (!moon)
+		return start_bluemoon(trial);
+	if (moon != -ENODEV) {
+		printf("bluetooth: no usable bluemoon configuration in the EEPROM (%d)\n", moon);
+		return moon;
+	}
 	if (trial) {
 		int rc = open_transport(trial, true);
 		if (!rc || state() == BT_STOPPING)
@@ -1305,7 +1569,13 @@ static int start_transport(unsigned trial) {
 		printf("bluetooth: trial baud=%u failed, restoring default\n", trial);
 		platform_bt_close();
 	}
+	script_failed = false;
 	int rc = open_transport(DEFAULT_BAUD, false);
+	if (script_failed && state() != BT_STOPPING) {
+		puts("bluetooth: retry after reset without the service pack");
+		platform_bt_close();
+		rc = open_transport(DEFAULT_BAUD, false);
+	}
 	if (rc && state() != BT_STOPPING) {
 		puts("bluetooth: retry after reset at 921600");
 		platform_bt_close();
@@ -1321,8 +1591,12 @@ static int start_transport(unsigned trial) {
 
 static void *worker(void *arg) {
 	(void)arg;
+#ifdef __NuttX__
+	pthread_setname_np(pthread_self(), "bluetooth");
+#endif
 	printf("bluetooth: power on\n");
-	bool gamepad = false;
+	unsigned advertised = 0;
+	unsigned restarts = 0; /* a BlueMoon has no lower rate to fall back to */
 	int rc = benchmark_baud ? open_transport(benchmark_baud, true) : start_transport(0);
 	while (!rc) {
 		pthread_mutex_lock(&lock);
@@ -1331,7 +1605,7 @@ static void *worker(void *arg) {
 				/* Migrate the old single PAN preference on first boot. */
 				struct bond *b = find_bond(saved.remote, true);
 				if (b && (!b->version || !memcmp(b->key, saved.key, 16)) &&
-				    !prefs[b - bonds].used && !save_bond(b, &saved)) {
+				    !used_modes(&prefs[b - bonds]) && !save_bond(b, &saved)) {
 					struct preference p = preference(b - bonds);
 					p.used = 1u << BT_JOIN;
 					p.order = ++order;
@@ -1361,7 +1635,15 @@ static void *worker(void *arg) {
 			if (pending()) {
 				request.established = request.peer_closed = false;
 				request.encrypted = request.served = false;
+				set_page_scan();
 				int result = bt_link_run(&request);
+				if (request.kept_awake && state() == BT_READY) {
+					/* The peer may page again at once, and command() would reject it. The
+					 * loop below takes the answer. */
+					const uint8_t on[] = {1, SLEEP_MODE & 255, SLEEP_MODE >> 8, 2, 1, 1};
+					request.kept_awake = false;
+					platform_bt_write(on, sizeof(on));
+				}
 				pthread_mutex_lock(&lock);
 				stop_ssh();
 				clear_password();
@@ -1369,6 +1651,17 @@ static void *worker(void *arg) {
 				if (request.unsolicited) {
 					request.unsolicited = false;
 					result = 0;
+				}
+				bool called = request.calling;
+				request.calling = false;
+				if (called && !request.served && result != -EACCES && !next_service.pending &&
+				        snapshot.link != BT_DISCONNECTING && snapshot.state == BT_READY) {
+					request.incoming = true;
+					request.paged = false;
+					listen_until = now() + 5 * 60 * 1000;
+					snapshot.link = BT_LISTENING;
+					pthread_mutex_unlock(&lock);
+					continue;
 				}
 				if (!probing && request.incoming && result == -ECONNRESET) {
 					/* Desktop pairing and SDP may use a separate ACL. Never
@@ -1395,7 +1688,8 @@ static void *worker(void *arg) {
 					address(paired_peer, request.remote);
 				if (b && request.mode == BT_PROFILES && !result && request.served) {
 					struct preference p = preference(b - bonds);
-					p.reported = (request.profiles & ~QUALITY) | (p.reported & QUALITY);
+					p.reported = (request.profiles & ~SBC_HIGH) | (p.reported & SBC_HIGH);
+					p.speaker_reported = !!(request.profiles & (1u << BT_SPEAKER));
 					p.flags &= ~(PUSH_SUPPORTED | PUSH_UNSUPPORTED);
 					if (request.profiles & BT_HAS_PUSH)
 						p.flags |= PUSH_SUPPORTED;
@@ -1426,14 +1720,14 @@ static void *worker(void *arg) {
 					if (connected || !automatic)
 						misses[i] = 0;
 					retry_at[i] = now() + (connected ? 3000u : 20000u << misses[i]);
-					if (automatic && !connected && misses[i] < 4)
+					if (automatic && !connected && misses[i] < MAX_MISSES)
 						misses[i]++;
 				}
 				/* Absence is routine during a background reconnect. */
 				if (automatic && result != -EACCES)
 					result = 0;
 				automatic = false;
-				request.incoming = false;
+				request.incoming = request.paged = false;
 				request.bonded = false;
 				memset(request.key, 0, sizeof(request.key));
 				memset(request.pin, 0, sizeof(request.pin));
@@ -1448,9 +1742,14 @@ static void *worker(void *arg) {
 					request.mode = BT_PAIR_ONLY;
 				bool page = page_waiting;
 				page_waiting = false;
+				/* The next service may be for the device that pages. */
+				if (page && snapshot.link == BT_CONNECTING && !memcmp(deferred_page, request.remote, 6)) {
+					request.paged = true;
+					page = false;
+				}
 				pthread_mutex_unlock(&lock);
-				if (page)
-					accept_peer(deferred_page, false);
+				if (page && !accept_peer(deferred_page, false))
+					refuse_page(deferred_page);
 				if (state() == BT_STOPPING)
 					break;
 				continue;
@@ -1471,7 +1770,7 @@ static void *worker(void *arg) {
 				    command(WRITE_SCAN, &scan, 1, &reply))
 					puts("bluetooth: identity update failed");
 			}
-			rc = advertise(&gamepad);
+			rc = advertise(&advertised);
 			if (rc)
 				break;
 			struct packet p;
@@ -1481,19 +1780,24 @@ static void *worker(void *arg) {
 				       p.data[2], p.data[1], p.data[3]);
 			if (rc == -EAGAIN) {
 				rc = 0;
-				platform_bt_wait(1, idle_wait());
+				platform_bt_wait_idle(1, idle_wait());
 			} else if (rc) {
 				break;
 			}
 		}
-		/* A latched UART error survives link teardown, and after a byte that
-		 * starts no frame the stream has lost its place. Start a fresh H4
-		 * stream at a lower rate, never replaying the failed operation. */
-		if ((rc == -EIO || rc == -EPROTO) && !benchmark_baud) {
+		if (!rc && state() == BT_SCANNING)
+			rc = discover();
+		/* A latched UART error, also a controller that didn't wake for a write,
+		 * survives link teardown, and after a byte that starts no frame the stream
+		 * has lost its place, as after a reply that never came. Start a fresh H4 stream at a lower rate, never
+		 * replaying the failed operation. After the lowest rate it is an error. */
+		if ((rc == -EIO || rc == -EPROTO || rc == -ETIMEDOUT) && !benchmark_baud) {
 			pthread_mutex_lock(&lock);
 			unsigned retry = 0;
-			if (idle() && active_baud > RESET_BAUD) {
-				retry = active_baud > DEFAULT_BAUD ? DEFAULT_BAUD :
+			const bool moon = bluemoon.version != 0;
+			if ((snapshot.state == BT_READY || snapshot.state == BT_SCANNING) &&
+			    (moon ? restarts++ < BLUEMOON_RESTARTS : active_baud > RESET_BAUD)) {
+				retry = moon ? bluemoon.baud : active_baud > DEFAULT_BAUD ? DEFAULT_BAUD :
 				        active_baud > SAFE_BAUD ? SAFE_BAUD : RESET_BAUD;
 				snapshot.state = BT_STARTING;
 				active_baud = 0;
@@ -1503,8 +1807,8 @@ static void *worker(void *arg) {
 				platform_bt_dump("uart-recovery");
 				printf("bluetooth: reset after error %d, retry at %u\n", rc, retry);
 				platform_bt_close();
-				gamepad = false;
-				rc = open_transport(retry, false);
+				advertised = 0;
+				rc = moon ? start_transport(0) : open_transport(retry, false);
 				continue;
 			}
 		}
@@ -1515,11 +1819,10 @@ static void *worker(void *arg) {
 		trial_baud = 0;
 		pthread_mutex_unlock(&lock);
 		if (trial) {
-			gamepad = false;
+			advertised = 0;
 			platform_bt_close();
 			rc = start_transport(trial);
-		} else if (state() == BT_SCANNING)
-			rc = discover();
+		}
 	}
 	if (rc && rc != -ECANCELED) {
 		printf("bluetooth: stopped with error %d\n", rc);
@@ -1570,6 +1873,7 @@ static int enable(bool on, bool shutdown, unsigned probe, bool user) {
 			automatic = false;
 			memset(peer_paused, 0, sizeof(peer_paused));
 			memset(paused, 0, sizeof(paused));
+			memset(user_ended, 0, sizeof(user_ended));
 			memset(retry_at, 0, sizeof(retry_at));
 			memset(misses, 0, sizeof(misses));
 			snapshot.state = BT_STARTING;
@@ -1656,12 +1960,13 @@ int bluetooth_enable(bool on) {
 }
 
 int bluetooth_speed(unsigned baud) {
-	if (baud && baud != RESET_BAUD && (baud < SAFE_BAUD || baud > 3250000))
-		return -ERANGE;
 	pthread_mutex_lock(&lock);
 	int rc = 0;
 	if (!baud)
 		rc = snapshot.state == BT_READY || snapshot.state == BT_SCANNING ? active_baud : 0;
+	else if (baud != RESET_BAUD && (bluemoon.version ? baud != 230400 && baud != 460800
+	                                                : baud < SAFE_BAUD || baud > 3250000))
+		rc = -ERANGE;
 	else if (!idle() || probing || benchmark_baud || next_service.pending)
 		rc = -EBUSY;
 	else if (baud != active_baud) {
@@ -1761,10 +2066,11 @@ static void start_next(const char *pin) {
 	memcpy(request.remote, next_service.remote, sizeof(request.remote));
 	address(snapshot.peer, request.remote);
 	prepare_service(mode, pin, mode == BT_PAIR_ONLY ? NULL : b);
-	if (b && mode <= BT_HEADPHONES)
-		paused[b - bonds] = false;
+	if (b && selectable(mode))
+		paused[b - bonds] = user_ended[b - bonds] = false;
 	request.unsolicited = automatic = false;
-	request.incoming = incoming_mode(mode);
+	request.calling = mode == BT_SPEAKER && request.bonded;
+	request.incoming = incoming_mode(mode) && !request.calling;
 	if (request.bonded)
 		select_incoming(b, mode);
 	if (mode == BT_PUSH)
@@ -1780,8 +2086,8 @@ static int connect_peer(const char *addr, const char *pin, unsigned mode, const 
                         unsigned replace) {
 	if (!bluetooth_supported())
 		return -ENOTSUP;
-	if (!addr || (pin && !valid_pin(pin)) || mode > BT_PUSH || (mode == BT_PUSH &&
-	    (!path || path[0] != '/' || strlen(path) >= sizeof(request.path))))
+	if (!addr || (pin && !valid_pin(pin)) || (mode > BT_PUSH && mode != BT_SPEAKER) ||
+	    (mode == BT_PUSH && (!path || path[0] != '/' || strlen(path) >= sizeof(request.path))))
 		return -EINVAL;
 	pthread_mutex_lock(&lock);
 	const uint8_t *remote = lookup_peer(addr);
@@ -1844,7 +2150,7 @@ int bluetooth_bond(const char *addr, bool remove) {
 			if (!result)
 				result = save_bond(b, &(struct bond){0});
 			peer_paused[i] = false;
-			paused[i] = false;
+			paused[i] = user_ended[i] = false;
 			retry_at[i] = 0;
 			misses[i] = 0;
 			if (!result && preferred)
@@ -1862,7 +2168,7 @@ int bluetooth_connect(const char *addr, const char *pin) {
 }
 
 int bluetooth_share(const char *addr, const char *pin, unsigned mode) {
-	if (mode < BT_BROWSE || mode > BT_HEADPHONES)
+	if (mode < BT_BROWSE || !selectable(mode))
 		return -EINVAL;
 	return pin ? connect_peer(addr, pin, mode, NULL, 0) : -EINVAL;
 }
@@ -1885,17 +2191,18 @@ int bluetooth_preferences(const char *addr, int automatic_mode, unsigned *last, 
 			if (!rc && !automatic_mode && !memcmp(saved.remote, b->remote, 6))
 				clear_autoconnect();
 			if (!rc && automatic_mode) {
-				paused[i] = false;
+				paused[i] = user_ended[i] = false;
 				misses[i] = 0;
 				retry_at[i] = now() + 3000;
 			}
 		}
 		if (last)
-			*last = p.last;
+			*last = last_mode(&p);
 		if (used)
-			*used = p.used;
+			*used = used_modes(&p);
 		if (reported)
-			*reported = (p.reported & ~QUALITY) | (p.flags & PUSH_SUPPORTED ? BT_HAS_PUSH : 0) |
+			*reported = (p.reported & ~SBC_HIGH) | (p.speaker_reported ? 1u << BT_SPEAKER : 0) |
+		            (p.flags & PUSH_SUPPORTED ? BT_HAS_PUSH : 0) |
 			            (p.flags & PUSH_UNSUPPORTED ? BT_NO_PUSH : 0);
 		if (name && size)
 			snprintf(name, size, "%s", p.name);
@@ -1924,7 +2231,7 @@ int bluetooth_gamepad(int x, int y, unsigned buttons) {
 		memcpy(pad.reports[pad.head++ % 16], pad.current, 3);
 		rc = 0;
 	}
-	pthread_mutex_unlock(&lock);
+	unlock_and_wake();
 	return rc;
 }
 
@@ -2017,8 +2324,11 @@ int bluetooth_disconnect(void) {
 	if (snapshot.link != BT_DISCONNECTED && snapshot.link != BT_LINK_ERROR)
 		silence_peer(request.remote);
 	struct bond *b = find_bond(request.remote, false);
-	if (b)
+	if (b) {
 		paused[b - bonds] = true;
+		if (snapshot.link == BT_CONFIGURING || snapshot.link == BT_CONNECTED)
+			user_ended[b - bonds] = true;
+	}
 	cancel_next();
 	if (!request.mode)
 		clear_autoconnect();
@@ -2065,7 +2375,10 @@ int bluetooth_transfer(unsigned id, bool cancel) {
 		else if (cancel)
 			snapshot.link = BT_DISCONNECTING;
 	}
-	pthread_mutex_unlock(&lock);
+	if (cancel)
+		unlock_and_wake();
+	else
+		pthread_mutex_unlock(&lock);
 	return rc;
 }
 
@@ -2096,8 +2409,10 @@ void bluetooth_details(struct bluetooth_details *out) {
 		if (snapshot.link == BT_CONNECTED) {
 			memcpy(out->peer_ip, peer_ip, sizeof(peer_ip));
 			memcpy(out->gateway, gateway, sizeof(gateway));
-			if (request.mode == BT_AUDIO || request.mode == BT_HEADPHONES)
-				avdtp_format(&out->rate, &out->aac);
+			if (request.mode == BT_SPEAKER)
+				out->rate = speaker_rate();
+			else if (request.mode == BT_AUDIO || request.mode == BT_HEADPHONES)
+				avdtp_format(&out->rate, &out->aac, &out->kbps);
 			if (request.mode == BT_BROWSE || request.mode == BT_WRITE)
 				out->get_percent = rfcomm_get_percent();
 		}
@@ -2123,7 +2438,7 @@ int bluetooth_generate_pin(char pin[17]) {
 }
 
 int bluetooth_options(const char *addr, int codec) {
-	if (!addr || codec < -2 || codec > 4)
+	if (!addr || codec < -3 || codec > 3)
 		return -EINVAL;
 	pthread_mutex_lock(&lock);
 	const uint8_t *remote = lookup_peer(addr);
@@ -2138,20 +2453,24 @@ int bluetooth_options(const char *addr, int codec) {
 		struct preference p = preference(i);
 		if (codec == -2) {
 			rc = codec_choice(&p);
+		} else if (codec == -3) {
+			unsigned known = (p.flags & CODECS) >> 3;
+			rc = 1 | known << 1;
+			if (known & SINK_SBC)
+				rc |= !p.no_high << 3;
 		} else if (codec >= 0) {
-			int base = codec >= 3 ? 1 : codec;
+			int base = codec == 3 ? 1 : codec;
 			if (base && !((p.flags >> 3) & base))
 				rc = -ENOTSUP;
 			else {
 				p.flags = (p.flags & ~PREFERRED) | (base << 5);
-				p.reported = (p.reported & ~QUALITY) |
-				             (codec == 3 ? SBC_LOW : codec == 4 ? SBC_HIGH : 0);
+				p.reported = (p.reported & ~SBC_HIGH) | (codec == 3 ? SBC_HIGH : 0);
 				int result = store_pref(i, &p);
 				if (result)
 					rc = result;
 			}
 		}
-		if (rc >= 0 && codec != -2) {
+		if (rc >= 0 && codec >= -1) {
 			if (!rc && p.kind)
 				rc = p.kind << 4;
 			if ((p.flags & HEADSET) && !rc)
@@ -2162,6 +2481,57 @@ int bluetooth_options(const char *addr, int codec) {
 		rc = -ENOENT;
 	pthread_mutex_unlock(&lock);
 	return rc;
+}
+
+/* The files that arrive, from the worker to the UI. The bytes go by themselves: the worker has
+ * them with every packet, and must not wait for the lock then. */
+static struct bluetooth_inbox arriving;
+static atomic_uint arrived;
+static atomic_bool inbox_cancel;
+
+void bt_inbox_start(const char *name, uint32_t length) {
+	pthread_mutex_lock(&lock);
+	arriving.active = true;
+	arriving.length = length;
+	arrived = 0;
+	snprintf(arriving.name, sizeof(arriving.name), "%s", name);
+	pthread_mutex_unlock(&lock);
+}
+
+void bt_inbox_got(uint32_t got) {
+	arrived = got;
+}
+
+void bt_inbox_end(const char *path, int why) {
+	pthread_mutex_lock(&lock);
+	arriving.active = false;
+	if (!why) {
+		arriving.received++;
+		snprintf(arriving.path, sizeof(arriving.path), "%s", path);
+	} else if (why != BT_INBOX_CANCELLED) {
+		arriving.failed++;
+		arriving.why = why;
+		snprintf(arriving.lost, sizeof(arriving.lost), "%s", path);
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+bool bt_inbox_cancelled(void) {
+	return atomic_exchange(&inbox_cancel, false);
+}
+
+void bluetooth_inbox(struct bluetooth_inbox *out) {
+	pthread_mutex_lock(&lock);
+	arriving.got = arrived;
+	*out = arriving;
+	pthread_mutex_unlock(&lock);
+}
+
+void bluetooth_inbox_cancel(void) {
+	pthread_mutex_lock(&lock);
+	arriving.active = false;
+	inbox_cancel = true;
+	unlock_and_wake();
 }
 
 bool bluetooth_paired_event(char peer[18]) {
@@ -2176,7 +2546,7 @@ bool bluetooth_paired_event(char peer[18]) {
 }
 
 int bluetooth_mode(const char *addr, int mode) {
-	if (!addr || mode < -1 || mode > BT_HEADPHONES)
+	if (!addr || mode < -1 || (mode >= 0 && !selectable(mode)))
 		return -EINVAL;
 	pthread_mutex_lock(&lock);
 	const uint8_t *remote = lookup_peer(addr);
@@ -2187,19 +2557,18 @@ int bluetooth_mode(const char *addr, int mode) {
 		struct preference p = preference(i);
 		rc = 0;
 		if (mode >= 0) {
-			bool changed = p.last != mode || (!p.selected && !p.used);
-			p.last = mode;
-			p.selected = true;
+			bool changed = last_mode(&p) != (unsigned)mode || (!p.selected && !used_modes(&p));
+			select_mode(&p, mode);
 			rc = store_pref(i, &p);
 			if (!rc && changed)
 				paused[i] = true; /* Mode selection alone never starts a connection. */
 		}
 		if (!rc) {
-			if (p.selected || p.used)
-				rc = p.last;
+			if (p.selected || used_modes(&p))
+				rc = last_mode(&p);
 			else if (p.flags & HEADSET)
 				rc = BT_HEADPHONES;
-			else if ((p.reported & ~QUALITY) == (1u << BT_JOIN))
+			else if (!p.speaker_reported && (p.reported & ~SBC_HIGH) == (1u << BT_JOIN))
 				rc = BT_JOIN;
 			else
 				rc = BT_PAIR_ONLY;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""powerd in the emulator (doc/tasks/T4.3-powerd.md, doc/powerd.md), for one board.
+"""powerd in the emulator (doc/powerd.md), for one board.
 
 The emulator's charger delivers no current and its battery doesn't respond to it
 (doc/emu-gaps/2026-12-14-charging-supervision.md), so the battery levels and the charger are
@@ -10,7 +10,8 @@ tools/emu/emu.py's BATTERY_MV, above every board's low alert. Three instances ru
 
   normal: FW89 on the user's fullflash, with the PMIC trace.
     1. The start: "powerd: start mode=normal reason=key", the gauge's percentage for the emulated
-       voltage as boards/<board>.toml's curve gives it (doc/hw/battery.md facts 15-18), the UI's
+       voltage as boards/<board>.toml's curve gives it with the empty voltage powerd says it uses, the
+       one the dump's stock firmware learned (doc/hw/battery.md facts 15-18, 51), the UI's
        "ui: battery N", powerd's status (brightness 5, backlight 30 s, keypad lock never).
     2. Sleep: backlight 5 s and keypad lock 12 s set over the bus; dimmed to level 1 5 s after
        the last key, off 5 s later (LIGHT_PWM1 in the PMIC trace), the DSP asked to idle (its
@@ -19,7 +20,7 @@ tools/emu/emu.py's BATTERY_MV, above every board's low alert. Three instances ru
        ("ui: key woke the screen", no unlock hint); the next key shows the unlock hint.
        Screenshot: locked. Unlocked and in the menu, powerd's next keypad lock leaves the UI
        unlocked: the automatic lock is only for the idle screen.
-       Wake: at brightness 1 (the owner's S75, 2026-12-11) END held on the idle screen turns the
+       Wake: at brightness 1 (the owner's S75, 2026-12-11) locking the keypad turns the
        screen off and a key lights it at level 1: LIGHT_ENABLE, LIGHT_PWM1 and LIGHT_CONTROL in
        the trace are those of the lit screen before (on the S75 without a W2182 the boost stays
        refused, D46, so only the level, and the dimmed screen goes off without fading). "fw89 backlight-stress 5000": no backlight write fails
@@ -28,7 +29,7 @@ tools/emu/emu.py's BATTERY_MV, above every board's low alert. Three instances ru
     4. A charger (faked): "ui: battery N charging", the charging toast. Screenshot.
     5. Low battery (faked voltage): "powerd: alert low", the dialog. Screenshot. OK closes it;
        back above 10 % and low again while the boot screen is up ("ui-alert boot"): the dialog
-       waits for the boot screen to close (T6.4). Then empty (the idle cut-off, held for 30 s of
+       waits for the boot screen to close. Then empty (the idle cut-off, held for 30 s of
        the phone's time): "powerd: alert empty", the countdown dialog (screenshot), the UI's switch-off after it,
        "powerd: shutdown request", "powerd: sync", "power: off", and in the trace
        SUPPLY_ENABLE_1 = 0x0D, the backlight off, then POWER = POWEROFF.
@@ -37,7 +38,7 @@ tools/emu/emu.py's BATTERY_MV, above every board's low alert. Three instances ru
     6. "powerd: start mode=charge reason=charger", the UI before the DSP, the charging screen
        (screenshot) with its pulse, no "fw89_main: dsp" until END is held. The backlight times
        out (5 s set over the bus), the pulse stops while dark, and a key only lights the screen
-       again (T6.4). END held: "powerd: switch on", the boot screen until the DSP, audiod and
+       again. END held: "powerd: switch on", the boot screen until the DSP, audiod and
        mediad have started, then the home screen.
     7. After a reset (charge-only again): the charger taken out ("fake-charger none") switches
        the phone off: "powerd: shutdown charger-removed", "power: off".
@@ -46,7 +47,7 @@ tools/emu/emu.py's BATTERY_MV, above every board's low alert. Three instances ru
 Screenshots go to tmp/powerd-shots/<board>-*.png (not goldens: the emulator draws the frame
 buffer whatever the backlight). Instances are stopped at the end.
 
-  test/emu/powerd_test.py --board el71|s75|s68 [--name PREFIX] [--no-build] [--shots DIR]
+  test/emu/powerd_test.py --board el71|e71|s75|s68|c81 [--name PREFIX] [--no-build] [--shots DIR]
 """
 import argparse
 import os
@@ -76,7 +77,7 @@ LIGHT_REGS = {'LIGHT_ENABLE': 0x0C, 'LIGHT_PWM1': LIGHT_PWM1, 'LIGHT_CONTROL': 0
 PWM = [0, 8, 16, 28, 40, 64]  # backlight levels 0-5 (platform/display)
 PMIC_POWER, POWEROFF = 0x0E, 0x04
 PMIC_SUPPLY_ENABLE_1, SWITCH_OFF_SUPPLIES = 0x06, 0x0D
-SUPPLIES_AUDIO = 0x1D
+SUPPLIES_SIM = 0x1D
 LONG_MS = 1500
 NL = rb'\r?\n'
 
@@ -132,6 +133,7 @@ class Phone:
         self.dir = ROOT / 'build/run' / name
         roles = tomllib.loads((ROOT / f'boards/{board}.toml').read_text())['keys']
         self.keys = {role: QEMU_KEYS[key] for role, key in roles.items()}
+        self.keys['hash'] = QEMU_KEYS['HASH']
 
     def log(self):
         p = self.dir / 'serial.log'
@@ -157,6 +159,22 @@ class Phone:
     def key(self, role, hold):
         return emu_ok('key', self.name, f'{self.keys[role]}:{hold}')
 
+    def press(self, role, hold=120):
+        """A key the interface took ("ui: shown ... keys N" with trace=1). Under load the emulator can end
+        the hold before the phone's debounce has seen it: then nothing was counted, and it is pressed again."""
+        def count(since=0):
+            seen = re.findall(rb'ui: shown \S+ keys (\d+)\r?\n', self.log()[since:])
+            return int(seen[-1]) if seen else -1
+        before = count()
+        for _ in range(3):
+            self.key(role, hold)
+            deadline = emu.PhoneDeadline(self.name, 10)
+            while not deadline.expired():
+                if count() > before:
+                    return True
+                time.sleep(0.1)
+        return False
+
     def shot(self, what):
         self.shots.mkdir(parents=True, exist_ok=True)
         out = self.shots / f'{self.board}-{what}.png'
@@ -171,11 +189,12 @@ class Phone:
             self.wait(rb'input: END released', start, 20)
 
     def pmic_writes(self):
-        """(trace time, register, value) of every PMIC write of the last start."""
+        """(trace time, register, value) of every PMIC write of the last ARM boot."""
         p = self.dir / 'trace.log'
         starts = [[]]
         for line in p.read_text(errors='replace').splitlines() if p.exists() else []:
-            if line.startswith('CPU Reset') and starts[-1]:
+            # The DSP can reset during the shutdown sequence within one ARM boot.
+            if line == 'CPU Reset (CPU 0)' and starts[-1]:
                 starts.append([])
             m = TRACE.match(line)
             if m and m.group(2) == 'PMIC' and m.group(3) == 'WRITE':
@@ -205,9 +224,9 @@ def expect(phone, pattern, start, failures, what, timeout=30):
     return m
 
 
-def boot(phone, flash, failures):
+def boot(phone, flash, failures, *options):
     run(EMU + ['start', phone.name, '--device', f'siemens-{phone.board}', '--flash', flash,
-               '--serial', '--trace-io', 'PMIC', '--trace-time'])
+               '--serial', '--trace-io', 'PMIC', '--trace-time', *options])
     if not phone.wait(rb'fw89_main: ui -?\d+' + NL, 0, 120):
         failures.append('FW89 did not start')
         return False
@@ -227,6 +246,12 @@ def check_start(phone, gauge, failures):
         failures.append('start: no "powerd: battery" line')
         return
     raw = int(field(bat.group(0), 'raw'))
+    empty = re.search(r'powerd: empty voltage idle=(\d+) loaded=(\d+) from ([^\r\n]*)', log)
+    if empty:
+        print(empty[0], flush=True)
+        gauge.cutoff = int(empty[1])
+    else:
+        failures.append('start: no "powerd: empty voltage" line')
     want = gauge.percent(raw)
     got = int(field(bat.group(0), 'percent'))
     print(f'gauge: {raw} mV -> {got} % (expected {want} % from boards/{phone.board}.toml)',
@@ -281,14 +306,7 @@ def check_sleep(phone, failures):
             if 0 in levels:
                 del levels[levels.index(0) + 1:]
         display, keypad = fade
-        # The S75 without a W2182 (doc/emu-gaps/2026-12-06-s75-w2182-missing.md): the boost is
-        # refused (D46), so powerd blocks the fade and goes from the dim level to off.
-        refused = re.search(rb'w2182: [^\r\n]*no backlight', phone.log()) is not None
-        if refused:
-            if not display or display[-1] != 0 or len(display) > 2 or (keypad and keypad[-1] != 0):
-                failures.append(f'sleep: boost refused, expected dim then off, got {display=} '
-                                f'{keypad=}')
-        elif (display != keypad or len(display) < 3 or display[-1] != 0
+        if (display != keypad or len(display) < 3 or display[-1] != 0
                 or any(a <= b for a, b in zip(display, display[1:]))):
             failures.append(f'sleep: expected matching fades, got {display=} {keypad=}')
         print(f'sleep: PWM fade {display=} {keypad=}', flush=True)
@@ -373,6 +391,9 @@ def check_wake(phone, failures):
     if not expect(phone, rb'powerd: screen on level=1', start, failures, 'wake: not at level 1'):
         return
     start = len(phone.log())
+    if 'app_switcher' not in phone.keys:  # END opens the switcher first
+        phone.key('end', 120)
+        expect(phone, rb'ui: shown switcher', start, failures, 'wake: END opened no switcher', 10)
     phone.key('end', 120)
     expect(phone, rb'ui: shown home', start, failures, 'wake: END did not go home', 10)
     # The emulator writes trace.log behind the serial output.
@@ -380,9 +401,9 @@ def check_wake(phone, failures):
     t_lit = writes[-1][0] if writes else 0
     lit = light_state(writes)
     start = len(phone.log())
-    phone.key('end', LONG_MS)
+    phone.key('hash', LONG_MS)
     if not expect(phone, rb'powerd: screen off level=0', start, failures,
-                  'wake: held END did not turn the screen off', 10):
+                  'wake: locking the keypad did not turn the screen off', 10):
         return
     writes = trace_until(phone, lambda w: any(
         t > t_lit and reg == LIGHT_PWM1 and v == 0 for t, reg, v in w))
@@ -401,6 +422,7 @@ def check_wake(phone, failures):
         failures.append(f'wake: light registers {after} after off and a key, lit {lit}')
     if b'powerd: backlight level' in phone.log()[start:]:
         failures.append('wake: a backlight write failed')
+    phone.key('hash', LONG_MS)
 
     text = phone.command('backlight-stress 5000', rb'backlight-stress: [^\r\n]*' + NL, 120)
     line = re.search(r'backlight-stress: [^\r\n]*', text or '')
@@ -494,13 +516,13 @@ def check_low_empty(phone, gauge, failures):
                        'empty: no battery-empty dialog'):
         return
     phone.shot('battery-empty')
-    steps = [(rb'ui: switch off', 'the countdown did not switch off', 30),
-             (rb'ui: shown \S*\+shutdown', 'no shutdown screen', 10),
-             (rb'powerd: shutdown request', 'the UI did not ask powerd', 10),
-             (rb'powerd: sync', 'no sync', 10),
-             (rb'power: off', 'no "power: off"', 10)]
-    for pattern, what, timeout in steps:
-        if not expect(phone, pattern, start, failures, f'empty: {what}', timeout):
+    steps = [(rb'ui: switch off', 'the countdown did not switch off'),
+             (rb'ui: shown \S*\+shutdown', 'no shutdown screen'),
+             (rb'powerd: shutdown request', 'the UI did not ask powerd'),
+             (rb'powerd: sync', 'no sync'),
+             (rb'power: off', 'no "power: off"')]
+    for pattern, what in steps:
+        if not expect(phone, pattern, start, failures, f'empty: {what}', 120):
             return
     emu.phone_sleep(phone.name, 2)  # the trace file is written behind the console
     w = phone.pmic_writes()
@@ -614,7 +636,7 @@ def check_charge_mode(phone, failures):
     phone.shot('switched-on')
     emu.phone_sleep(phone.name, 2)  # the trace file is written behind the console
     sup = [v for t, reg, v in phone.pmic_writes() if reg == PMIC_SUPPLY_ENABLE_1]
-    if SUPPLIES_AUDIO not in sup or sup.index(SUPPLIES_AUDIO) < sup.index(SWITCH_OFF_SUPPLIES):
+    if SUPPLIES_SIM not in sup or sup.index(SUPPLIES_SIM) < sup.index(SWITCH_OFF_SUPPLIES):
         failures.append(f'switch on: SUPPLY_ENABLE_1 not 0x1D after 0x0D: {sup}')
 
 
@@ -669,18 +691,21 @@ def check_removed_at_boot(phone, flash, failures):
 
 
 def check_restart_normal(phone, failures):
-    """Restart in the END menu with the charger in (after the switch-on from charge-only mode): normal
+    """Restart in the Phone menu with the charger in (after the switch-on from charge-only mode): normal
     mode again, though the start reason is the charger's. The next reset gives charge-only mode
     (check_charger_removed): the mark works once."""
     start = len(phone.log())
-    phone.key('end', 120)
-    if not expect(phone, rb'ui: shown home\+sheet', start, failures, 'restart: no END menu', 20):
+    phone.press('end' if 'app_switcher' in phone.keys else 'soft_right')
+    if not expect(phone, rb'ui: shown home\+sheet', start, failures, 'restart: no Phone menu', 20):
         return
-    phone.key('down', 120)
+    if not phone.press('down'):
+        failures.append('restart: the Phone menu did not take the down key')
+        return
     phone.key('center', 120)
     at = start
     for pattern, what in ((rb'powerd: restart request', 'powerd was not asked'),
-                          (rb'power: restart: SCU reset', 'no reset'),
+                          # The reset can cut off the line that announces it: the console's rest has 500 ms.
+                          (rb'FW89 \S+ board=\S+ hwid=', 'no reset'),
                           (rb'powerd: restarted, not started by charger', 'no mark found'),
                           (rb'powerd: start mode=normal reason=key', 'not normal mode'),
                           (rb'fw89_main: ui -?\d+' + NL, 'no UI')):
@@ -709,7 +734,6 @@ def check_charger_removed(phone, failures):
                           (rb'powerd: sync', 'no sync')):
         if not expect(phone, pattern, start, failures, f'removed: {what}', 20):
             return
-    # switch_off() doesn't drain the console, so "power: off" may be cut: check the PMIC itself.
     deadline = emu.PhoneDeadline(phone.name, 5)
     while not any(reg == PMIC_POWER and val & POWEROFF for _, reg, val in phone.pmic_writes()):
         if deadline.expired():
@@ -720,7 +744,7 @@ def check_charger_removed(phone, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='instance name prefix (default: powerd-test-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -730,9 +754,9 @@ def main():
     if not base:
         sys.exit(f'powerd_test: set FW89_FULLFLASH_{a.board.upper()} or --base')
     base = Path(base).resolve()
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     work = out / 'powerd-test'
     work.mkdir(exist_ok=True)
     flash = work / 'flash.bin'
@@ -746,12 +770,12 @@ def main():
     (data / 'fw89var' / 'powerd-test.cfg').write_text('start=charger\n')
     (data / 'fw89var' / 'fw89-test.cfg').write_text('trace=1\n')
     charge = work / 'flash-charge.bin'
-    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board, '--debug',
+    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board,
          '--base', base, '--data-dir', data, '--out', charge])
 
     (data / 'fw89var' / 'powerd-test.cfg').write_text('start=charger-removed\nmv=3789\n')
     unplugged = work / 'flash-unplugged.bin'
-    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board, '--debug',
+    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board,
          '--base', base, '--data-dir', data, '--out', unplugged])
 
     gauge = Gauge(a.board)

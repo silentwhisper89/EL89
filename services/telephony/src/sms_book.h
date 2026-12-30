@@ -20,11 +20,19 @@ bool sms_book_full(void);
 uint32_t sms_book_digest(unsigned slot);
 /* Returns the number of EF-SMS records in the allocated snapshot. */
 int sms_book_export(unsigned slot, uint8_t **copy);
+/* The slot starts a long message that is all here. */
+bool sms_book_whole(unsigned slot);
+/* The unread parts of long messages that aren't: those of one message have the same number, any
+ * other slot 0. */
+int sms_book_loose(uint8_t set[SMS_DAT_SLOTS]);
 int sms_book_get(unsigned slot, struct telephony_sms *msg);
 int sms_book_submit(const struct telephony_sms *msg, const struct siegsm_sms_data *parts, unsigned n);
-int sms_book_insert(const struct telephony_sms *msg);
-/* ids is the live slot map for a multipart delivery, NULL for a single part. */
+/* record holds the received SMS_DAT_RECORD bytes. ids is the live slot map for a multipart
+ * delivery, NULL for a single part. */
 int sms_book_receive(const struct telephony_sms *msg, const uint8_t *record, uint32_t *ids);
+/* The same in the place of an older one with the same TP-PID and sender (TS 23.040 9.2.3.9), or
+ * -ENOENT without one. Parts of one long message do not replace each other. */
+int sms_book_replace(const struct telephony_sms *msg, const uint8_t *record, uint32_t *ids);
 int sms_book_change(unsigned slot, bool remove, bool report, int result);
 
 /* Card callers supply an independent array of zeroed links. */

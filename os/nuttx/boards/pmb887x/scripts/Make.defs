@@ -38,6 +38,9 @@ endif
 endif
 endif
 
+# __FILE__ in the asserts: no folders of the machine that builds.
+ARCHDEFINES += -fmacro-prefix-map=$(TOPDIR)/=
+
 CFLAGS := $(ARCHCFLAGS) $(ARCHOPTIMIZATION) $(ARCHCPUFLAGS) $(ARCHINCLUDES) $(ARCHDEFINES) $(EXTRAFLAGS)
 CXXFLAGS := $(ARCHCXXFLAGS) $(ARCHOPTIMIZATION) $(ARCHCPUFLAGS) $(ARCHXXINCLUDES) $(ARCHDEFINES) $(EXTRAFLAGS)
 CPPFLAGS := $(ARCHINCLUDES) $(ARCHDEFINES) $(EXTRAFLAGS)
@@ -54,8 +57,3 @@ ifeq ($(CONFIG_PMB887X_SGOLD_FULL),y)
 sieffs_api$(OBJEXT) sieffs_object$(OBJEXT): CFLAGS += -mthumb
 endif
 
-# NEWLIB_OPTSPEED hides the separate memset speed switch in Kconfig.
-# Select NuttX's aligned word fills for SGOLD2 without changing other libc files.
-ifneq ($(CONFIG_PMB887X_SGOLD_DIAG),y)
-%/lib_memset$(OBJEXT): CFLAGS += -DCONFIG_LIBC_MEMSET_OPTSPEED=1
-endif

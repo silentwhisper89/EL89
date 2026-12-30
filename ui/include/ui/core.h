@@ -20,6 +20,17 @@
 #else
 #define UI_SHELL_ONLY 0
 #endif
+/* The SGOLD phones have no GSM and no restart from a RAM boot (FW89_NO_PHONE is CMakeLists.txt's). */
+#ifdef FW89_NO_PHONE
+#define UI_HAS_GSM 0
+#else
+#define UI_HAS_GSM 1
+#endif
+#if defined(FW89_SGOLD_SHELL) || (defined(FW89_SGOLD_FULL) && defined(FW89_RAMBOOT))
+#define UI_HAS_RESTART 0
+#else
+#define UI_HAS_RESTART 1
+#endif
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -30,14 +41,18 @@
 #include <fw89/app.h>
 #include <fw89/bus.h>
 #include <fw89/input.h>
+#include <fw89/system/icon_packs.h>
 #include <fw89/ui.h>
-#include <fw89/version.h>
+#include <platform/version.h>
 
 #include "platform/paths.h"
+#include "ui/lock.h"
 #include "ui/multitap.h"
+#include "ui/size.h"
 #include "ui_fonts.h"
 #include "ui_strings.h"
 #include "ui_tokens.h"
+#include "ui/zone.h"
 
 /* --- Theme (ui/theme) ----------------------------------------------------------------------- */
 
@@ -63,46 +78,26 @@ enum ui_icon_size {
 	UI_IS_COUNT
 };
 
-void ui_theme_set(enum ui_theme_id theme);
-enum ui_theme_id ui_theme_get(void);
-/* Load the user variant from settings before the first screen is built. */
-void ui_theme_restore(void);
-void ui_style_restore(void);
-bool ui_relief_enabled(void);
-void ui_font_restore(void);
-void ui_animations_restore(void);
-void ui_font_refresh(void);
-const char *ui_user_theme_path(unsigned index);
-int ui_theme_pack_remove_path(const char *path);
-int ui_user_theme_parse_id_data(const void *data, size_t size, char *id, size_t idlen);
-int ui_user_theme_validate(const char *path);
-int ui_user_theme_parse_id(const char *path, char *id, size_t idlen);
-bool ui_animations_on(void);
-void ui_icon_themes_restore(void);
-const lv_image_dsc_t *ui_icon_pack_image(const char *id, bool compact);
-const lv_image_dsc_t *ui_icon_pack_image_for(const char *pack, const char *id, bool compact);
-#define UI_STATUS_BUILTIN_COUNT 1u
-const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback);
-const uint32_t *ui_theme_builtin_palette(unsigned scheme, bool light);
-void ui_user_themes_load(void);
-void ui_user_themes_refresh(void);
-int ui_user_theme_import(const char *path);
-unsigned ui_user_theme_count(void);
-const char *ui_user_theme_id(unsigned index);
-const char *ui_user_theme_name(unsigned index);
-int ui_user_theme_find(const char *id);
-int ui_user_theme_parent(unsigned index);
-int ui_user_theme_palette(unsigned index, bool light, uint32_t out[UI_C_COUNT]);
-struct fw89_theme_info;
-int ui_user_theme_info(unsigned index, struct fw89_theme_info *info);
-int ui_user_theme_file_info(const char *path, struct fw89_theme_info *info);
-int ui_user_theme_data_info(const char *data, size_t size, struct fw89_theme_info *info);
-int ui_user_theme_data_palette(const char *data, size_t size, bool light,
-        uint32_t out[UI_C_COUNT], unsigned *parent, unsigned *modes);
-int ui_user_theme_store(const char *id, const char *data, size_t size);
-int ui_user_theme_export(unsigned index, const char *folder, char *path, size_t len);
+/* The colour scheme in use (ui/theme/schemes.c; the choice is in fw89/system/theme.h): 0xAARRGGBB.
+ */
+uint32_t ui_color_argb(enum ui_color c);
+/* Changes with the palette, for what is drawn from it once and kept. */
+unsigned ui_theme_serial(void);
+/* The scheme in use is a plain one (ui/scheme.h). */
+bool ui_theme_plain(void);
+/* A variant: "ID/dark" or "ID/light". ui_theme_show() takes its palette, without building the
+   screens again or keeping the choice; ui_theme_load() is it for the start, which logs an error and
+   leaves the default; ui_theme_store() keeps the choice (ui/sdk/sdk_ui.c). 0 or -errno. */
+#define UI_THEME_VARIANT_MAX 56
+int ui_theme_show(const char *variant);
+void ui_theme_load(const char *variant);
+int ui_theme_store(const char *variant);
+/* The envelope in the status bar, kept over a restart (ui/sdk/sdk_ui.c). */
+void ui_message_new(bool on);
 lv_color_t ui_color(enum ui_color c);
 lv_opa_t ui_color_opa(enum ui_color c);
+const lv_font_t *ui_builtin_font(enum ui_type t);
+void ui_fonts_start(void);
 const lv_font_t *ui_font(enum ui_type t);
 int32_t ui_line(enum ui_type t);
 const lv_font_t *ui_icon_font(enum ui_icon_size size);
@@ -120,26 +115,60 @@ lv_obj_t *ui_label(lv_obj_t *parent, enum ui_type t, enum ui_color c, const char
 /* Makes it wrap, to at most max_lines lines (ellipsis), 0 for any number. Set the width first. */
 void ui_label_wrap(lv_obj_t *label, int max_lines);
 lv_obj_t *ui_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum ui_color c);
-lv_obj_t *ui_status_icon(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size,
-        enum ui_color c);
-/* FW89's own glyph, without an icon pack's picture. */
+/* FW89's own, whatever pack is in use. */
 lv_obj_t *ui_icon_own(lv_obj_t *parent, uint16_t icon, enum ui_icon_size size, enum ui_color c);
-/* The icon-pack preview strip: its height, its body object, following the list focus and
-   freeing it with the screen. */
+void ui_label_update(lv_obj_t *label, const char *text);
+void ui_icon_set(lv_obj_t *label, uint16_t icon);
+/* Icon packs (ui/theme/icons.c). ui_icon() and ui_icon_set() draw a pack's pictures by themselves:
+   ui_icon_art_add() prepares a new icon's label, ui_icon_art_set() is false when no pack has the
+   icon. */
+void ui_icon_art_add(lv_obj_t *label, enum ui_icon_size size);
+/* The most pixels an icon takes: a pack's can be larger than the status bar's own. */
+int32_t ui_icon_art_px(enum ui_icon_size size);
+bool ui_icon_art_set(lv_obj_t *label, unsigned icon);
+/* Shows a hero-size icon that the image lacks, from the icons package. False when it isn't there or
+   can't be read now. */
+bool ui_icon_large_set(lv_obj_t *label, unsigned icon);
+#ifdef FW89_HOST
+extern char ui_icon_lost[64]; /* the last such icon that was drawn, "" for none */
+#endif
+/* Whether ui_icon() would draw a pack's picture for it. */
+bool ui_icon_in_pack(unsigned icon, enum ui_icon_size size);
+/* An app's picture from the pack, up to max pixels in a box of max a side, or NULL without one: the
+   caller draws the app's icon. app is an app's or module's id, UI_ICON_MENU_OTHER, or a Java
+   program's target id: its own icon, once it is read. A single-colour picture has the object's text
+   colour. */
+#define UI_ICON_MENU_OTHER "menu.extras"
+lv_obj_t *ui_app_icon(lv_obj_t *parent, const char *app, unsigned max, enum ui_color c);
+/* Plays its animation once, if it has one; stop returns to the still picture. */
+void ui_app_icon_play(lv_obj_t *obj, const char *app);
+void ui_app_icon_stop(lv_obj_t *obj);
+/* A picture that objects and others hold; the last one frees it. px: w x h RGB565, then alpha. */
+struct ui_image;
+struct ui_image *ui_image_new(const uint16_t *px, unsigned w, unsigned h);
+void ui_image_hold(struct ui_image *im);
+void ui_image_release(struct ui_image *im);
+/* A Java program's own icon in at most max x max, held for the caller, or NULL (java_icons.c): then
+   it is being read, and the screen in front is built again when it is there. */
+struct ui_image *ui_java_icon(const char *path, unsigned max);
+/* The strip of fw89_icon_pack_preview(), all without effect on a screen that has none: its height,
+   making it in the body, following the list's focus, and freeing it with the screen. */
 int32_t ui_icon_preview_height(const fw89_screen *s);
 void ui_icon_preview_build(fw89_screen *s);
 void ui_icon_preview_follow(fw89_screen *s);
 void ui_icon_preview_free(fw89_screen *s);
-/* The icons package's library: start at boot, follow its files after a store write. */
+/* For the start: the pack in use, FW89's icons if it can't be read. ui_icons_store() keeps the
+   choice (ui/sdk/sdk_ui.c). */
+void ui_icons_load(enum fw89_icon_group group, const char *id);
+int ui_icons_store(enum fw89_icon_group group, const char *id);
+/* The icons package (FW89_ICONS_PACKAGE): start once the store is mounted, before the first screen,
+   then follow in each round of the UI's loop. */
 void ui_icons_start(void);
 void ui_icons_follow(void);
-void ui_label_update(lv_obj_t *label, const char *text);
-void ui_icon_set(lv_obj_t *label, uint16_t icon);
 void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
-void ui_set_text_color_lv(lv_obj_t *obj, lv_color_t c, lv_opa_t opa);
-lv_color_t ui_selection_text_color(int32_t height);
 void ui_set_bg(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
-bool ui_panel_gradient(lv_obj_t *obj);
+/* The background of a part of the screen, if it isn't the screen's. */
+void ui_set_area(lv_obj_t *obj, enum ui_color c);
 /* A horizontal row or vertical column (flex), items centred across. */
 lv_obj_t *ui_row(lv_obj_t *parent, int32_t gap);
 lv_obj_t *ui_col(lv_obj_t *parent, int32_t gap);
@@ -154,9 +183,6 @@ const char *ui_tr(const char *key);
 const char *ui_trn(const char *key, long n, char *buf, size_t len);
 /* "Sun, 6 Dec" */
 void ui_date_short(char *buf, size_t len, int wday, int mday, int mon);
-/* "3.0 GB", "512 KB" (the mockup's size()); "3.0 GB free" */
-void ui_size_text(char *buf, size_t len, uint64_t bytes);
-void ui_free_text(char *buf, size_t len, uint64_t bytes);
 
 /* --- Test configuration and status (ui/appmgr/state.c) -------------------------------------- */
 
@@ -185,17 +211,25 @@ struct ui_status {
 	uint8_t battery; /* percent */
 	bool charging;
 	bool card;
+	bool usb;       /* a PC uses the phone as a drive (ui/sdk/usb.c) */
 	int8_t playing; /* -1 nothing queued, 0 paused, 1 playing */
 	bool locked;
 	bool h24;
+	bool gsm;             /* this build has GSM: its state has come */
 	uint8_t registration; /* enum fw89_registration (fw89/bus.h) */
 	uint8_t signal;       /* 0 to 4 */
 	char operator[17];    /* "" when the stack is off */
+	char network[73];     /* operator, whole, and the SIM's provider below it (fw89_network_name) */
+	char provider[73];
+	bool voicemail;       /* a mailbox of the network has something (fw89_sms_waiting) */
 	uint8_t limit;        /* enum ui_limit, while FW89_REG_UNREGISTERED */
 	char msisdn[31];      /* the SIM's own number; "" when none or not read yet */
-	int16_t tz_min;       /* the time zone's UTC offset (fw89_sys FW89_SYS_TIMEZONE_MIN) */
+	struct ui_zone zone;
 	bool cpu;             /* the CPU widget is on (FW89_SYS_CPU_WIDGET) */
 	bool ram;             /* free RAM in the status bar (FW89_SYS_RAM_WIDGET) */
+	uint8_t battery_percent; /* enum fw89_battery_percent (fw89/settings.h) */
+	bool message;         /* one came since Messages was last in front */
+	bool message_full;    /* one waits for room in the mailbox (fw89_sms_held) */
 };
 extern struct ui_status ui_status;
 
@@ -204,6 +238,17 @@ int ui_test_set(int argc, char *argv[], const char **bad);
 int ui_status_set(int argc, char *argv[], const char **bad);
 /* The time shown by the UI. */
 void ui_now(int *hour, int *min, int *wday, int *mday, int *mon, int *year);
+/* Local time less UTC in minutes, at this UTC minute (minutes since 1970). */
+int ui_zone_offset(int64_t utc_min);
+/* Now, or noon of the test date. */
+int64_t ui_utc_min(void);
+/* A local time (minutes since 1970) in UTC: one that summer time skips is moved on, of one that
+   comes twice it is the first. */
+int64_t ui_zone_utc(int64_t local_min);
+/* Tells everyone when summer time began or ended. */
+void ui_zone_tick(void);
+/* FW89_EV_SETTING for the apps. */
+void ui_setting_event(int id);
 /* Until the wall clock's next minute (the clock shown changes), UI_TICK_NONE for a test's
    fixed clock. */
 uint32_t ui_next_minute_ms(void);
@@ -224,6 +269,12 @@ uint32_t ui_port_us(void);
 /* Has powerd switch the phone off (it syncs the files), or does it itself without powerd; the
    UI stops drawing (ui/port). */
 void ui_port_switch_off(void);
+/* The RTC's alarm, which starts the phone, at this time in seconds UTC; -1: none. */
+void ui_port_alarm(int64_t utc);
+/* The time of the one that started it, or fired during a restart; 0: none did. */
+int64_t ui_port_alarm_started(void);
+/* rtc_stock_zone() */
+int ui_port_stock_zone(uint8_t *region, int8_t *quarters);
 /* The same for a restart (ui_restart). */
 void ui_port_restart(void);
 /* The UI stops drawing: the phone is switching off and powerd puts the panel to sleep. */
@@ -251,7 +302,7 @@ enum ui_overlay {
 	UI_OV_SYMBOLS
 };
 
-#define UI_SHEET_MAX 12
+#define UI_SHEET_MAX 24
 
 struct ui_list_state {
 	unsigned count;
@@ -286,7 +337,7 @@ struct ui_progress_state {
 	unsigned percent;
 	void (*cancelled)(fw89_screen *s);
 	/* In the built dialog (with s->ovobj): what an update changes in place. */
-	lv_obj_t *item_l, *fill, *counts_l, *pct_l;
+	lv_obj_t *item_l, *fill, *counts_l, *pct_l, *bytes_l;
 };
 
 struct ui_editor; /* ui/widgets/editor.c */
@@ -294,7 +345,7 @@ struct ui_editor; /* ui/widgets/editor.c */
 /*
  * A multi-tap field (ui/widgets/mtline.c): the label with the text, the pending letter and the
  * cursor, while the screen that holds it is built. draw() shows a struct mt with an optional
- * coloured prefix (a prompt) and a dimmed suffix.
+ * coloured prefix (a prompt).
  */
 struct ui_mtfield {
 	lv_obj_t *inner, *label, *hl, *ul, *cursor;
@@ -304,17 +355,16 @@ struct ui_mtfield {
 	char raw[MT_TEXT_MAX * 2 + 64]; /* the recolour-escaped text on screen */
 };
 
-/* The field's objects inside box, which sizes and styles it. lines is the number of
-   visible lines; 0 fills the height of the field. */
+/* The field's objects inside box, which sizes and styles it. */
 void ui_mtfield_init(struct ui_mtfield *f, lv_obj_t *box, unsigned lines);
 void ui_mtfield_draw(
-        struct ui_mtfield *f, const struct mt *m, const char *prefix, enum ui_color prefix_color,
-        const char *suffix);
-/* The strip under an input: the key's letters while one is pending, the key hints otherwise. */
+        struct ui_mtfield *f, const struct mt *m, const char *prefix, enum ui_color prefix_color);
+/* The strip under an input: the pending key's letters, or the key hints. */
 lv_obj_t *ui_mtstrip_create(lv_obj_t *parent);
-/* The key legend; hash and hold_hash replace the # and hold # hints when not NULL. */
-void ui_mtstrip_update(
-        lv_obj_t *strip, const struct mt *m, const char *hash, const char *hold_hash);
+void ui_mtstrip_letters(lv_obj_t *strip, const struct mt *m);
+/* mode: the one that is on, beside #. brief: without the keys 0 and 1, to leave room for a line
+   above. */
+void ui_mtstrip_hints(lv_obj_t *strip, const struct mt *m, const char *mode, bool brief);
 
 /* A panel element (fw89/ui.h, ui/widgets/panel.c); element 0 is the panel's root column. */
 enum ui_el_kind {
@@ -334,6 +384,8 @@ struct ui_el {
 	uint16_t icon;
 	int16_t parent;
 	int16_t w, h, stride, width;
+	bool placed; /* fw89_el_place */
+	lv_area_t place; /* x1, y1 and, in x2 and y2, the width and the height */
 	uint32_t value, max; /* a bar's; a wrapped text's most lines in max */
 	char *text;
 	const uint16_t *px;
@@ -349,14 +401,13 @@ struct ui_panel {
 	unsigned n, cap;
 };
 
-struct ui_icon_preview;
-
 struct fw89_screen {
 	const struct fw89_screen_def *def;
 	void *ctx;
 	struct fw89_app *app; /* NULL for the system screens */
 	struct fw89_screen *below;
 	struct fw89_app *ret; /* backing out of it returns to this app (fw89_app_start) */
+	bool page; /* opened by itself (ui_app_launch): backing out of it closes its app */
 	/* What build() set, kept for the chrome. */
 	char *title, *pill;
 	bool title_data;
@@ -365,19 +416,20 @@ struct fw89_screen {
 	enum ui_body body;
 	struct ui_list_state list;
 	char *list_path; /* the path line above the list (fw89_list_path) */
-	struct ui_icon_preview *preview; /* the strip under a pack list */
+	struct ui_icon_preview *preview; /* the strip under the list (fw89_icon_pack_preview) */
 	char *text; /* text view; empty state line */
 	char *hint; /* empty state hint */
 	uint16_t empty_icon;
 	int32_t text_scroll, text_hscroll;
 	bool text_nowrap; /* fw89_textview_wrap */
-	bool text_log; /* text view: UI_T_SMALL, built scrolled to its end (fw89_textview_log) */
+	bool text_small;  /* text view: UI_T_SMALL (fw89_textview_log, fw89_textview_dense) */
+	bool text_log;    /* text view: built scrolled to its end (fw89_textview_log) */
 	struct ui_editor *editor;
 	struct ui_term *term;
 	struct ui_panel panel;
 	/* System screens draw their own body (home, menu, switcher). */
 	void (*custom)(fw89_screen *s, lv_obj_t *body);
-	bool wall, noclock, full, nopad;
+	bool home, wall, noclock, full, nopad;
 	bool building; /* inside def->build: SDK calls record, nothing is drawn */
 	uint32_t built_frames; /* ui_port_frame()'s count when show_front() built it */
 	/* Overlay */
@@ -390,6 +442,8 @@ struct fw89_screen {
 	/* LVGL objects while in front */
 	lv_obj_t *obj, *status, *header, *counter, *bodyobj, *softkeys, *ovobj;
 	void *widget; /* the body widget's state (list, text view) */
+	uint8_t drive_mask, drive_index;
+	lv_obj_t *drive_strip;
 };
 
 struct module;
@@ -401,6 +455,7 @@ struct fw89_app {
 	bool unload;                    /* closed: its module goes at the next tick */
 	void *data;
 	bool running, keep;
+	bool pinned; /* ui_app_pin */
 	struct fw89_app *ret; /* where backing out of it returns, if still running */
 	struct fw89_screen *top;
 	uint32_t used;   /* order of use, for the switcher */
@@ -409,7 +464,14 @@ struct fw89_app {
 	lv_image_dsc_t thumb_dsc;
 };
 
-/* The static app table (generated from apps/ at build time). */
+/* The places for the image's own apps, the flashlight and the Phone menu included, and for apps from files running
+   at the same time. */
+enum { UI_APPS_BUILTIN = 40, UI_APPS_FILES = 8 };
+/* The static app table (generated from apps/ at build time). Its NULL has the flashlight's place, and the
+   Phone menu needs one more. */
+#define UI_APP_TABLE_FITS \
+	_Static_assert(sizeof(fw89_app_table) / sizeof(fw89_app_table[0]) <= UI_APPS_BUILTIN - 1, \
+	        "raise UI_APPS_BUILTIN")
 extern const struct fw89_app_def *const fw89_app_table[];
 /* A packaged app's stub (ui/appmgr/packaged.c) has these as create and, if the app has a console
    command, command. */
@@ -421,9 +483,34 @@ int ui_start_bench(unsigned rounds);
    screen; the next start relinks once more. The modules to relink, or a negative errno. */
 int ui_relink_test(void);
 
+/* App ID of the image, as its package's definition while that runs, or NULL. */
+const struct fw89_app_def *ui_image_app(const char *id);
+/* The page that app ID has become, or NULL. */
+const struct fw89_settings_page *ui_moved_app(const char *id);
+/* NULL past the last. */
+const struct fw89_app_def *ui_image_app_at(unsigned index);
+/* Opens an app as the main menu does: Back returns to what is in front now. PAGE: what the app
+   opens for ARG stands by itself, without the app's first screen under it (a page of Settings), and
+   takes the place of what the app showed. */
+int ui_app_launch(const char *id, const char *arg, bool page);
+/* The same for an installed app that isn't the image's (fw89_app_start_file). */
+int ui_file_launch(const char *path, char *why, size_t len);
+
 void ui_appmgr_init(void);
 /* One key event from platform/input. */
 void ui_appmgr_key(const struct fw89_key *k);
+/* The wired headset's button, let go or (hold) held down. */
+void ui_appmgr_headset_button(bool hold);
+/* Where the slider is (doc/ui/README.md, "Keypad lock"): the light, the lock and the sound. start:
+   as the phone starts, when only the light follows it. */
+void ui_appmgr_slider(enum ui_slider at, bool start);
+/* Whether the keypad lock leaves this key alone: always while the keypad isn't locked. */
+bool ui_appmgr_lock_passes(const struct fw89_key *k);
+/* Key events went elsewhere: the keys held now act only from their next press. */
+void ui_appmgr_keys_lost(void);
+/* Changes with every press of a key, whatever takes it: a held key acts only where its press
+   went. */
+unsigned ui_appmgr_presses(void);
 /* Called every loop round: timers of overlays and the clock. */
 uint32_t ui_appmgr_tick(void);
 void ui_history_tick(void);
@@ -431,6 +518,8 @@ void ui_history_tick(void);
 fw89_screen *ui_front(void);
 #ifdef FW89_ERASE_DRIVES
 void ui_format_prompt(void);
+/* Settings > Storage > Drive sizes: the same screen, and the files stay (D155). */
+void ui_resize_prompt(void);
 /* D125: Settings > Storage asks again about the drives whose format was cut. */
 void ui_cut_prompt(void);
 #endif
@@ -458,32 +547,66 @@ struct ui_call {
 	uint32_t active_ms;  /* ui_ms() when it connected */
 	uint32_t duration_ms;
 	uint32_t frozen_ms;
+	bool handled;        /* the user answered or rejected it: not a missed call */
 	bool waiting;        /* dialled here, and the stack has not reported the call yet */
 	uint32_t dialled_ms; /* ui_ms() when it was dialled */
+	bool speaker, muted; /* on the loudspeaker; the microphone off */
 };
 extern struct ui_call ui_call;
 extern bool ui_call_shown, ui_dial_shown;
 void ui_call_init(void);
 void ui_call_state(const struct fw89_call *c);
+/* The call changed: tells the apps, then ui_call_state(). */
+void ui_call_event(const struct fw89_call *c);
 /* The idle screen's digit, or the Send key (NULL): the dialler. */
 void ui_call_open_dialler(const char *digit);
+/* The idle screen's Send key: the dialled calls, or the dialler without the Calls app. */
+void ui_call_open_list(void);
 void ui_call_close_dialler(void);
 fw89_screen *ui_call_screen(void);
 fw89_screen *ui_dial_screen(void);
 /* The call screen takes its keys with the keypad locked too: ui_call_takes_keys() says so, and
  * ui_call_key() passes them. */
+/* The dialler's place for a session of the network's, without its number. */
+void ui_call_show_ussd(void);
 bool ui_call_takes_keys(void);
 bool ui_call_ringing(void); /* an incoming call waits for an answer */
+bool ui_call_live(void);    /* on the screen or left for a second number, and not over */
+void ui_call_return(void);  /* the call screen in front again when what it was left for is gone */
+bool ui_call_dial_in_front(void); /* the dialler, over any app: for a second number */
 void ui_call_key(const struct fw89_key *k);
+void ui_call_audio(bool speaker, bool muted); /* audiod switched them */
 uint32_t ui_call_tick(void);
-void ui_ussd_start(const char *code);
+/* The codes for the SIM's PINs, **04*…# and the like (ui/appmgr/simcode.c). ui_sim_code(): it holds
+ * a PIN, complete or not, and is neither dialled nor sent. _send() tells the user what is wrong with
+ * it; 0: the SIM has it, and the answer is told when it comes. */
+bool ui_sim_code(const char *text);
+bool ui_sim_code_complete(const char *text);
+int ui_sim_code_send(const char *text);
+void ui_sim_code_result(uint8_t op, uint8_t result, uint8_t tries);
+void ui_sim_code_puk_result(uint8_t result, uint8_t tries);
+/* TELEPHONY_EVT_NETWORK (ui/appmgr/network.c) */
+void ui_network_event(void);
+/* app: the one in front, which the answer is shown over, or NULL from the dialler. */
+void ui_ussd_start(const char *code, fw89_app *app);
+bool ui_ussd_over(const fw89_app *app);
 void ui_ussd_close(void);
 fw89_screen *ui_ussd_screen(void);
 void ui_ussd_changed(uint32_t id);
+/* The network waits for the user's answer to a session that it opened. */
+bool ui_ussd_asked(void);
+/* s is the reply's editor, which this closes. */
+bool ui_ussd_editor_back(const fw89_screen *s);
+/* ui/appmgr: brings a session of the network's to the front, over the app returned or, for NULL,
+ * in the dialler's place; and frees a system screen, in front or not. */
+fw89_app *ui_ussd_place(void);
+void ui_screen_drop(fw89_screen *s);
 uint32_t ui_ussd_tick(void);
 #ifdef FW89_UI_BLUETOOTH
 fw89_screen *ui_bt_screen(void);
 uint32_t ui_bt_tick(void);
+/* The files a device sends (ui/appmgr/bt_receive.c). */
+uint32_t ui_receive_tick(void);
 #endif
 /* "ui-status call= number= cause= callms=". */
 int ui_call_status_set(const char *k, const char *v);
@@ -499,8 +622,26 @@ void ui_sdk_app_closed(fw89_app *app);
 void ui_sdk_forget_code(uintptr_t start, uintptr_t end);
 /* The running app's handle (for a console command of its own), NULL when it doesn't run. */
 fw89_app *ui_app_running(const char *id);
+/* Starts an app behind what is in front: the switcher opens on it. 0 or a negative errno. */
+int ui_app_background(const char *id);
+/* Pinned, an app can be left but not closed by the user. */
+void ui_app_pin(fw89_app *app, bool on);
+/* Closes an app that has nothing more to show; in front, the one before it comes back. */
+void ui_app_end(fw89_app *app);
 
-/* The wallpaper (ui/appmgr/wallpaper.c): the user's picture if one is set, else the theme's. */
+/* The USB drive (ui/sdk/usb.c): STORAGED_EVT_USB, and what a lost one leaves to do. */
+struct bus_msg;
+void ui_usb_in(const struct bus_msg *m);
+uint32_t ui_usb_tick(void);
+/* The room on /data (sdk/space.c). */
+void ui_space_in(const struct bus_msg *m);
+uint32_t ui_space_tick(void);
+/* Whether /data is low and the user was told; kept over a restart. */
+bool ui_space_low(void);
+void ui_space_low_set(bool low);
+
+/* The wallpaper (ui/appmgr/wallpaper.c): the user's picture if one is set, else the theme's;
+   NULL when there is no memory for it. */
 #define UI_WALLPAPER_FILE FW89_VAR_SETTINGS "/wallpaper"
 const lv_image_dsc_t *ui_wallpaper(void);
 bool ui_wallpaper_custom(void);
@@ -530,11 +671,7 @@ void ui_strset(char **dst, const char *s);
 
 /* --- Chrome and widgets (ui/chrome, ui/widgets) --------------------------------------------- */
 
-lv_obj_t *ui_statusbar_create(lv_obj_t *parent, bool clock, bool wallpaper);
-void ui_statusbar_settings_restore(void);
-const lv_image_dsc_t *ui_pack_signal(unsigned pack, bool lower, unsigned level, bool compact,
-        bool dual);
-const lv_image_dsc_t *ui_pack_battery(unsigned pack, unsigned color, unsigned level);
+lv_obj_t *ui_statusbar_create(fw89_screen *s);
 void ui_statusbar_update(lv_obj_t *bar);
 size_t ui_heap_free(void);
 /* Sample the enabled status bar widgets at most once a second while the screen is lit. */
@@ -547,6 +684,8 @@ lv_obj_t *ui_keycap(lv_obj_t *parent, const char *text, bool hold);
 void ui_softkeys_set(lv_obj_t *bar, const char *left, uint16_t icon, const char *right);
 
 bool ui_static_launcher(const fw89_screen *s);
+/* The frame of the menu's focus, if the scheme has one. */
+void ui_menu_border(lv_obj_t *o, bool focused);
 bool ui_menu_recolor(lv_obj_t *row, bool focused);
 lv_obj_t *ui_row_create(lv_obj_t *parent, const struct fw89_row *r, bool focused, bool sheet);
 /* The row as ui_row_create() would make it with focused, recoloured in place; false for a row it
@@ -557,6 +696,8 @@ bool ui_row_refocus(lv_obj_t *row, bool focused);
 lv_obj_t *ui_row_create_at(lv_obj_t *parent, const struct fw89_row *r, bool focused, bool sheet,
         int32_t x, int32_t y);
 int32_t ui_row_height(int kind);
+/* The row's own: a KEY has two or three lines, a NOTE as many as its text. */
+int32_t ui_row_height_of(const struct fw89_row *r);
 
 void ui_list_build(fw89_screen *s);
 bool ui_list_key(fw89_screen *s, const struct fw89_key *k);
@@ -568,14 +709,21 @@ bool ui_textview_key(fw89_screen *s, const struct fw89_key *k);
 void ui_textview_rewrap(fw89_screen *s);
 void ui_empty_build(lv_obj_t *parent, uint16_t icon, const char *line, const char *hint);
 
+/* An editor of the system's own, without an app, for Latin text: ui/appmgr/ussd.c. Send is Done,
+ * too. */
+fw89_screen *ui_editor_system(const struct fw89_editor_def *def);
 void ui_editor_build(fw89_screen *s);
 bool ui_editor_key(fw89_screen *s, const struct fw89_key *k);
 void ui_editor_tick(fw89_screen *s);
 void ui_editor_free(fw89_screen *s);
-void ui_editor_insert(fw89_screen *s, const char *sym);
+/* Saves the words T9 has learned: s leaves the display (or the phone switches off). */
+void ui_editor_keep_words(fw89_screen *s);
+bool ui_editor_insert(fw89_screen *s, const char *sym);
 /* The editor's text state (NULL on another screen). */
 const struct mt *ui_editor_mt(fw89_screen *s);
+const struct mt *ui_term_mt(fw89_screen *s);
 void ui_symbols_open(fw89_screen *s);
+bool ui_editor_secret(fw89_screen *s);
 /* Whether s is a prose editor. */
 bool ui_editor_prose(fw89_screen *s);
 /* The terminal body (ui/widgets/terminal.c). */
@@ -591,7 +739,7 @@ void ui_term_free(fw89_screen *s);
 fw89_screen *ui_screen_push_with(
         fw89_app *app, const struct fw89_screen_def *def, void *ctx, struct ui_editor *ed);
 
-/* enum fw89_color to the theme's colour. */
+/* enum fw89_color to the theme's colour for text, icons and bars. */
 enum ui_color ui_sdk_color(int c);
 void ui_panel_build(fw89_screen *s);
 void ui_panel_free(fw89_screen *s);
@@ -623,12 +771,17 @@ enum ui_sysmodal {
 	/* The charging diagnostics (doc/ui/README.md, "Charging diagnostics"): from the charging
 	   screen's centre key, or the dialler's *#2427#. */
 	UI_SYS_CHARGE_DIAG,
+	/* An alarm rings (ui/sdk/alarm.c). */
+	UI_SYS_ALARM,
+	/* It was stopped in a phone that it or the charger started: switch on? */
+	UI_SYS_ALARM_ASK,
 };
 /* The status bar's clock text (24 h or 12 h with AM/PM, as set). */
 void ui_clock_text(char *buf, size_t len);
+void ui_time_text(char *buf, size_t len, int hour, int min);
 /* Shared by the boot screen and About. */
-#define UI_FW_BASE_VERSION "FW89 " FW89_VERSION
-#define UI_FW_VERSION UI_FW_BASE_VERSION
+#define UI_FW_BASE_VERSION "FW89 " FW89_RELEASE
+#define UI_FW_VERSION UI_FW_BASE_VERSION "-dev"
 /* The boot screen stays until the start is done (ui_core_started), and at least this long unless
    test-cfg noanim=1. */
 #define UI_BOOT_MS 1500
@@ -656,12 +809,33 @@ void ui_charge_fault(void);
 void ui_toast_show(const char *text, uint16_t icon);
 /* An error over every screen until OK (fw89_error; doc/ui/README.md, "Errors"). */
 void ui_error_show(const char *text);
+/* The phone switches off: the app in front saves what it would when it leaves. */
+void ui_app_pause_front(void);
+/* The same as an error for what isn't a failure. TITLE is a translation: not copied. */
+void ui_notice_show(const char *title, const char *text);
+/* The same, after a call, and in place of the one still unread with this title (a ui_tr() text). */
+void ui_notice_replace(const char *title, const char *text);
+void ui_notice_close(const char *title);
+/* One the caller keeps until the user closes it, when read() runs, before run(): shown once more
+   with the same read() it takes the new text. After a call. LABEL is the left softkey's, or NULL; it
+   and TITLE are translations; TITLE NULL: an error. False: no room now. */
+bool ui_notice_keep(const char *title, const char *text, const char *label, void (*run)(void),
+        void (*read)(void));
 bool ui_error_shown(void);
 void ui_error_close(void);
 void ui_error_key(const struct fw89_key *k);
 void ui_hud_show(unsigned level, unsigned max);
-void ui_lock_hint(bool unlocking);
-void ui_lock_hint_close(void);
+/* The card that says how to unlock. */
+enum ui_lock_card {
+	UI_LOCK_CARD_NONE,
+	UI_LOCK_CARD_HOLD,    /* hold # */
+	UI_LOCK_CARD_HOLDING, /* # is down: the bar fills */
+	UI_LOCK_CARD_CLOSED,  /* under a closed slider: END, or open it */
+	UI_LOCK_CARD_ASK,     /* "Press OK to unlock", with OK on the left softkey */
+};
+void ui_lock_card_show(enum ui_lock_card card);
+enum ui_lock_card ui_lock_card(void);
+void ui_lock_card_close(void);
 void ui_sysmodal_show(enum ui_sysmodal m, int value);
 void ui_sysmodal_close(void);
 enum ui_sysmodal ui_sysmodal_get(void);
@@ -671,11 +845,15 @@ bool ui_sysmodal_under_call(void);
 /* The call came, changed or went: the dialog hides behind it or shows again. */
 void ui_layer_call(void);
 /* SIM PIN (ui/chrome/layer.c): the dialog comes up while the registration is PIN_REQUIRED and
- * goes when it stops; ui_pin_key takes its keys; ui_pin_result is the card's answer. */
+ * goes when it stops; ui_pin_key takes its keys; ui_pin_result is the card's answer,
+ * ui_puk_result its answer to a PUK. ui_pin_blocked: the SIM needs its PUK. */
+void ui_puk_result(uint8_t result, uint8_t tries);
+bool ui_pin_blocked(void);
 void ui_pin_required(bool required);
 bool ui_pin_key(const struct fw89_key *k);
 void ui_pin_result(uint8_t result, uint8_t tries);
 uint32_t ui_layer_tick(void);
+void ui_toast_dismiss(void);
 void ui_layer_close_transient(void);
 bool ui_layer_transient(void);
 void ui_layer_rebuild(void);
@@ -691,9 +869,11 @@ void ui_layer_path(char *buf, size_t len);
 struct ui_power {
 	bool dark;          /* the backlight is off: the next key press only lights it */
 	bool charge_mode;   /* started by the charger: the charging screen until END is held */
+	bool alarm_mode;    /* started by the RTC's alarm: it only rings, then the phone goes off */
 	bool batt_override; /* "ui-status batt= / charging=" set: powerd's battery is ignored (tests) */
 	bool inhibit;       /* sent to powerd: no timeouts (test hold, ui-pause, an app's keep) */
 	bool core_inhibit;  /* the core's own reason (ui_power_inhibit) */
+	fw89_app *vibrator; /* last native app to request a pulse */
 	fw89_app *keeper;   /* the app keeping the screen on (fw89_app_keep_screen_on) */
 	bool swallow;       /* the rest of a key that woke the screen */
 	uint8_t swallow_code;
@@ -710,8 +890,13 @@ extern struct ui_power ui_power;
 bool ui_power_key(const struct fw89_key *k);
 /* The core's reason for no timeouts; an app's fw89_app_keep_screen_on adds to it. */
 void ui_power_inhibit(bool on);
-/* Charging screen, END held: asks powerd for the normal start. */
+/* A call or an alarm rings: the screen is lit and stays so. */
+void ui_power_ringing(bool on);
+/* Charging screen, END held, or an alarm's yes: asks powerd for the normal start. */
 void ui_power_switch_on(void);
+/* In a phone that the charger or the alarm started: an alarm rings, or no longer does
+   (POWERD_REQ_ALARM). */
+void ui_power_alarm(bool rings);
 /* powerd's charging diagnostics and its last state changes; 0 or a negative errno. */
 struct powerd_charge_diag;
 struct powerd_charge_history;
@@ -719,16 +904,27 @@ int ui_power_charge_diag(struct powerd_charge_diag *d, struct powerd_charge_hist
 /* Opens the charging diagnostics over what is shown; closing goes back to it. */
 void ui_charge_diag_open(void);
 void ui_charge_diag_close(void);
+/* Down by that many lines, up when negative. */
+void ui_charge_diag_scroll(int lines);
 /* Asks powerd to switch off; false if it can't be asked (no bus, powerd not running). */
 bool ui_power_off(void);
 /* The same for a restart. */
 bool ui_power_restart(void);
 /* POWERD_REQ_UPDATE: 0 if powerd starts it, or a negative errno. */
 int ui_power_update(void);
+struct ui_upload;
+int ui_update_install_ram(struct ui_upload *upload, const char **why);
 /* Asks powerd to turn the screen off now (END held on the idle screen). */
 void ui_power_screen_off(uint32_t delay_ms); /* a key before then cancels it */
+bool ui_has_slider(void);
+/* Where the slider is, for the keypad's light; opening it lights the screen. */
+void ui_power_slider(bool closed);
+/* Whether the idle screen is in front with nothing over it; told to powerd when it changes. */
+void ui_power_main_screen(bool front);
 /* The first frame is drawn: powerd lights the screen; false without powerd. */
 bool ui_power_lit(void);
+/* After whatever may have started an animation: stops them while the screen is dark. */
+void ui_power_rest(void);
 /* powerd's events, handled by the app manager and the system layer. */
 void ui_autolock(void);
 void ui_power_menu_close(void);
@@ -763,6 +959,12 @@ bool ui_card_free(uint64_t *bytes);
 struct fw89_playback;
 struct fw89_now;
 const struct fw89_playback *ui_play_now(void);
+/* The state of the queue's song (enum fw89_play_state), whatever else audiod plays. */
+uint8_t ui_song_state(void);
 const struct fw89_now *ui_media_now(void);
+/* The player of the phone that uses this one as its Bluetooth speaker, while it was the last to play:
+   1 it plays, 0 it doesn't; else -1. */
+int ui_sender_state(void);
 /* A new playback state: the idle widget's time and bar follow it (ui/appmgr). */
 void ui_home_playback(void);
+int ui_idle_reset(void);

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * `fw89 media ...`: mediad's bus API from the console (debug builds), for the emulator tests
- * (test/emu/player_test.py). mediad itself prints nothing (mediad/daemon.h).
+ * (test/emu/player_test.py). mediad itself prints only scans that fail.
  *
  *   fw89 media status     library: songs, files scanned, scanning, index generation
  *   fw89 media now        the queue: track, position in it, length, state, shuffle, repeat
- *   fw89 media rescan     scans /card and /data/music again
+ *   fw89 media rescan     scans /card, /data/music and /data/Sounds again
  *   fw89 media all N      plays All songs from song N (0 is the first)
  *   fw89 media next|prev|resume|stop   (stop: where it is, resume goes on from there)
  *
@@ -60,9 +60,9 @@ int media_cmd(int argc, char *argv[]) {
 	} else if (!strcmp(sub, "now")) {
 		err = call(MEDIAD_REQ_NOW, &m);
 		if (!err)
-			printf("media: now track=%ld pos=%ld len=%lu state=%s position=%lu shuffle=%u "
+			printf("media: now track=%lu pos=%ld len=%lu state=%s position=%lu shuffle=%u "
 			       "repeat=%u\n",
-			        m.u.now.track == MDX_NONE ? -1L : (long)m.u.now.track,
+			        (unsigned long)m.u.now.track,
 			        m.u.now.pos == MDX_NONE ? -1L : (long)m.u.now.pos, (unsigned long)m.u.now.len,
 			        state_name(m.u.now.state), (unsigned long)m.u.now.position_ms, m.u.now.shuffle,
 			        m.u.now.repeat);

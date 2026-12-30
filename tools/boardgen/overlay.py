@@ -16,7 +16,7 @@ SINGLE_KINDS = ('fw', 'data')
 # The apps area may be several regions (D111; the EL71/E71's two touch, one run since map 5).
 MULTI_KINDS = ('apps',)
 FW_SLOT_OFFSET = 0x80000
-# Installed packages call the firmware and are called by it with ARM BL (D43, D111, S9.2).
+# Installed packages call the firmware and are called by it with ARM BL (D43, D111).
 BL_REACH = 32 << 20
 # The image header lists at most 10 regions: all of a one-board image's, only the shared kinds
 # of an image of several boards (fw89img checks when it writes one).
@@ -43,11 +43,19 @@ DIGIT_KEYS = ('NUM0', 'NUM1', 'NUM2', 'NUM3', 'NUM4', 'NUM5', 'NUM6', 'NUM7', 'N
 ROLES = {
     'soft_left': True, 'soft_right': True, 'center': True,
     'up': True, 'down': True, 'left': True, 'right': True,
-    'end': True, 'app_switcher': True,
-    'play_pause': True, 'volume_up': True, 'volume_down': True,
+    'end': True,
+    'app_switcher': False,  # without one END opens the switcher (doc/ui/README.md, "Keys")
+    'play_pause': False, 'volume_up': True, 'volume_down': True,
     'send': False, 'camera': False,
     'music': False,  # the S68 has no music key (doc/hw/board-s68.md, "Keypad")
 }
+# What Settings, Keys calls the keys with a role that does something everywhere: the strings
+# keys.key.*. A phone with other words on its keys names them in [key_names].
+KEY_LABELS = {
+    'end': 'end', 'app_switcher': 'browser', 'music': 'music', 'play_pause': 'play_pause',
+    'camera': 'camera', 'volume_up': 'volume_up', 'volume_down': 'volume_down',
+}
+KEY_LABELS_KNOWN = set(KEY_LABELS.values()) | {'push_to_talk', 'voice_memo'}
 # Panel drivers FW89 has (or will have), with their ids in the generated tables.
 PANELS = {'jbt6k71': 1, 'ssd1286': 2, 'l2f50333t': 3, 'lr38826': 4, 'pcf8882': 5, 'lh15kah2': 6,
           'l2f50250': 7, 's6b33b2': 8}
@@ -57,6 +65,7 @@ BACKLIGHTS = ('pmic',)
 # (SUPPLY_ENABLE_2 VBOOST_EN). Ids as in the generated enum fw89_light_boost.
 LIGHT_BOOSTS = {'led2': 1, 'vboost': 2}
 # What else must hold before VBOOST may start (doc/hw/backlight.md fact 6).
+LIGHT_TORCHES = {'none': 0, 'gpio': 1, 'w2182': 2}
 LIGHT_INTERLOCKS = {'none': 0, 'w2182_flash': 1}
 ADC_TYPES = {'resistor': 1, 'resistor_divider': 2, 'voltage': 3}
 # The END key reaches the CPU through this PMIC output (architecture section 6, "Input").
@@ -65,11 +74,14 @@ PMIC_END_OUT = 'ON_OFF_OUT'
 KP_GND = 'GND'
 
 TOP_KEYS = {'bsp', 'hardware_id', 'flash', 'bootcore', 'detect', 'dsp', 'audio', 'panel', 'adc',
-            'keys', 'slider', 'card', 'battery', 'charging', 'stock_ffs', 'pmic', 'exit', 'light'}
+            'keys', 'key_names', 'slider', 'card', 'battery', 'charging', 'stock_ffs', 'pmic', 'exit', 'light',
+            'sleep', 'usb', 'radio'}
 # The stock firmware's PMIC types (doc/hw/pmic.md fact 16): 0-5; the overlay says which this
 # board's stock knows and the values it writes for each.
 PMIC_TYPES = range(6)
-PMIC_STOCK_KEYS = {'types', 'unknown', 'supply_control', 'light', 'rf_voltage', 'supplies_card',
+PMIC_START_MAX = 10
+PMIC_START_NEVER = {0x0E, 0x10}  # POWER, CHARGE_CONTROL
+PMIC_STOCK_KEYS = {'types', 'unknown', 'start', 'light', 'rf_voltage', 'supplies_card',
                    'switch_mux_5_mask'}
 # SCU_CHIPID's CHIPD field by the bsp's CPU type (the bsp's pmb887x_regs.h; boot-handover.md fact 44).
 CHIP_IDS = {'pmb8875': 0x1A00, 'pmb8876': 0x1B00, 'pmb8877': 0x1C00}
@@ -85,6 +97,11 @@ CHARGE_WRITES = ('clear_set', 'value')
 # The stock's EXIT region (doc/hw/exit-crashlog.md): a spare region of this name, its layout.
 EXIT_NAME = 'EXIT'
 EXIT_LAYOUTS = ('contiguous', 'a-half')
+# Whose transmitter and receiver supply the radio has (doc/hw/gsm-l1.md); without [radio] the
+# phone's own case in hal/src/rf/rf.c.
+RADIO_TX = ('s75',)
+# The display and camera bridge behind which the panel is (doc/hw/w2182.md), the bsp's GPU type.
+W2182_GPU = 'w218x'
 # The level of MMC_CD with a card in the slot (doc/hw/mmci.md fact 13).
 CARD_DETECT = ('high', 'low')
 
@@ -124,9 +141,11 @@ class Board:
     keys: list                      # (key name, out line, in line), sorted by key code
     end: dict
     roles: dict                     # role -> key name or None
+    key_names: dict                 # role -> what Settings calls its key, or None
     adc: list                       # (channel, type, r1, r2, nominal), sorted by channel
     adc_battery: int
     slider: list = field(default_factory=list)  # (board name, CPU pin)
+    slider_debounce_ms: int = 0
     card: dict = field(default_factory=dict)    # detect ('high'/'low'), detect_needs_power
     battery: dict = field(default_factory=dict)  # curve [(mV, used)], cutoff_mv, cutoff_floor_mv, start_min_mv
     charging: dict = field(default_factory=dict)  # enabled, write
@@ -141,6 +160,10 @@ class Board:
     exit: dict = field(default_factory=dict)
     # The backlight path: {'boost', 'interlock', 'rest_low': [(board name, CPU pin)]}.
     light: dict = field(default_factory=dict)
+    w2182: bool = False             # the bsp board's GPU is the W2182
+    wake_external: bool = False
+    usb_div2: bool = False
+    radio_s75: bool = False
 
 
 def _hex(value):
@@ -190,13 +213,16 @@ class _Checker:
 
 def _check_flash(c, doc, chips):
     flash_table = c.table(doc, 'flash', '')
-    c.only(flash_table, {'base', 'size', 'block', 'map_version', 'image_into_apps', 'region'},
+    c.only(flash_table, {'base', 'size', 'block', 'map_version', 'apps_min', 'apps_max',
+                         'image_into_apps', 'region'},
            'flash.')
     flash = {
         'base': c.int(flash_table, 'base', 'flash.'),
         'size': c.int(flash_table, 'size', 'flash.', 1),
         'block': c.int(flash_table, 'block', 'flash.', 0x1000),
         'map_version': c.int(flash_table, 'map_version', 'flash.', 1, 0xFFFF),
+        'apps_min': c.int(flash_table, 'apps_min', 'flash.'),
+        'apps_max': c.int(flash_table, 'apps_max', 'flash.'),
         'image_into_apps': flash_table.get('image_into_apps', False),
     }
     if not isinstance(flash['image_into_apps'], bool):
@@ -209,9 +235,10 @@ def _check_flash(c, doc, chips):
         c.fail(f'[flash] size {flash["size"]:#x} isn\'t the size of the bsp\'s flash chips '
                f'({chip_size:#x})')
     erase_block = max(block for _, regions in chips for _, block in regions)
-    if flash['block'] != erase_block:
-        c.fail(f'[flash] block {flash["block"]:#x} isn\'t the flash chips\' erase block '
-               f'({erase_block:#x})')
+    # A stock may use larger blocks than its chips have (the C81's, doc/hw/board-c81.md fact 1).
+    if flash['block'] % erase_block:
+        c.fail(f'[flash] block {flash["block"]:#x} isn\'t a multiple of the flash chips\' erase '
+               f'block ({erase_block:#x})')
 
     entries = flash_table.get('region')
     if not isinstance(entries, list) or not entries:
@@ -273,6 +300,17 @@ def _check_flash(c, doc, chips):
     if flash['image_into_apps'] and not any(r.kind == 'apps' and r.start == fw.start + fw.size
                                             for r in regions):
         c.fail('image_into_apps needs an apps region right after the fw region')
+    data = next(r for r in regions if r.kind == 'data')
+    low, high = flash['apps_min'], flash['apps_max']
+    if (low - flash['base']) % flash['block'] or (high - flash['base']) % flash['block']:
+        c.fail('apps_min and apps_max must be erase block addresses')
+    if not fw.start + fw.size < low <= data.start <= high < data.start + data.size:
+        c.fail(f'apps_min {_hex(low)} and apps_max {_hex(high)} must lie around the start of the '
+               f'data region, {_hex(data.start)}')
+    if any(r.kind != 'apps' and fw.start + fw.size <= r.start < data.start for r in regions):
+        c.fail('only apps regions may lie between the fw and the data region')
+    if high - fw.start > BL_REACH:
+        c.fail(f'apps_max {_hex(high)} is out of BL reach of the fw region (32 MiB)')
     return flash, regions
 
 
@@ -348,8 +386,8 @@ def _end_key(c, peripherals, resolve):
             'level': int(end.get('props', {}).get('level', 0))}
 
 
-def _adc_input(port):
-    m = re.fullmatch(r'ADC:M(\d+)', port) if isinstance(port, str) else None
+def _adc_input(pin):
+    m = re.fullmatch(r'M_(\d+)', pin) if isinstance(pin, str) else None
     return int(m.group(1)) if m else None
 
 
@@ -359,16 +397,16 @@ def _adc(c, cfg, overlay):
     peripherals = cfg.get('peripheral', {})
     found = {}
     for name, entry in peripherals.items():
-        port = entry.get('port') or {}
+        pins = entry.get('pins') or {}
         props = entry.get('props', {})
         kind = entry.get('type')
-        if kind == 'voltage-divider' and _adc_input(port.get('OUT')) is not None:
-            source = peripherals.get(str(port.get('IN', '')).split(':')[0], {})
+        if kind == 'voltage-divider' and _adc_input(pins.get('OUT')) is not None:
+            source = peripherals.get(str(pins.get('IN', '')).split(':')[0], {})
             value = source['props'].get('voltage', 0) if source.get('type') == 'battery' else 0
-            channel = (_adc_input(port['OUT']), 'resistor_divider', props.get('top', 0),
+            channel = (_adc_input(pins['OUT']), 'resistor_divider', props.get('top', 0),
                        props.get('bottom', 0), value)
-        elif kind == 'resistor' and set(port) == {'A'} and _adc_input(port['A']) is not None:
-            channel = (_adc_input(port['A']), 'resistor', 0, 0, props.get('value', 0))
+        elif kind == 'resistor' and set(pins) == {'A'} and _adc_input(pins['A']) is not None:
+            channel = (_adc_input(pins['A']), 'resistor', 0, 0, props.get('value', 0))
         else:
             continue
         if channel[0] in found:
@@ -402,7 +440,9 @@ def _charging(c, overlay):
 
 def _battery(c, overlay):
     table = c.table(overlay, 'battery', '')
-    c.only(table, {'curve', 'cutoff_mv', 'cutoff_floor_mv', 'start_min_mv'}, 'battery.')
+    adapt = {'cutoff_loaded_mv', 'cutoff_loaded_max_mv', 'cutoff_min_mv', 'cutoff_max_mv',
+             'burst_drop', 'burst_drop_low', 'burst_drop_max'}
+    c.only(table, {'curve', 'cutoff_mv', 'cutoff_floor_mv', 'start_min_mv'} | adapt, 'battery.')
     curve = table.get('curve')
     if not isinstance(curve, list) or not 2 <= len(curve) <= BATTERY_POINTS_MAX or not all(
             isinstance(p, list) and len(p) == 2 and all(
@@ -419,7 +459,33 @@ def _battery(c, overlay):
     cutoff = c.int(table, 'cutoff_mv', 'battery.', 2000, points[-1][0])
     floor = c.int(table, 'cutoff_floor_mv', 'battery.', 2000, cutoff)
     start = c.int(table, 'start_min_mv', 'battery.', 2000, 5000)
-    return {'curve': points, 'cutoff_mv': cutoff, 'cutoff_floor_mv': floor, 'start_min_mv': start}
+    out = {'curve': points, 'cutoff_mv': cutoff, 'cutoff_floor_mv': floor, 'start_min_mv': start,
+           'adapt': None}
+    if adapt & set(table):
+        out['adapt'] = _battery_adapt(c, table, cutoff, floor)
+    return out
+
+
+def _battery_adapt(c, table, cutoff, floor):
+    def row(value, name, n):
+        if not isinstance(value, list) or len(value) != n or not all(
+                isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 1000 for v in value):
+            c.fail(f'"battery.{name}" must be {n} integers of 1-1000 mV')
+        return value
+
+    drop = table.get('burst_drop')
+    if not isinstance(drop, list) or len(drop) != 3:
+        c.fail('"battery.burst_drop" must have a row for each of the 3 bands')
+    top = c.int(table, 'cutoff_loaded_max_mv', 'battery.', floor, 5000)
+    return {
+        'loaded_mv': c.int(table, 'cutoff_loaded_mv', 'battery.', floor, top),
+        'loaded_max_mv': top,
+        'idle_min_mv': c.int(table, 'cutoff_min_mv', 'battery.', 2000, cutoff),
+        'idle_max_mv': c.int(table, 'cutoff_max_mv', 'battery.', cutoff, 4095),
+        'drop': [row(r, f'burst_drop[{i}]', 6) for i, r in enumerate(drop)],
+        'drop_low': row(table.get('burst_drop_low'), 'burst_drop_low', 3),
+        'drop_max': row(table.get('burst_drop_max'), 'burst_drop_max', 3),
+    }
 
 
 def _pmic_stock(c, overlay):
@@ -443,7 +509,14 @@ def _pmic_stock(c, overlay):
                 c.fail(f'"{ctx}{key}" must be two values 0-0xFF')
             values[key] = tuple(pair)
         values['switch_mux_5_mask'] = c.int(e, 'switch_mux_5_mask', ctx, 0, 0xFF)
-        values['supply_control'] = c.int(e, 'supply_control', ctx, 0, 0xFF, required=False)
+        start = e.get('start', [])
+        if not isinstance(start, list) or len(start) > PMIC_START_MAX or not all(
+                isinstance(w, list) and len(w) == 2 and all(
+                    isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 0xFF for v in w)
+                and w[0] not in PMIC_START_NEVER for w in start):
+            c.fail(f'"{ctx}start" must be at most {PMIC_START_MAX} [register, value] pairs 0-0xFF, '
+                   'none of charging or power')
+        values['start'] = [tuple(w) for w in start]
         if e.get('unknown') is True:
             if 'types' in e or unknown is not None:
                 c.fail(f'{ctx[:-1]}: one entry has unknown = true, and no "types"')
@@ -466,7 +539,7 @@ def _pmic_stock(c, overlay):
 
 def _light(c, overlay, resolve):
     table = c.table(overlay, 'light', '')
-    c.only(table, {'boost', 'interlock', 'rest_low'}, 'light.')
+    c.only(table, {'boost', 'interlock', 'rest_low', 'torch'}, 'light.')
     boost = c.str(table, 'boost', 'light.')
     if boost not in LIGHT_BOOSTS:
         c.fail(f'"light.boost" = "{boost}" must be one of {", ".join(LIGHT_BOOSTS)}')
@@ -476,7 +549,38 @@ def _light(c, overlay, resolve):
     names = table.get('rest_low', [])
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         c.fail('"light.rest_low" must be a list of GPIO names')
-    return {'boost': boost, 'interlock': interlock, 'rest_low': [(n, resolve(n)) for n in names]}
+    torch = table.get('torch', 'none')
+    if not isinstance(torch, str) or torch not in LIGHT_TORCHES:
+        c.fail('light.torch must be none, gpio or w2182')
+    if torch != 'none' and boost != 'led2':
+        c.fail('light.torch requires the external boost')
+    if torch == 'gpio' and (interlock != 'none' or not {'LED_FL_EN', 'LED_FL_TRIG'} <= set(names)):
+        c.fail('GPIO torch needs both LED_FL_EN and LED_FL_TRIG in light.rest_low')
+    if torch == 'w2182' and interlock != 'w2182_flash':
+        c.fail('W2182 torch requires the flash interlock')
+    return {'boost': boost, 'interlock': interlock, 'torch': torch,
+            'rest_low': [(n, resolve(n)) for n in names]}
+
+
+def _flag(c, overlay, section, key):
+    """The optional true or false of [section] key; false without it."""
+    table = c.table(overlay, section, '', required=False)
+    if table is None:
+        return False
+    c.only(table, {key}, f'{section}.')
+    if not isinstance(table.get(key), bool):
+        c.fail(f'"{section}.{key}" must be true or false')
+    return table[key]
+
+
+def _radio(c, overlay):
+    table = c.table(overlay, 'radio', '', required=False)
+    if table is None:
+        return {}
+    c.only(table, {'tx'}, 'radio.')
+    if c.str(table, 'tx', 'radio.') not in RADIO_TX:
+        c.fail(f'"radio.tx" must be one of {", ".join(RADIO_TX)}')
+    return {'radio_s75': True}
 
 
 def _exit(c, overlay, regions):
@@ -499,7 +603,7 @@ def _exit(c, overlay, regions):
 
 def _stock_ffs(c, overlay, flash, regions):
     """[[stock_ffs]]: the stock firmware's FFS volumes, which a RAM boot mounts and is the only
-    flash it may program or erase (D38 amended 2026-12-11). Each lies in the data region, in whole
+    flash it may program or erase (D38). Each lies in the data region, in whole
     erase blocks, with none overlapping another."""
     entries = overlay.get('stock_ffs')
     if not isinstance(entries, list) or not entries:
@@ -624,6 +728,23 @@ def _roles(c, overlay, key_names):
     return roles
 
 
+def _key_names(c, overlay, roles):
+    table = overlay.get('key_names', {})
+    if not isinstance(table, dict):
+        c.fail('"key_names" must be a table')
+    c.only(table, set(KEY_LABELS), 'key_names.')
+    names = {}
+    for role, default in KEY_LABELS.items():
+        name = table.get(role, default)
+        if name not in KEY_LABELS_KNOWN:
+            c.fail(f'key_names.{role} = {name!r} is unknown '
+                   f'(names: {", ".join(sorted(KEY_LABELS_KNOWN))})')
+        if role in table and not roles[role]:
+            c.fail(f'key_names.{role}: the board has no such key role')
+        names[role] = name if roles[role] else None
+    return names
+
+
 def load(name, boards_dir, data_dir):
     """Reads boards_dir/<name>.toml and its bsp board from data_dir; returns the checked Board."""
     if not re.fullmatch(r'[a-z0-9_]{1,8}', name):
@@ -641,9 +762,9 @@ def load(name, boards_dir, data_dir):
     except BoardError as error:
         c.fail(f'bsp = "{bsp_name}": {error}')
     peripherals = cfg.get('peripheral', {})
-    cpu = cfg.get('board', {}).get('cpu', {}).get('type')
+    cpu = cfg.get('soc', {}).get('type')
     if not isinstance(cpu, str):
-        c.fail(f'bsp board {bsp_name} has no board.cpu.type')
+        c.fail(f'bsp board {bsp_name} has no soc.type')
     cpu_pins = bsp.cpu_gpios(data_dir, cpu)
     gpios = _gpio_names(c, cfg, cpu_pins)
 
@@ -670,10 +791,10 @@ def load(name, boards_dir, data_dir):
                         flash['base'] + flash['size'] - 1, required=False),
         'sha256': dsp_table.get('stream_sha256', []),
     }
-    rom = cfg.get('dsp', {}).get('rom_version')
+    rom = bsp.dsp_rom_version(data_dir, cfg, cpu)
     if dsp['mask'] != rom:
-        c.fail(f'dsp.mask {dsp["mask"]:#06x} isn\'t the bsp board\'s DSP rom_version '
-               f'{rom:#06x}' if isinstance(rom, int) else 'the bsp board has no dsp.rom_version')
+        c.fail(f'dsp.mask {dsp["mask"]:#06x} isn\'t the bsp board\'s DSP ROM version '
+               f'{rom:#06x}' if isinstance(rom, int) else 'the bsp board has no DSP ROM version')
     if not isinstance(dsp['sha256'], list) or not all(
             isinstance(h, str) and re.fullmatch(r'[0-9a-f]{64}', h) for h in dsp['sha256']):
         c.fail('"dsp.stream_sha256" must be a list of lower-case SHA-256 hex strings')
@@ -686,27 +807,26 @@ def load(name, boards_dir, data_dir):
     if not lcd:
         c.fail(f'bsp board {bsp_name} has no LCD0')
     panel_table = c.table(overlay, 'panel', '')
-    c.only(panel_table, {'driver', 'backlight', 'width', 'height', 'rotation'}, 'panel.')
+    c.only(panel_table, {'driver', 'other_drivers', 'backlight', 'width', 'height', 'rotation'}, 'panel.')
     driver = c.str(panel_table, 'driver', 'panel.')
     if driver not in PANELS:
         c.fail(f'panel.driver "{driver}" is unknown (drivers: {", ".join(PANELS)})')
-    if driver != lcd.get('type'):
+    others = panel_table.get('other_drivers', [])
+    if not isinstance(others, list) or not all(o in PANELS for o in others):
+        c.fail(f'"panel.other_drivers" must be a list of drivers ({", ".join(PANELS)})')
+    if lcd.get('type') not in (driver, *others):
         c.fail(f'panel.driver "{driver}" isn\'t the bsp board\'s LCD0 type "{lcd.get("type")}"')
     backlight = c.str(panel_table, 'backlight', 'panel.')
     if backlight not in BACKLIGHTS:
         c.fail(f'panel.backlight "{backlight}" is unknown (drivers: {", ".join(BACKLIGHTS)})')
     panel = {'driver': driver, 'id': PANELS[driver], 'backlight': backlight}
-    for key, hi in (('width', 1024), ('height', 1024), ('rotation', 270)):
-        mine = c.int(panel_table, key, 'panel.', 0, hi, required=False)
-        theirs = lcd.get('props', {}).get(key)
-        if mine is not None and theirs is not None and mine != theirs:
-            c.fail(f'panel.{key} = {mine} but the bsp\'s LCD0 has {theirs}')
-        value = mine if mine is not None else theirs
-        if value is None:
-            if key != 'rotation':
-                c.fail(f'panel.{key} is needed: the bsp\'s LCD0 doesn\'t give it')
-            value = 0
-        panel[key] = value
+    for key in ('width', 'height'):
+        panel[key] = c.int(panel_table, key, 'panel.', 0, 1024)
+    mine = c.int(panel_table, 'rotation', 'panel.', 0, 270, required=False)
+    theirs = lcd.get('props', {}).get('rotation')
+    if mine is not None and theirs is not None and mine != theirs:
+        c.fail(f'panel.rotation = {mine} but the bsp\'s LCD0 has {theirs}')
+    panel['rotation'] = mine if mine is not None else theirs or 0
     if panel['rotation'] % 90:
         c.fail(f'panel rotation {panel["rotation"]} isn\'t a multiple of 90')
 
@@ -729,14 +849,17 @@ def load(name, boards_dir, data_dir):
     roles = _roles(c, overlay, {k[0] for k in keys} | {end['key']})
     adc, battery = _adc(c, cfg, overlay)
 
-    slider = []
+    slider, debounce = [], 0
     slider_table = c.table(overlay, 'slider', '', required=False)
     if slider_table is not None:
-        c.only(slider_table, {'gpio'}, 'slider.')
+        c.only(slider_table, {'gpio', 'debounce_ms'}, 'slider.')
         names = slider_table.get('gpio')
         if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
             c.fail('"slider.gpio" must be a non-empty list of GPIO names')
         slider = [(n, resolve(n)) for n in names]
+        debounce = slider_table.get('debounce_ms')
+        if type(debounce) is not int or not 0 <= debounce <= 1000:
+            c.fail('"slider.debounce_ms" must be 0 to 1000')
 
     card = {}
     card_table = c.table(overlay, 'card', '', required=False)
@@ -767,10 +890,17 @@ def load(name, boards_dir, data_dir):
     pmic_stock = _pmic_stock(c, overlay)
     exit_region = _exit(c, overlay, regions)
     light = _light(c, overlay, resolve)
+    w2182 = peripherals.get('GPU', {}).get('type') == W2182_GPU
+    if (light['interlock'] == 'w2182_flash') != w2182:
+        c.fail(f'"light.interlock" = "{light["interlock"]}", but bsp board {bsp_name} has '
+               f'{"a" if w2182 else "no"} W2182')
     return Board(
         name=name, overlay=path, bsp_name=bsp_name, bsp_files=bsp_files, cpu=cpu,
         hardware_id=hardware_id or 0, ram_size=ram_size, flash=flash, regions=regions,
         bootcore=bootcore, dsp=dsp, audio=audio, panel=panel, pmic=pmic, has_card=has_card,
         gpios=gpios, kp_out=kp_out, kp_in=kp_in, keys=keys, end=end, roles=roles,
-        adc=adc, adc_battery=battery, slider=slider, card=card, battery=battery_profile, charging=charging,
-        stock_ffs=stock_ffs, dies=dies, pmic_stock=pmic_stock, exit=exit_region, light=light)
+        key_names=_key_names(c, overlay, roles),
+        adc=adc, adc_battery=battery, slider=slider, slider_debounce_ms=debounce, card=card, battery=battery_profile, charging=charging,
+        stock_ffs=stock_ffs, dies=dies, pmic_stock=pmic_stock, exit=exit_region, light=light,
+        w2182=w2182, wake_external=_flag(c, overlay, 'sleep', 'wake_external'),
+        usb_div2=_flag(c, overlay, 'usb', 'clk48m_div2'), **_radio(c, overlay))

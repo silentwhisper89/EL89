@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: MIT
 """Restart in the emulator, on one board (doc/hw/watchdog.md facts 24-34, D20).
 
-  ram:   the RAM-boot debug payload loaded over the cable (FW89_RAM_LOADER). Restart
-         from the idle screen's END menu (EL71, S68; the S75's RAM boot has no display, so
+  ram:   the RAM-boot payload loaded over the cable (FW89_RAM_LOADER). Restart
+         from the idle screen's Phone menu (EL71, S68; the S75's RAM boot has no display, so
          `fw89 restart` there). Afterwards the stock firmware starts from the flash: the boot ROM
          runs again (SCU_BOOT_FLAG = 1) and the stock takes PM_WADOG over (0x0D00, 0x0F00).
          On EL71 and S68, require the stock to keep servicing the watchdog for six guest
          seconds. Reject a PMIC switch-off request, rapid shutdown loop or second reset.
          The S75 check ends at takeover. --sdcard keeps the card attached across reset.
          Watchdog activity alone cannot prove that the SD hook or the UI ran.
-  flash: the debug flash image; `fw89 restart`, then FW89 starts again ("fw89_main: start").
+  flash: the flash image; `fw89 restart`, then FW89 starts again ("fw89_main: start") and doesn't
+         record the turn-off before the restart a second time (watchdog.md fact 35).
 
 Both modes wait for an active virtual SIM and check the SIM deactivation and rail
 readback before the reset. The PMIC model restores its reset defaults on SCU reset,
@@ -24,11 +25,11 @@ restart timing; CGU_CON1-3 = 0; SCU_BOOT_FLAG = 0, then SCU_RST_CON = 0. The RAM
 the first SRAM slot at 0x80000 before requesting restart (watchdog.md fact 31). EL71 and
 S68 RAM: two `fw89 powerd set brightness` (a settings file written on powerd's thread) before the
 menu's restart, and debug builds log powerd's stack high-water mark after its sync; the test
-prints it and fails if less than 2 KiB stays free. END is released before the menu restart. The emulator
+prints it and fails if less than 2 KiB stays free. The menu's restart must switch the radio off first. END is released before the menu restart. The emulator
 doesn't model the physical PMIC window (doc/emu-gaps/2026-12-11-restart-hides-pmic-window.md). Every
 instance is stopped. On EL71 check the final VBOOST shutdown and readback before the reset.
 
-  test/emu/restart_test.py --board el71|s75|s68 [--mode ram|flash] [--name N] [--no-build]
+  test/emu/restart_test.py --board el71|s75|s68|c81 [--mode ram|flash] [--name N] [--no-build]
 """
 import argparse
 import os
@@ -56,7 +57,7 @@ RF_CLK = 0xF430010C
 RF_CLK_SEQ = [0x100, 0x500, 0x2100, 0x100]
 EBU_BUSCON0, EBU_BUSCON2, EBU_BUSAP0, EBU_BUSAP2 = 0xF00000C0, 0xF00000D0, 0xF0000100, 0xF0000110
 RESET_BUSCON = 0x80520600
-RESET_BUSAP = {'el71': 0xFFFFFFFF, 's68': 0xFFFFFFFF, 's75': 0x88F21000}
+RESET_BUSAP = {'el71': 0xFFFFFFFF, 's68': 0xFFFFFFFF, 'c81': 0xFFFFFFFF, 's75': 0x88F21000}
 CGU_CON = (0xF45000A8, 0xF45000AC, 0xF45000B4)
 SCU_RST_CON, SCU_BOOT_FLAG = 0xF4400014, 0xF4400078
 WADOG_MIN = 0.45
@@ -88,23 +89,33 @@ def split_at_reset(phone):
 def check_sim(before, failures):
     """Check actual line transitions and VSIM bit 4, including late audio writes."""
     sim_con, sim_clc = 0xF1300020, 0xF1300000
+    active = 0x242c  # UART, reset, clock, I/O, enable
+    clock_high = 0x1000
     transitions = []
     for _, channel, op, addr, value in before:
         if channel == 'SIM' and op == 'WRITE' and addr == sim_con:
-            transitions.append(('con', value & 0x242c))  # UART, reset, clock, I/O, enable
+            transitions.append(('con', value & (active | clock_high)))
         elif channel == 'SIM' and op == 'WRITE' and addr == sim_clc:
             transitions.append(('disable', value & 1))
         elif channel == 'PMIC' and addr == 6:
             transitions.append((op, value & 0x10))
-    active = ('con', 0x242c)
-    if active not in transitions:
+    active_at = next((i for i in reversed(range(len(transitions)))
+                      if transitions[i][0] == 'con' and transitions[i][1] & active == active), -1)
+    if active_at < 0:
         failures.append('SIM never active before restart')
         return
     # Other PMIC clients can read the rail. Flash also reads before updating 06.
-    tail = transitions[len(transitions) - transitions[::-1].index(active):]
-    expected = [('con', 0x42c), ('con', 0x40c), ('con', 0x0c), ('con', 8),
-                ('WRITE', 0), ('con', 0), ('disable', 1)]
-    if [t for t in tail if t[0] != 'READ'] != expected or tail[-1:] != [('READ', 0)]:
+    tail = transitions[active_at + 1:]
+    steps = [t for t in tail if t[0] != 'READ']
+    # An idle card can stop its clock at either level. The module's clock comes back first.
+    high = transitions[active_at][1] & clock_high
+    idle_stop = [('con', 0x202c | high), ('disable', 1)]
+    stopped = steps[:2] == idle_stop
+    clock = 0 if stopped else 0x400
+    expected = (idle_stop if stopped else []) + [
+        ('disable', 0), ('con', 0x2c | clock | high), ('con', 0x0c | clock | high),
+        ('con', 0x0c | clock), ('con', 0x0c), ('con', 8), ('WRITE', 0), ('con', 0), ('disable', 1)]
+    if steps != expected or tail[-1:] != [('READ', 0)]:
         failures.append(f'incomplete SIM shutdown before reset: {tail[-12:]}')
     else:
         print('sequence: SIM UART, reset, clock, I/O and supply off, rail read back off')
@@ -139,6 +150,10 @@ def check_sequence(board, before, failures):
         gap = t_reset - edges[-1] if edges else None
         print(f'sequence: PM_WADOG low, last edge {gap:.3f} s before the reset' if gap else
               'sequence: PM_WADOG low', flush=True)
+    # The last steps run unserved (power_last_steps()): within the stock's longest gap.
+    longest = max((b - a for a, b in zip(edges[-4:], edges[-3:])), default=0)
+    if longest > 2.2:
+        failures.append(f'PM_WADOG left alone for {longest:.3f} s before the reset')
     # The hand-over writes PM_WADOG only when the pin is high or its last edge is 450 ms old
     # (fact 28), so the writes since the last PM_WADOG write can include flash writes made before
     # the restart began (the S75's CS2 write protection, lifted per word). The restart's own steps
@@ -218,6 +233,19 @@ def check_stock_started(phone, failures, timeout=60):
         failures.append(f'PM_WADOG serviced for only {progress:.3f} s after takeover')
 
 
+def check_radio(phone, start, failures):
+    """Layer 1 stopped before anything else took time (watchdog.md fact 36)."""
+    log = phone.log()
+    if not re.search(rb'telephony: l1 start 0\r?\n', log):
+        print('radio: not on, not checked', flush=True)
+        return
+    m = re.search(rb'powerd: radio off (-?\d+) in (\d+) ms\r?\n(?=.*powerd: sync)', log[start:], re.S)
+    if not m or int(m[1]):
+        failures.append('the restart left the radio on')
+    else:
+        print(f'radio: off in {int(m[2])} ms before the restart', flush=True)
+
+
 def check_stack(phone, failures):
     m = STACK.search(phone.log())
     if not m:
@@ -257,7 +285,7 @@ def restart_console(phone):
 
 def ram(a, base, failures):
     name = f'{a.name}-ram'
-    payload = ROOT / f'build/{a.board}-ram-debug/fw89-{a.board}.bin'
+    payload = ROOT / f'build/{a.board}-ram/fw89-{a.board}.bin'
     if not payload.exists():
         raise Failed(f'{payload.relative_to(ROOT)} does not exist (build it, or drop --no-build)')
     phone = Phone(name, a.board)
@@ -265,7 +293,7 @@ def ram(a, base, failures):
     run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', base, '--rw',
                '--serial', '--wait-serial', *card, '--trace-io', 'SCU,CGU,EBU,GPIO,PMIC,SIM', '--trace-time'])
     try:
-        boot(name, payload, SPEED['fw89'], UI_UP[a.board], 240, failures)
+        boot(name, payload, SPEED['fw89'], UI_UP, 240, failures)
         if failures:
             return
         need(phone, rb'sim: up, ATR ', 0, 'virtual SIM not active', 60)
@@ -288,6 +316,7 @@ def ram(a, base, failures):
         before, _ = split_at_reset(phone)
         check_sequence(a.board, before, failures)
         if a.board != 's75':
+            check_radio(phone, start, failures)
             check_stack(phone, failures)
         if a.shots:
             emu_ok('shot', name, Path(a.shots) / f'{a.board}-ram-after-restart.png')
@@ -300,9 +329,9 @@ def ram(a, base, failures):
 
 def flash(a, base, failures):
     name = f'{a.name}-flash'
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     image = out / f'flash-{name}.bin'
-    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board, '--debug',
+    run([sys.executable, str(ROOT / 'tools/fw89.py'), 'flash', '--board', a.board,
          '--base', str(Path(base).resolve()), '--out', image])
     phone = Phone(name, a.board)
     run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', image, '--serial',
@@ -314,6 +343,12 @@ def flash(a, base, failures):
         at = need(phone, METHOD, start, 'the method line did not reach the console whole', 30).end()
         need(phone, rb'fw89_main: start ', at, 'FW89 did not start again', 180)
         print('flash: FW89 started again', flush=True)
+        # The emulator's PMIC forgets the reason in the reset; the text tells that FW89 knows of the restart.
+        turnoff = [need(phone, rb'logs: EXIT [^\r\n]*turn-off ([^\r\n]*?) \(-?\d+\), firmware', since,
+                        'no EXIT line', 60).group(1).decode() for since in (0, at)]
+        print(f'flash: turn-off: {turnoff[0]}; after the restart: {turnoff[1]}', flush=True)
+        if [t.endswith('not recorded after a restart') for t in turnoff] != [False, True]:
+            failures.append(f'turn-off reason before and after the restart: {turnoff}')
         before, _ = split_at_reset(phone)
         check_sequence(a.board, before, failures)
     finally:
@@ -325,7 +360,7 @@ def flash(a, base, failures):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--sdcard', help='card directory or image for the cable RAM boot and reset')
     p.add_argument('--mode', choices=['ram', 'flash'], action='append')
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
@@ -341,9 +376,9 @@ def main():
     modes = a.mode or ['ram', 'flash']
     if not a.no_build:
         if 'ram' in modes:
-            run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--ram', '--debug'])
+            run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--ram'])
         if 'flash' in modes:
-            run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board, '--debug'])
+            run([sys.executable, 'tools/fw89.py', 'build', '--board', a.board])
     result = 0
     for mode in modes:
         failures = []

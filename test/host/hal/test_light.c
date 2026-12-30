@@ -3,8 +3,8 @@
  * hal/light (hal/src/light/light.c) on a fake PMIC whose writes can fail: every "on" after an
  * "off" or after a failed write must leave the light block lit as the stock's on sequence does
  * (doc/hw/display.md facts 33-35: PWM1 = level, LIGHT_ENABLE 07, LIGHT_CONTROL 3E, LIGHT_ENABLE
- * 05, PWM2 = level), also at the level it had before. On the S75 only while the W2182 holds the flash LED off
- * (D46). Built once per board.
+ * 05, PWM2 = level), also at the level it had before. On the S75 only while the W2182 holds the
+ * flash LED off (D46). Built once per board.
  */
 #include <errno.h>
 #include <stdarg.h>
@@ -40,8 +40,9 @@ static int writes;
 static int fail_in = -1;  /* the write after this many more fails (-1: none) */
 static bool fail_applied; /* the failing write still reached the PMIC: a timeout after the end */
 static bool held_off = true;
-static bool fail_read, stuck_boost, drained;
+static bool fail_read, stuck_boost, drained, settled, settled_twice;
 static uint8_t stuck_low; /* PWM1 bits that read back 0 */
+static int lost;          /* the next writes to PWM1 lose those bits, then none */
 
 volatile uint32_t *fake_mmio32(uint32_t addr) {
 	uint32_t first = GPIO_BASE + 0x20;
@@ -59,7 +60,7 @@ int hal_pmic_read(uint8_t reg, uint8_t *value) {
 	if (fail_read)
 		return -ETIMEDOUT;
 	*value = pmic[reg];
-	if (reg == PWM1)
+	if (reg == PWM1 && !lost)
 		*value &= (uint8_t)~stuck_low;
 	if (reg == CONTROL && stuck_boost)
 		*value |= D1094XX_LIGHT_CONTROL_LED2_EN;
@@ -78,6 +79,10 @@ int hal_pmic_write(uint8_t reg, uint8_t value) {
 	if (fail_in > 0)
 		fail_in--;
 	pmic[reg] = value;
+	if (reg == PWM1 && lost > 0 && value) {
+		lost--;
+		pmic[reg] &= (uint8_t)~0x08;
+	}
 	writes++;
 	return 0;
 }
@@ -96,13 +101,29 @@ int hal_pmic_write_seq(const uint8_t (*regs)[2], size_t n) {
 	return 0;
 }
 
-bool hal_w2182_flash_held_off(void) {
+static bool bridge_led;
+
+int hal_w2182_torch(bool enable) {
+	if (!held_off)
+		return -EIO;
+	bridge_led = enable;
+	return 0;
+}
+
+bool hal_w2182_boost_safe(void) {
 	return held_off;
 }
 
 void hal_msleep(uint32_t ms) {
 	if (ms == 20 && pmic[CONTROL] == 0x3A && pmic[PWM1])
 		drained = true;
+	/* The stock's 2 ticks between the boost and its load (doc/hw/backlight.md fact 13), and on the
+	   E71 again before the first level. */
+	bool boost = e71() ? pmic[SUPPLY2] & VBOOST : pmic[CONTROL] == 0x3E;
+	if (ms >= 9 && boost && pmic[ENABLE] == 0x07)
+		settled = true;
+	if (ms >= 9 && boost && pmic[ENABLE] == 0x05 && pmic[PWM1] == 0)
+		settled_twice = true;
 }
 
 void hal_log(enum hal_log_level level, const char *fmt, ...) {
@@ -177,7 +198,7 @@ static void test_failed_level(void) {
 	writes = 0;
 	CHECK_INT(hal_light_display(16), 0);
 	CHECK_INT(writes, 5);
-	CHECK(lit(16));
+	CHECK_INT(pmic[PWM1], 16);
 }
 
 static void test_failed_off(void) {
@@ -190,9 +211,9 @@ static void test_failed_off(void) {
 	}
 }
 
-#if FW89_IMAGE_HAS_S75
+#if FW89_IMAGE_HAS_W2182
 /* D46: no boost without the W2182 holding the flash LED off; lit once it does. */
-static void test_s75_refused(void) {
+static void test_w2182_refused(void) {
 	CHECK_INT(hal_light_display(0), 0);
 	held_off = false;
 	CHECK_INT(hal_light_display(8), -EPERM);
@@ -203,20 +224,68 @@ static void test_s75_refused(void) {
 }
 
 /* The S75 checks that the light came on. A level that reads back lower is lit, none is not. */
-static void test_s75_wake_check(void) {
+static void test_w2182_wake_check(void) {
 	CHECK_INT(hal_light_display(0), 0);
 	stuck_low = 0x08;
 	CHECK_INT(hal_light_display(0x28), 0);
 	writes = 0;
 	CHECK_INT(hal_light_display(0x28), 0);
 	CHECK_INT(writes, 2);
+	/* At 8 that bit is the whole level: the next level up instead of a dark screen, at a wake and
+	 * when the level changes; not at the end of the fade. */
 	CHECK_INT(hal_light_display(0), 0);
+	CHECK_INT(hal_light_display(8), 0);
+	CHECK_INT(pmic[PWM1], 16);
+	CHECK_INT(hal_light_display(0x28), 0);
+	CHECK_INT(hal_light_display(8), 0);
+	CHECK_INT(pmic[PWM1], 16);
+	CHECK_INT(hal_light_display(3), 0);
+	CHECK(lit(3));
+	stuck_low = 0;
+	/* Lost only by the first write, before the boost runs: written again. */
+	CHECK_INT(hal_light_display(0), 0);
+	lost = 1;
+	CHECK_INT(hal_light_display(8), 0);
+	CHECK(lit(8));
+	/* Nothing holds: an error, and the next call runs the whole sequence. */
+	CHECK_INT(hal_light_display(0), 0);
+	stuck_low = 0xFF;
 	CHECK_INT(hal_light_display(8), -EIO);
 	stuck_low = 0;
 	CHECK_INT(hal_light_display(8), 0);
 	CHECK(lit(8));
 }
 #endif
+
+/* The keypad dark under a closed slider: PWM2 stays 0 at any level, the display is as before. */
+static void test_keypad(void) {
+	const uint8_t pwm2 = D1094XX_LIGHT_PWM2;
+
+	CHECK_INT(hal_light_init(), 0);
+	CHECK_INT(hal_light_display(8), 0);
+	CHECK_INT(hal_light_keypad(false), 0);
+	CHECK(pmic[PWM1] == 8 && pmic[pwm2] == 0);
+	CHECK_INT(hal_light_display(16), 0);
+	CHECK(pmic[PWM1] == 16 && pmic[pwm2] == 0);
+	CHECK_INT(hal_light_display(0), 0);
+	CHECK_INT(hal_light_display(16), 0);
+	CHECK(pmic[PWM1] == 16 && pmic[pwm2] == 0);
+	CHECK_INT(hal_light_keypad(true), 0);
+	CHECK_INT(pmic[PWM1], 16);
+	/* While dark only the state changes. */
+	CHECK_INT(hal_light_display(0), 0);
+	writes = 0;
+	CHECK_INT(hal_light_keypad(false), 0);
+	CHECK_INT(hal_light_keypad(true), 0);
+	CHECK_INT(writes, 0);
+	/* A failed write: the next level runs the whole on sequence. */
+	CHECK_INT(hal_light_display(8), 0);
+	fail(0, false);
+	CHECK_INT(hal_light_keypad(false), -ETIMEDOUT);
+	CHECK_INT(hal_light_keypad(true), 0);
+	CHECK_INT(hal_light_display(8), 0);
+	CHECK(lit(8));
+}
 
 static void test_boost_off(void) {
 	for (int at = 0; at < 3; at++) {
@@ -249,6 +318,17 @@ static void test_rest_low(void) {
 	CHECK(gpio[FW89_GPIO_LED_FL_OFF] == (GPIO_PS_MANUAL | GPIO_DIR_OUT | GPIO_DATA_LOW));
 }
 
+static void test_settle(void) {
+	CHECK_INT(hal_light_display(0), 0);
+	settled = settled_twice = false;
+	CHECK_INT(hal_light_display(8), 0);
+	CHECK(settled && settled_twice == e71());
+	settled = false;
+	CHECK_INT(hal_light_levels(16, 5), 0);
+	CHECK(!settled && pmic[PWM1] == 16 && pmic[D1094XX_LIGHT_PWM2] == 5);
+	CHECK_INT(hal_light_display(0), 0);
+}
+
 /* A board wired with the other step-up (a hardware change, or a revision of the phone) gets the
  * other path from its descriptor alone, and never the first one's enable. */
 static void test_other_path(void) {
@@ -274,15 +354,80 @@ static void test_other_path(void) {
 	CHECK(hal_light_init() == 0);
 }
 
+int hal_i2c_write_reg_panic(uint8_t addr, uint8_t reg, uint8_t value) {
+	CHECK_INT(addr, FW89_BOARD_PMIC_I2C_ADDR);
+	return hal_pmic_write(reg, value);
+}
+
+static void check_switch(bool enable) {
+	CHECK_INT(hal_light_torch_on(), enable);
+	if (fw89_board()->light_torch == FW89_LIGHT_TORCH_W2182)
+		CHECK_INT(bridge_led, enable);
+#ifdef FW89_GPIO_LED_FL_EN
+	else {
+		CHECK_INT(gpio[FW89_GPIO_LED_FL_EN], enable ? 0x700 : 0x500);
+		CHECK_INT(gpio[FW89_GPIO_LED_FL_TRIG], 0x500);
+	}
+#endif
+}
+
+static void test_torch(void) {
+	CHECK_INT(hal_light_init(), 0);
+	if (fw89_board()->light_torch == FW89_LIGHT_TORCH_NONE) {
+		int before = writes;
+		CHECK_INT(hal_light_torch(true), -ENODEV);
+		CHECK_INT(writes, before);
+		return;
+	}
+	for (unsigned order = 0; order < 4; order++) {
+		if (order & 1)
+			CHECK_INT(hal_light_display(32), 0);
+		CHECK_INT(hal_light_torch(true), 0);
+		check_switch(true);
+		CHECK_INT(pmic[CONTROL], 0x3e);
+		if (!(order & 1))
+			CHECK_INT(hal_light_display(32), 0);
+		CHECK(lit(32));
+		if (order & 2) {
+			CHECK_INT(hal_light_display(0), 0);
+			CHECK_INT(pmic[PWM1], 0);
+			CHECK_INT(pmic[D1094XX_LIGHT_PWM2], 0);
+			CHECK_INT(pmic[CONTROL], 0x3e);
+			check_switch(true);
+			CHECK_INT(hal_light_torch(false), 0);
+		} else {
+			CHECK_INT(hal_light_torch(false), 0);
+			CHECK(lit(32));
+			CHECK_INT(hal_light_display(0), 0);
+		}
+		check_switch(false);
+		CHECK(dark());
+	}
+	for (int i = 0; i < 3; i++) {
+		fail_in = i;
+		fail_applied = true;
+		CHECK_INT(hal_light_torch(true), -ETIMEDOUT);
+		check_switch(false);
+		CHECK(dark());
+	}
+	CHECK_INT(hal_light_torch(true), 0);
+	hal_light_crash_off();
+	CHECK(fw89_board()->light_torch == FW89_LIGHT_TORCH_W2182 ? dark() : gpio[63] == 0x500);
+	CHECK_INT(hal_light_torch(false), 0);
+}
+
 int main(void) {
+	test_torch();
 	test_on_off_on();
 	test_failed_on();
+	test_settle();
 	test_failed_level();
 	test_failed_off();
+	test_keypad();
 	test_boost_off();
-#if FW89_IMAGE_HAS_S75
-	test_s75_refused();
-	test_s75_wake_check();
+#if FW89_IMAGE_HAS_W2182
+	test_w2182_refused();
+	test_w2182_wake_check();
 #endif
 	test_rest_low();
 	test_other_path();

@@ -4,7 +4,7 @@
  * the ARM, played through platform/dsp, by default at 44.1 kHz mono; STEP2 is a volume step taken
  * halfway (for the routing script's volume request, test/emu/audio_route_test.py).
  * fw89 dsp-info [flac-reset]: mask ID, stream hash, pipe, PCM and DSP FLAC decoder statistics.
- * fw89 dsp-power down|wake: PW_DOWN and the wake-up.
+ * fw89 dsp-power down|wake: IDLE and the wake-up.
  * fw89 dsp-hang (debug images): the DSP stops answering (dsp_debug_hang()); the next command or
  * hold restarts it (D123, test/emu/dsp_hang_test.py).
  * fw89 dsp-mem fill|check|nonzero|read|pread ADDR COUNT (hex) | flac-code: probes of the DSP's
@@ -290,7 +290,7 @@ int dsp_info_cmd(int argc, char *argv[]) {
 	        info.mask, info.personality, info.volume,
 	        !info.powered_down ? "on"
 	        : info.gated       ? "gated"
-	                           : "pw_down");
+	                           : "idle");
 	printf("dsp-info: stream bytes=%lu records=%u words=%lu from=0x%08lx boot_us=%lu sha256=",
 	        (unsigned long)info.stream_bytes, info.records, (unsigned long)info.words,
 	        (unsigned long)info.stream_from, (unsigned long)info.boot_us);
@@ -326,6 +326,8 @@ int dsp_info_cmd(int argc, char *argv[]) {
 	printf("dsp-info: fir samples=%lu fallback=%lu errors=%lu slices=%lu busy_us=%llu\n",
 	        (unsigned long)fir.samples, (unsigned long)fir.fallback, (unsigned long)fir.errors,
 	        (unsigned long)fir.slices, (unsigned long long)fir.busy_us);
+	printf("dsp-info: filters pitch_nb=%lu pitch_wb=%lu aac_corr=%lu\n",
+	        (unsigned long)fir.pitch_nb, (unsigned long)fir.pitch_wb, (unsigned long)fir.aac_corr);
 	struct dsp_sbc_stats sbc;
 	dsp_sbc_get_stats(&sbc);
 	printf("dsp-info: sbc frames=%lu fallback=%lu errors=%lu elapsed_us=%llu max_us=%lu "
@@ -371,20 +373,6 @@ int dsp_power(int argc, char *argv[]) {
 	printf("dsp-power: %s %d\n", argv[1], ret);
 	return ret < 0 ? -1 : 0;
 }
-
-#ifdef FW89_DEBUG
-int dsp_hang_cmd(int argc, char *argv[]) {
-	(void)argv;
-	if (argc != 1) {
-		printf("dsp-hang: usage: fw89 dsp-hang\n");
-		return -1;
-	}
-	int ret = dsp_debug_hang();
-
-	printf("dsp-hang: %d\n", ret);
-	return ret < 0 ? -1 : 0;
-}
-#endif
 
 static uint16_t mem_pattern(unsigned int address) {
 	return (uint16_t)(address * 0x9E37u ^ 0x5AA5u);
@@ -532,7 +520,7 @@ static void watch_line(unsigned int t, char phase, const struct dsp_info *start)
 	        (unsigned long)(info.pcm.silence - start->pcm.silence),
 	        !info.powered_down ? "on"
 	        : info.gated       ? "gated"
-	                           : "pw_down");
+	                           : "idle");
 	if (pins_ret == 0) {
 		printf(" chip=%d bypass=%d clk32=%d con2=%08lx g61=%04lx g87=%04lx g89=%04lx g112=%04lx "
 		       "i2s=",
@@ -567,7 +555,7 @@ static void ui_resume(void) {
  *   E  the stock's I2S routing written (audio_route_chip_route()), pin bypass, the UI drawing
  *   F  with that routing, out of the pin bypass as in C, the UI paused
  * Lines: "audio-watch: phase <X> <what>[: <ret>, flash held off <0|1>]" at each phase, then
- * "audio-watch: t=<s> <X> blocks=... underruns=... silence=... dsp=<on|gated|pw_down> chip=...
+ * "audio-watch: t=<s> <X> blocks=... underruns=... silence=... dsp=<on|gated|idle> chip=...
  * bypass=... clk32=... con2=... g61=... g87=... g89=... g112=... i2s=<6 configs> pmic 42=..."
  * and "audio-watch: done <0|-1>". Chip register writes: E's routing only; PMIC writes are the
  * tone's.

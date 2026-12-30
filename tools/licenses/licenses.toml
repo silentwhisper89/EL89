@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 #
-# What About > Licenses lists (tools/licenses/README.md): FW89 itself, then one entry per row of
+# Separate build notices (tools/licenses/README.md): FW89 itself, then one entry per row of
 # THIRD_PARTY.md whose code or data is in the image, in this order.
 #
 #   row      THIRD_PARTY.md's first cell, exactly ("FW89" is FW89 itself)
@@ -14,12 +14,13 @@
 #            only the Apache-2.0 part is shown, with FW89's choice of it
 #   lib      in the image only when this NuttX export library has members beyond dummy.c
 #   package  in that package (or each of a list of packages) instead of the image when the image
-#            packages them all (--packaged): each carries the text (gen_licenses.py --package),
-#            About lists it once installed
+#            packages them all (--packaged): each gets a separate host file (gen_licenses.py --package)
+#   image    true: in the image too, whatever is packaged
+#   sgold_image  true: in SGOLD images instead of the package
 #   notice   false: not listed, its licence asks for no notice in a binary; why says which terms
 #
 # [exempt] names the vendored directories that need no licence file here, with the reason;
-# [excluded] the THIRD_PARTY.md rows with a place in the tree that About does not list, with the
+# [excluded] the THIRD_PARTY.md rows with a place in the tree omitted from the notices, with the
 # reason.
 
 [[component]]
@@ -44,6 +45,12 @@ nuttx = true
 lib = "libapps.a"
 
 [[component]]
+row = "Stock firmware resources"
+name = "Stock firmware resources"
+license = "Proprietary"
+files = ["third_party/stock-resources/NOTICE"]
+
+[[component]]
 row = "FatFs (ChaN)"
 name = "FatFs"
 license = "BSD-1-Clause"
@@ -64,12 +71,6 @@ license = "MIT"
 files = ["third_party/lvgl/LICENCE.txt"]
 
 [[component]]
-row = "FreeType"
-name = "FreeType"
-license = "FreeType License"
-files = ["third_party/freetype/PROVENANCE", "third_party/freetype/LICENSE"]
-
-[[component]]
 row = "Mbed TLS 3.6.8"
 name = "Mbed TLS"
 license = "Apache-2.0"
@@ -87,6 +88,12 @@ row = "siegsm"
 name = "siegsm"
 license = "MIT"
 files = ["third_party/siegsm/LICENSE"]
+
+[[component]]
+row = "libnor"
+name = "libnor"
+license = "MIT"
+files = ["third_party/libnor/LICENSE"]
 
 [[component]]
 row = "sieffs"
@@ -150,10 +157,17 @@ why = "CC0-1.0: no conditions"
 
 [[component]]
 row = "FFmpeg (libavformat, libavcodec, libavutil)"
-package = "ffmpeg"
+package = ["ffmpeg", "ffmpeg-extra"]
 name = "FFmpeg"
 license = "LGPL-2.1-or-later"
 files = ["third_party/ffmpeg/NOTICE", "third_party/ffmpeg/COPYING.LGPLv2.1"]
+
+[[component]]
+row = "Agave (WebCore, WTF, Picasso, QuickJS)"
+package = "agave"
+name = "Agave"
+license = "LGPL-2.1-or-later, BSD-3-Clause, MIT"
+files = ["tools/licenses/agave/NOTICE", "third_party/fw89-agave/LICENSE", "third_party/ffmpeg/COPYING.LGPLv2.1", "tools/licenses/agave/Agave.LICENSE", "tools/licenses/agave/Picasso.LICENSE", "tools/licenses/agave/QuickJS.LICENSE", "tools/licenses/agave/curl.COPYING"]
 
 [[component]]
 row = "bzip2"
@@ -165,7 +179,7 @@ why = "bzip2-1.0.6: only redistributions of source code must retain the notice; 
 
 [[component]]
 row = "libarchive"
-package = "documents"
+package = "archives"
 name = "libarchive"
 license = "BSD-2-Clause and others"
 files = ["third_party/libarchive/LICENSE"]
@@ -180,7 +194,7 @@ why = "the Zlib licence: the notice must stay in source distributions only; an a
 
 [[component]]
 row = "zstd"
-package = "documents"
+package = "archives"
 name = "zstd"
 license = "BSD-3-Clause"
 files = ["third_party/zstd/LICENSE"]
@@ -200,12 +214,17 @@ files = ["third_party/codec-helix/src/libhelix-mp3/LICENSE.txt", "third_party/co
 
 [[component]]
 row = "PacketVideo MP3 decoder (AOSP `mp3dec`)"
+package = "codecs"
+image = true # mp3-dsp has its window table
+sgold_image = true
 name = "PacketVideo MP3"
 license = "Apache-2.0"
 files = ["third_party/codecs/pvmp3/LICENSE"]
 
 [[component]]
 row = "PacketVideo AAC decoder (AOSP/OpenCORE `aacdec`)"
+package = "codecs"
+sgold_image = true
 name = "PacketVideo AAC"
 license = "Apache-2.0"
 files = ["third_party/codecs/pvaac/LICENSE"]
@@ -218,13 +237,15 @@ files = ["third_party/codecs/pvm4venc/LICENSE"]
 
 [[component]]
 row = "opencore-amr"
+package = "codecs"
+image = true
 name = "opencore-amr"
 license = "Apache-2.0"
 files = ["third_party/codecs/opencore-amr/LICENSE"]
 
 [[component]]
 row = "Tremor (low-memory branch)"
-package = ["video", "codecs"]
+package = "codecs"
 name = "Tremor"
 license = "BSD-3-Clause"
 files = ["third_party/codecs/tremor/LICENSE"]
@@ -252,6 +273,8 @@ files = ["third_party/codecs/speexdsp/LICENSE"]
 
 [[component]]
 row = "vo-aacenc (VisualOn AAC encoder)"
+package = "codecs"
+sgold_image = true
 name = "vo-aacenc"
 license = "Apache-2.0"
 files = ["third_party/codecs/vo-aacenc/LICENSE", "third_party/codecs/vo-aacenc/NOTICE"]
@@ -274,29 +297,29 @@ when = "regular"
 
 [[component]]
 row = "Tango Icon Theme 0.8.90"
-name = "Tango icons"
 package = "icons"
+name = "Tango icons"
 license = "Public domain"
 files = ["assets/icons/packs/tango/LICENSE"]
 
 [[component]]
 row = "Fluent Emoji (flat)"
-name = "Fluent Emoji"
 package = "icons"
+name = "Fluent Emoji"
 license = "MIT"
 files = ["assets/icons/packs/fluent-emoji/LICENSE"]
 
 [[component]]
 row = "Lucide 1.96.0 (`lucide-static`)"
-name = "Lucide"
 package = "icons"
+name = "Lucide"
 license = "ISC, MIT"
 files = ["assets/icons/packs/lucide/LICENSE"]
 
 [[component]]
 row = "Pixelarticons 2.4.2"
-name = "Pixelarticons"
 package = "icons"
+name = "Pixelarticons"
 license = "MIT"
 files = ["assets/icons/packs/pixelarticons/LICENSE"]
 
@@ -367,6 +390,7 @@ when = "java"
 [[component]]
 row = "Dropbear"
 name = "Dropbear"
+package = ["ssh"]
 license = "MIT, BSD, public domain"
 files = ["tools/licenses/Dropbear.LICENSE"]
 
@@ -380,5 +404,11 @@ files = ["third_party/libsbc/LICENSE"]
 row = "7cmOS predictive input and dictionaries"
 name = "T9 dictionaries"
 package = ["t9en", "t9ru"]
-license = "MIT, CC BY 2.5/3.0, CC BY-SA 3.0"
+license = "MIT, CC BY 2.0 FR/2.5/3.0, CC BY-SA 3.0"
 files = ["assets/t9/PROVENANCE", "assets/t9/LICENSE.en", "assets/t9/LICENSE.ru"]
+
+[[component]]
+row = "FreeType"
+name = "FreeType"
+license = "FTL"
+files = ["third_party/freetype/LICENSE.TXT", "third_party/freetype/docs/FTL.TXT"]

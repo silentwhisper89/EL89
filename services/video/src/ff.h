@@ -50,7 +50,9 @@
 	X(avformat_open_input) \
 	X(avformat_seek_file) \
 	X(avio_alloc_context) \
-	X(avio_context_free)
+	X(avio_context_free) \
+	/* Last: a package made before it has the others (ff.c), and the pointer is NULL. */ \
+	X(avcodec_lend_private)
 
 struct ff_api {
 #define FF_FIELD(name) __typeof__(name) *name;
@@ -60,9 +62,15 @@ struct ff_api {
 
 /* The table the engine calls through: built in (or NULL without it) until video_ffmpeg_use(). */
 extern const struct ff_api *g_ff;
-/* An open video holds the table: video_ffmpeg_use() is refused meanwhile. -ENOPKG without one
-   (FFmpeg not built in and the "ffmpeg" package not installed). */
+/* An open video holds the table: video_ffmpeg_use() is refused meanwhile. Without one
+   (FFmpeg not built in) the errors of video_library_ops.open for the "ffmpeg" package. */
 int ff_hold(void);
+/* Adds the decoders of the "ffmpeg-extra" package until the last ff_release(): 0, -ELIBACC (not
+   installed), -ELIBBAD (not made for the FFmpeg in use), -EAGAIN (the store is writing) or -ENOMEM.
+   Between ff_hold() and ff_release(). */
+int ff_hold_extra(void);
+/* The optional Vorbis packet decoder, valid until ff_release(). */
+const struct dec_vorbis_packets *ff_hold_vorbis(void);
 void ff_release(void);
 
 #ifndef FF_TABLE
@@ -106,6 +114,7 @@ void ff_release(void);
 #define avformat_seek_file (g_ff->avformat_seek_file)
 #define avio_alloc_context (g_ff->avio_alloc_context)
 #define avio_context_free (g_ff->avio_context_free)
+#define avcodec_lend_private (g_ff->avcodec_lend_private)
 #endif
 
 #endif

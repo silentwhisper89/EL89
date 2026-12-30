@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """The idle phone's wake-ups in the emulator (doc/power-wakeups.md), for one board.
 
-FW89's debug flash, booted with the serial console; once registered on the emulator's cell and
+FW89's flash, booted with the serial console; once registered on the emulator's cell and
 SETTLE_MS later:
   1. on: the screen on and static (powerd's backlight timeout at its longest), "fw89 wakeups
      reset", then SOAK_MS of the phone's own time: the OS timers that expired, by owner, and the
@@ -13,7 +13,7 @@ which any timer expired), or (--strict) if an owner not in ALLOWED expired, or o
 often than its period allows. Owners are
 named by task, or by function from the image's ELF. The instance is always stopped.
 
-  test/emu/wakeups_test.py --board el71|s75|s68 [--name N] [--no-build] [--soak-ms MS]
+  test/emu/wakeups_test.py --board el71|s75|s68|c81 [--name N] [--no-build] [--soak-ms MS]
                            [--max-rate R] [--strict] [--json FILE]
 """
 import argparse
@@ -39,6 +39,8 @@ SETTLE_MS, SOAK_MS = 15000, 60000
 # the most expiries a minute in each phase. The watchdog's check every 2.2 s, the battery
 # reading every 5 s, the clock's minute while the screen is lit (and LVGL's redraw for it), the
 # log's batch of the test's own console lines, telephony's one summary 30 s after its start.
+# The GSM stack's one is inferred to be the packet service's READY timer (44 s after the last
+# packet).
 # Dark, the UI's few are LVGL's refresh after an event (S68: 2 a minute, inferred to be the
 # status bar's signal level; doc/power-wakeups.md), not a tick, and at most one for the
 # watchdog's liveness ping (every 3 min to an idle client, so 0.006/s).
@@ -49,6 +51,7 @@ ALLOWED = {
     'ui:ui_thread': {'on': 6, 'off': 3},
     'logs': {'on': 2, 'off': 2},
     'fw89_main:report_thread': {'on': 1, 'off': 1},
+    'gsm:stack_thread': {'on': 1, 'off': 0},
 }
 
 HEAD = re.compile(r'wakeups: ms=(\d+) instants=(\d+)')
@@ -163,11 +166,11 @@ def phase(tag, c, syms, soak_ms, max_rate, strict):
 
 def check(a, base):
     failures = []
-    flash = ROOT / 'build' / f'{a.board}-debug' / f'flash-test-wakeups.bin'
+    flash = ROOT / 'build' / a.board / f'flash-test-wakeups.bin'
     if not a.no_build:
-        run(FW89 + ['build', '--board', a.board, '--debug'])
-    run(FW89 + ['flash', '--board', a.board, '--debug', '--base', base, '--out', flash])
-    syms = symbols(ROOT / 'build' / f'{a.board}-debug' / f'fw89-{a.board}.elf')
+        run(FW89 + ['build', '--board', a.board])
+    run(FW89 + ['flash', '--board', a.board, '--base', base, '--out', flash])
+    syms = symbols(ROOT / 'build' / a.board / f'fw89-{a.board}.elf')
     name = a.name or f'wakeups-test-{a.board}'
     run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', flash, '--serial'])
     c = Console(name)
@@ -202,7 +205,7 @@ def check(a, base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 'e71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: wakeups-test-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')
@@ -220,6 +223,7 @@ def main():
     for f in failures:
         print(f'FAIL {a.board}: {f}')
     print(f'{"PASS" if not failures else "FAIL"} {a.board}: wake-ups')
+    sys.exit(1 if failures else 0)
 
 
 if __name__ == '__main__':

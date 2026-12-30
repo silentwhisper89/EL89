@@ -111,12 +111,12 @@ def main():
         print(f'skipped {a.board}: FW89_FULLFLASH_{a.board.upper()} is not set')
         return 0
     if not a.no_build:
-        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold-132x176')
-    out = ROOT / 'build/sgold-132x176'
+        run(sys.executable, 'tools/fw89.py', 'build', '--board', 'sgold')
+    out = ROOT / 'build/sgold'
     trace = ROOT / 'build/run' / a.name / 'trace.log'
     with tempfile.TemporaryDirectory(dir=ROOT / 'build') as directory:
         flash = Path(directory) / 'guest.bin'
-        package(a.board, Path(base).read_bytes(), (out / 'fw89-sgold-132x176.img').read_bytes(),
+        package(a.board, Path(base).read_bytes(), (out / 'fw89-sgold.img').read_bytes(),
                 flash)
         subprocess.run([*EMU, 'stop', a.name], cwd=ROOT, check=False)
         run(*EMU, 'start', a.name, '--device', f'siemens-{a.board}', '--flash', flash, '--rw',
@@ -127,7 +127,7 @@ def main():
             wait(con, 'input: END released', timeout=60)
             emu.phone_sleep(a.name, 3)
             # Menu, Settings (#), Sound, Key clicks on.
-            for k in ('kp_enter', 'kp_divide', 'kp_enter', 'down', 'down', 'kp_enter'):
+            for k in ('kp_enter', 'kp_divide', '4', *['down'] * 7, 'kp_enter'):
                 press(a.name, con, k)
             emu.phone_sleep(a.name, 1)
             mark = trace.stat().st_size

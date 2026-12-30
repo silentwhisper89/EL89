@@ -11,7 +11,7 @@ GSM off, no accessory, the screen dark:
   4. again: idle after the link ended, the phone sleeps as in 2.
 The instance is always stopped.
 
-  test/emu/bt_sleep_test.py --board el71|e71|s75|s68 [--name N] [--no-build] [--measure-only]
+  test/emu/bt_sleep_test.py --board el71|e71|s75|s68|c81 [--name N] [--no-build] [--measure-only]
                             [--only-off | --only-on]
 """
 import argparse
@@ -27,7 +27,7 @@ from sccu_off_test import sleeping
 from sccu_sleep_test import Console, EMU, FW89, ROOT, emu_ok, run
 
 sys.path.insert(0, str(ROOT / 'tools/emu'))
-from bt_peer import command, controller, event, peer  # noqa: E402
+from bt_peer import command, controller, event, peer, phone_address  # noqa: E402
 
 SOAK_S = 15
 SCCU_PCT = 50
@@ -47,10 +47,10 @@ def residency(c, label):
     return info['pct']
 
 
-def page(path, addr, result):
+def page(path, addr, result, timeout=20):
     try:
         with controller(path) as sock:
-            sock.settimeout(20)
+            sock.settimeout(timeout)
             command(sock, 0x0405, addr + bytes.fromhex('18cc 01 00 0000 01'))
             while True:
                 code, data = event(sock)
@@ -69,10 +69,10 @@ def check(a):
     name = a.name or f'bt-sleep-{a.board}'
     base = os.environ[f'FW89_FULLFLASH_{a.board.upper()}']
     if not a.no_build:
-        run(FW89 + ['build', '--board', a.board, '--debug'])
+        run(FW89 + ['build', '--board', a.board])
     with tempfile.TemporaryDirectory(prefix='bt-sleep-') as tmp:
         flash = Path(tmp) / 'flash.bin'
-        run(FW89 + ['flash', '--board', a.board, '--debug', '--base', base, '--no-samples', '--out', flash])
+        run(FW89 + ['flash', '--board', a.board, '--base', base, '--no-samples', '--out', flash])
         with peer(Path(tmp) / 'net') as (path, _):
             run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', flash, '--serial',
                        '--accessory', 'none', '--bt-socket', path])
@@ -95,16 +95,16 @@ def phases(a, c, path):
     if a.only_off:
         return None
     text = c.send('fw89 bt on', r'bt: (OK|FAIL)[^\r\n]*\r?\n', 40) or ''
-    ready = re.search(r'bdaddr=([0-9A-F:]{17})', text)
-    if not ready:
+    if 'bt: OK' not in text:
         return f'Bluetooth: {text}'
+    addr = phone_address(path)
     on = residency(c, 'on')
     if a.measure_only:
         return None
     if off is None or on is None or on < SCCU_PCT or on < off - SLACK_PCT:
         return f'sccu {off} % without Bluetooth, {on} % with it'
 
-    addr, result = bytes.fromhex(ready[1].replace(':', ''))[::-1], []
+    result = []
     start = c.log.stat().st_size
     if not sleeping(c.name):
         return 'awake before the page'

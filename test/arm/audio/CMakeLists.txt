@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 #
 # audiod's decoders built for the phone's CPU (ARM926EJ-S, ARM mode) and run under qemu-arm
-# user mode with newlib's semihosting (T5.1): code size per decoder from the link map, heap,
+# user mode with newlib's semihosting: code size per decoder from the link map, heap,
 # stack depth, output compared with the host build, and an instruction-count speed estimate.
 # See bench.sh and doc/audiod-decoders.md.
 cmake_minimum_required(VERSION 3.20)
@@ -15,6 +15,9 @@ set(FW89_DEC_FLAGS -g ${FW89_ARM_OPT} ${_sections} -Wall -Wextra -Wpedantic -Wsh
 
 add_subdirectory("${FW89_ROOT}/lib/text" lib-text)
 add_subdirectory("${FW89_ROOT}/lib/midi" lib-midi)
+add_subdirectory("${FW89_ROOT}/lib/srt" lib-srt)
+# This standalone build uses newlib instead of the NuttX math functions.
+target_link_libraries(fw89_srt PUBLIC m)
 add_subdirectory("${FW89_ROOT}/lib/tags" lib-tags)
 foreach(t fw89_text fw89_tags)
 	target_compile_options(${t} PRIVATE ${FW89_ARM_OPT} ${_sections})
@@ -27,7 +30,8 @@ add_subdirectory("${FW89_ROOT}/services/audiod/decoder" decoder)
 set(_host "${FW89_ROOT}/test/host/audio")
 add_executable(pcmdec "${_host}/pcmdec.c" "${_host}/memcount.c")
 target_include_directories(pcmdec PRIVATE "${_host}")
-set_target_properties(pcmdec PROPERTIES C_STANDARD 17 LINKER_LANGUAGE CXX SUFFIX .elf)
+# The ARM decoders use no C++ runtime. Link with gcc as the firmware does.
+set_target_properties(pcmdec PROPERTIES C_STANDARD 17 LINKER_LANGUAGE C SUFFIX .elf)
 target_compile_definitions(pcmdec PRIVATE PCMDEC_MEM_ONLY PCMDEC_STACK_PAINT)
 if(FW89_MP3_MODEL)
 	target_compile_definitions(pcmdec PRIVATE PCMDEC_MP3_MODEL PCMDEC_AAC_MODEL)
@@ -40,7 +44,7 @@ target_link_options(pcmdec PRIVATE --specs=rdimon.specs -Wl,--gc-sections
 	-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free)
 target_link_libraries(pcmdec PRIVATE fw89_audiod_decoder)
 
-# audiod's resampler and EQ (T5.2): dspbench.py counts their instructions the same way.
+# audiod's resampler and EQ: dspbench.py counts their instructions the same way.
 add_executable(dspbench dspbench.c "${FW89_ROOT}/services/audiod/src/pipeline.c")
 target_include_directories(dspbench PRIVATE "${FW89_ROOT}/services/audiod/include"
 	"${FW89_ROOT}/lib/bus/include")

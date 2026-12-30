@@ -35,6 +35,9 @@
 #include <platform/logs.h>
 
 #include "board_init.h"
+#ifdef CONFIG_FS_SIEFFS
+#include "fw89_logs.h"
+#endif
 
 #define READERS      4
 #define QUEUE        32
@@ -183,6 +186,9 @@ static const struct file_operations g_keys_fops = {
 };
 
 static void deliver(const struct input_event *ev) {
+#ifdef CONFIG_FS_SIEFFS
+	fw89_logs_key();
+#endif
 #ifdef CONFIG_PMB887X_SGOLD_FULL
 	/* Synchronize the release-only test interface without recording typed digits. */
 	static const char line[] = "sgold: key release\n";
@@ -233,7 +239,8 @@ static int input_thread(int argc, char *argv[]) {
 	UNUSED(argv);
 	for (;;) {
 #ifdef FW89_S66_RAM_LIGHT
-		if (hal_s66_light_armed() && timeout > 250 && !asleep)
+		/* Before the light is on too: nothing wakes this thread when it comes on. */
+		if (timeout > 250 && !asleep)
 			timeout = 250;
 #endif
 		bool ready = input_wait(&ev, timeout);

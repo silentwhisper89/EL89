@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Settings and About in the emulator (doc/tasks/T6.3-settings-about.md, "Acceptance").
+"""Settings and About in the emulator (doc/ui/README.md, "Settings").
 
-One instance per board, FW89's debug image on the user's fullflash, with the serial console, the
+One instance per board, FW89's image on the user's fullflash, with the serial console, the
 PMIC trace and the audio captured as WAV:
   1. `fw89 sys` gives every phone setting at its default.
   2. test/ui/settings.walk: every Settings and About screen against
@@ -13,14 +13,14 @@ PMIC trace and the audio captured as WAV:
      restart); the language is the screenshot settings-restart-ru after the restart; the volume
      is the RMS of confirm beeps (`fw89 audio beep 1`, its 1320 Hz part, inside the S75 stock
      graph's passband) in the WAV: lower after the change, the same after the restart. The S75's
-     and S68's capture doesn't follow the loudspeaker gain
-     (doc/emu-gaps/2026-12-07-s75-loudspeaker-gain-not-captured.md): its levels are printed, not
-     judged.
-  5. `fw89 sys reset`: every setting back at its default, the beep level and LIGHT_PWM1 as at
+     capture doesn't follow the loudspeaker gain
+     (doc/emu-gaps/2026-12-07-s75-loudspeaker-gain-not-captured.md): its levels, and the S68's,
+     are printed, not judged.
+  5. `fw89 sys reset`: every setting but the time zone back at its default, the beep level and LIGHT_PWM1 as at
      the start; after another restart still so.
 The instance is always stopped. Screenshots: build/run/<name>/settings-*.png.
 
-  test/emu/settings_test.py --board el71|s75 [--name N] [--no-build] [--update-goldens]
+  test/emu/settings_test.py --board el71|s75|s68|c81 [--name N] [--no-build] [--update-goldens]
 """
 import argparse
 import os
@@ -35,8 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_image  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/emu'))
 import audio  # noqa: E402
-from uidemo import (EMU, FW89IMG, ROOT, Phone, boot_screen_gone, emu_ok, run,  # noqa: E402
-                    wait_registered, walk)
+from uidemo import (EMU, FW89IMG, ROOT, Phone, boot_screen_gone, emu_golden, emu_ok, run,  # noqa: E402
+                    shot_below_bar, wait_registered, walk)
 import emu  # noqa: E402
 
 TRACE = re.compile(r'^\[\s*([0-9.]+)\]\s+\[(\w+)\]\s+(READ|WRITE)\[\d\]\s+([0-9A-Fa-f]+):\s+'
@@ -47,40 +47,48 @@ BOOTED = re.compile(rb'fw89_main: bus OK\r?\n')
 CFG = 'test-cfg noanim=1 hold=1 clock=14:41 date=2026-12-06 theme=dark build=fixed'
 STATUS = 'ui-status batt=76 card=1 play=none charging=0 locked=0'
 
-DEFAULTS = {'language': '0', 'clock_24h': '1', 'timezone_min': '0', 'volume': '9',
+DEFAULTS = {'language': '0', 'time_region': '0', 'clock_24h': '1', 'timezone_min': '0', 'volume': '9',
             'key_tones': '8', 'eq': '0', 'pause_on_unplug': '1', 'brightness': '5',
             'backlight_s': '30', 'autolock_s': '0', 'legacy_cp1251': '0', 'key_clicks': '0',
-            'slider_lock': '1', 'cpu_widget': '0', 'cpu_max_mhz': '208', 'ram_widget': '0',
-            't9': '0', 't9_learn': '1', 't9_next': '1'}
+            'slider_lock': '1', 'cpu_widget': '0', 'cpu_max_mhz': '208', 'ram_widget': '0', 'menu_3x3': '0',
+            'battery_percent': '2',
+            't9': '0', 't9_learn': '1', 'slider_sounds': '0'}
 CHANGED = {'language': '1', 'clock_24h': '0', 'timezone_min': '180', 'volume': '4',
            'key_tones': '10', 'eq': '1', 'pause_on_unplug': '0', 'brightness': '3',
            'backlight_s': '120', 'autolock_s': '120', 'legacy_cp1251': '1', 'key_clicks': '1',
-           'slider_lock': '0', 'cpu_widget': '0', 'cpu_max_mhz': '104', 'ram_widget': '1',
-           't9': '1', 't9_learn': '0', 't9_next': '0'}
+           'slider_lock': '2', 'cpu_widget': '0', 'cpu_max_mhz': '104', 'ram_widget': '1', 'menu_3x3': '1',
+           'battery_percent': '1',
+           't9': '1', 't9_learn': '0', 'slider_sounds': '1'}
 
 # The bottom right tile opens Settings.
 OPEN_SETTINGS = ['center', 'hash']
 # From the home screen to every change of CHANGED, through the screens (rows as in
 # apps/settings; Up and Down skip section rows). Settings comes back on the screen the walk left it
-# on (D20 amended 2026-12-11). The main menu keeps Settings selected.
-SCRIPT_OPEN_SOUND = ['center', 'center', '1']  # Menu remembers Settings, 1 selects Sound.
-SCRIPT_SOUND = ['left', 'left', 'left', 'left', 'left',  # Media 9 -> 4
+# on (D20). The main menu keeps Settings selected.
+SCRIPT_OPEN_SOUND = ['center', 'hash', '4']  # Settings, Sound.
+SCRIPT_SOUND = ['down'] * 5 + [  # past Profile, the tones and their vibration
+                'left', 'left', 'left', 'left', 'left',  # Media 9 -> 4
                 'down', 'right', 'right',  # Tones 8 -> 10
                 'down', 'center',  # Key clicks on
                 'down', 'center', 'down', 'center', 'soft_right',  # Equalizer: Bass
                 'down', 'center',  # Pause on unplug off
                 'soft_right']
-SCRIPT_DISPLAY = ['down', 'center', 'left', 'left', 'down', 'center', 'down', 'down', 'center',
-                  'soft_right', 'down', 'down', 'down', 'center', 'soft_right']
-TOGGLE_RAM = ['down', 'center'] + ['down'] * 4 + ['center', 'soft_right', 'up']
-SCRIPT_TIME = ['down', 'center', 'down', 'down', 'center', 'down'] + ['right'] * 6 + ['soft_right']
-SCRIPT_KEYPAD = ['down', 'down', 'center', 'down', 'down', 'down', 'center']  # Never -> 2 min
-SCRIPT_SLIDER = ['down', 'down', 'center']
-SCRIPT_CPU = ['soft_right', 'down', 'down', 'center', 'down', 'center']  # 208 -> 104 MHz
+SCRIPT_DISPLAY = ['3', 'left', 'left', 'down', 'center', 'down', 'down', 'center',
+                  'soft_right', 'soft_right', '2',  # Appearance
+                  'down', 'down', 'down', 'down', 'center',  # Status bar
+                  'down', 'center',  # Free RAM
+                  'down', 'center', 'up', 'center', 'soft_right',  # Battery %: beside the icon
+                  'soft_right', 'down', 'down', 'center', 'soft_right']  # 3×3 menu
+TOGGLE_RAM = ['2', 'down', 'down', 'down', 'down', 'center', 'down', 'center',
+              'soft_right', 'soft_right', 'up']
+SCRIPT_TIME = ['9', 'down', 'down', 'down', 'center', 'down'] + ['right'] * 6 + ['soft_right']
+SCRIPT_KEYPAD = ['7', '1', 'down', 'down', 'down', 'center']  # Never -> 2 min
+SCRIPT_SLIDER = ['down'] * 4 + ['center', 'down', 'center']  # Always lock, the sounds on
+SCRIPT_CPU = ['soft_right', 'soft_right', '8', 'down', 'center']  # 208 -> 104 MHz
 # Language last, from Processor: Windows-1251, then Русский (every screen is built again).
-SCRIPT_LANGUAGE = ['soft_right', 'up', 'up', 'up', 'center', 'down', 'down', 'down', 'center',
-                   'down', 'center', 'down', 'center', 'down', 'center',  # T9 on, learning and next off
-                   'up', 'up', 'up', 'up', 'up', 'center', 'soft_right', 'soft_right']
+SCRIPT_LANGUAGE = ['soft_right', 'down', 'down', 'center', 'down', 'down', 'down',
+                   'center', 'down', 'center', 'down', 'center',  # T9 on, learning off
+                   'up', 'up', 'up', 'up', 'center', 'soft_right', 'soft_right']
 
 
 def sys_values(phone, failures, label):
@@ -104,9 +112,9 @@ def check_values(phone, want, failures, label, slider):
     got = sys_values(phone, failures, label)
     if got is None:
         return
-    want = dict(want)
+    want = dict(want, switcher_list=str(int(phone.board != 'el71')))
     if not slider:
-        want['slider_lock'] = '-'
+        want['slider_lock'] = want['slider_sounds'] = '-'
     for k, v in want.items():
         if got.get(k) != v:
             failures.append(f'{label}: {k}={got.get(k)}, expected {v}')
@@ -214,34 +222,28 @@ def restart(phone, failures, label):
 
 def shot(phone, a, rundir, name, failures):
     out = rundir / f'settings-{name}.png'
-    golden = ROOT / 'test/emu' / a.board / 'goldens' / out.name
+    golden = emu_golden(a.board, out.name, a.update_goldens)
     if err := wait_registered(phone.name):
         failures.append(f'{out.name}: {err}')
-    elif a.update_goldens:
-        if emu_ok('shot', phone.name, out):
-            golden.write_bytes(out.read_bytes())
-        else:
-            failures.append(f'screenshot {out.name} failed')
-    elif not emu_ok('shot', phone.name, out, '--compare', golden,
-                    '--diff', out.with_name(out.stem + '-diff.png')):
-        failures.append(f'{out.name} differs from {golden.relative_to(ROOT)}')
+    elif err := shot_below_bar(phone.name, out, golden, a.update_goldens, frame=True):
+        failures.append(err)
 
 
 def check(a, base):
     failures = []
-    out = ROOT / 'build' / f'{a.board}-debug'
+    out = ROOT / 'build' / a.board
     if not a.no_build:
-        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board, '--debug'])
+        run([sys.executable, str(ROOT / 'tools/fw89.py'), 'build', '--board', a.board])
     flash = out / 'flash-test-settings.bin'
     run([FW89IMG, 'build-flash', '--flashmap', out / 'gen/flashmap.json', '--base', base,
          '--image', out / f'fw89-{a.board}.img', '--out', flash] +
-        data_image.args(a.board, out / 'gen/flashmap.json'))
+        data_image.settled_args(a.board, out / 'gen/flashmap.json', out / 'data-test-settings.img'))
     data_image.install_default_packages(a.board, flash, out / 'gen/flashmap.json')
     name = a.name or f'settings-{a.board}'
     rundir = ROOT / 'build/run' / name
     slider = a.board == 'el71'
     # doc/emu-gaps/2026-12-07-s75-loudspeaker-gain-not-captured.md
-    levels_judged = a.board not in ('s75', 's68')
+    levels_judged = a.board not in ('s75', 's68', 'c81')
     # About shows the IMEI: the emulator's default test identity, never a sidecar's.
     run(EMU + ['start', name, '--device', f'siemens-{a.board}', '--flash', flash, '--serial',
                '--wav', '--trace-io', 'PMIC', '--trace-time',
@@ -303,7 +305,8 @@ def check(a, base):
                       r'sys: (OK|FAIL)[^\r\n]*\r?\n', '--timeout', 30) or \
                 b'sys: OK' not in phone.log.read_bytes()[start:]:
             failures.append('reset: "fw89 sys reset" failed')
-        check_values(phone, DEFAULTS, failures, 'reset', slider)
+        after = dict(DEFAULTS, timezone_min=CHANGED['timezone_min'])  # the time stays
+        check_values(phone, after, failures, 'reset', slider)
         check_pwm(rundir, 5, failures, 'reset')
         level_reset = beep_db(phone, rundir, failures, 'volume after reset')
         if levels_judged and None not in (level_default, level_reset) and \
@@ -311,7 +314,7 @@ def check(a, base):
             failures.append(f'reset: beep {level_reset:.1f} dBFS vs {level_default:.1f} '
                             'at the start (+-1.5 dB)')
         if restart(phone, failures, 'restart after reset'):
-            check_values(phone, DEFAULTS, failures, 'reset after restart', slider)
+            check_values(phone, after, failures, 'reset after restart', slider)
             check_pwm(rundir, 5, failures, 'reset after restart')
     finally:
         emu_ok('stop', name)
@@ -323,7 +326,7 @@ def check(a, base):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--board', required=True, choices=['el71', 's75', 's68'])
+    p.add_argument('--board', required=True, choices=['el71', 's75', 'c81', 's68', 'c81'])
     p.add_argument('--base', help='fullflash (default: $FW89_FULLFLASH_<BOARD>)')
     p.add_argument('--name', help='emulator instance (default: settings-<board>)')
     p.add_argument('--no-build', action='store_true', help='use the existing image')

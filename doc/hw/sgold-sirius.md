@@ -1,9 +1,9 @@
 # Sirius display and input observations
 
-Emulator only, [stock controls](sgold-stock.md) CX75 v25 and alternate M75.
-Trace GPIO, DIF, I2C, KEYPAD and PMIC with GIMMICK and LCD0 transaction
-logs on disposable stock copies. Addresses below are PCs in that order.
-All numbers in register descriptions are hexadecimal.
+The CX75 and M75 (the bsp's "Sirius" boards): straps, display bridge, panels and SDRAM window.
+Emulator only, [stock controls](sgold-stock.md) CX75 v25 and alternate M75. Trace GPIO, DIF, I2C,
+KEYPAD and PMIC with GIMMICK and LCD0 transaction logs on disposable stock copies. Addresses below
+are PCs in that order. All numbers in register descriptions are hexadecimal.
 
 * BSP siemens-sgl-sirius and model overlays connect PMB8875 to 16 MiB
   SDRAM, 32 MiB CS0 0089:880D NOR and S1D13732. P68/67/66/69..72 read
@@ -20,6 +20,10 @@ All numbers in register descriptions are hexadecimal.
   releasing P27. CX75 panel reset goes high, low, high with 150 us
   gaps, then 13.5 ms to first command. M75 releases P52 once and
   waits 9.5 ms. M75 uses the SSD1286 register interface.
+* **The bridge runs at DIF_BR = 0**, 26 MHz, twice the other phones' rate: both stocks set it before
+  the first register (0.220955 s on the CX75, A0ACB008) and use it for commands, register reads and
+  pixels alike, so a frame takes 14.30 ms. DIF_BR = 4 with CON FC010 is the audio chip's on the same
+  bus (P20 low); FW89 doesn't use that chip.
 * P54 selects the bridge low. P25 low sends a command word, high sends
   data. A register write sends 0000, register, value. Clock setup
   0004=00C0, 0014=1211, 000C=1027, 000E=2840, 0010=0103, 0018=0,
@@ -39,8 +43,25 @@ All numbers in register descriptions are hexadecimal.
   pin high throughout gave a black display on both profiles, with FPLINE
   transitions and no LCD0 data writes.
 * In both stock EBU traces, SRAM PC 00087020 writes A8000031 to
-  ADDRSEL1 at F0000088, enabling the 16 MiB CS1 window. The diagnostic
-  RAM loader starts with A8000041. After matching a Sirius descriptor
-  the SRAM routine expands the same base to A8000031 before the MMU.
+  ADDRSEL1 at F0000088, enabling the 16 MiB CS1 window. The RAM loader
+  measures the memory and leaves A8000031 too, with BANKM 3 in SDRMCON.
+  After matching a Sirius descriptor the SRAM routine writes the same
+  window before the MMU.
   Static data stays within the first 8 MiB. Map the second 8 MiB and
   extend the flat heap to A9000000 only on a matching 16 MiB board.
+
+## Panels
+
+Both stocks look for the panel on every start and accept three on either phone (CX75 A0AC51E0; table
+A0CF8858). GPIO26 is an input while the SPI header selects one wire after the other, two ticks each.
+The wire that answers is also the panel's select afterwards.
+
+| Header 0060 | Wire | Code | Panel | FW89 |
+|---|---|---|---|---|
+| C0 | FPDAT6 | 31 | SSD1286 | the stock's words; the window takes 13 bytes |
+| E0 | FPDAT5 | 30 | LR38826A | the stock's words; no picture in the emulator ([gap](../emu-gaps/2026-12-26-s1d13732-command-polarity.md)) |
+| C1 | FPDAT0 | 32 | PCF8882 | the stock's words |
+
+The LR38826A's 16-bit register words go as two single command words, with register 003C bit 7
+(command and data polarity) set where the panel needs the line in the other state (CX75 A0B161D0,
+A0B15C40, A0B15CC4, A0B15FDC, A0B162E8).

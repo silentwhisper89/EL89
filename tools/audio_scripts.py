@@ -55,6 +55,35 @@ SELECTORS = [
 ]
 SEL_INDEX = {name.lower(): i for i, (name, _) in enumerate(SELECTORS)}
 
+# The SGOLD phones' (DSP mask 0602) scripts: the same words, other selectors
+# (doc/hw/audio-scripts.md "SGOLD").
+SGOLD_SELECTORS = [
+	('Indep', None),
+	('WiredAcc', ['None', 'CK_Comf', 'CK_port', 'CK_Easy', 'Lnfit', 'CK_Pr_BT', 'CK_Cmf_Vc',
+		'HsetMono', 'HsetSt', 'TTY_Ext', 'TTY', 'HsetFM', 'MP3Play', '', '', 'Lnfit_DSP',
+		'Lnfit_2', 'Lft_DSP_2', 'MSS']),
+	('BT_Acc', ['None', 'Ckit_BT', 'CkitBTDSP', 'Ckit_Prof', 'HsetBT', 'HsetBTR65', 'HsetBTSt']),
+	('ClipAcc', ['None', 'LED', 'EMO']),
+	('MMiOpt', ['StddHand', 'AltHand', 'StdHdsfre', 'AltHdsfre']),
+	('DL_Dest', ['None', 'Speaker', 'BT', 'Wire', 'Spk+BT', 'Spk+Wr', 'Spk+BT+Wr', 'BT+Wr']),
+	('DL_PCM0_S', ['None', 'MP3-AAC', 'TTS', 'SYN_ADPCM', 'MP3AAC-SR']),
+	('UL_Source', ['None', 'IntMic', 'ExtMic', 'BTMic']),
+	('AudioMode', ['None', 'Call', 'VoiceRec', 'Ringing', 'DTMF_Only', 'VM_Only', 'Video']),
+	('VoiceMemo', ['None', 'RecAmr', 'RecFr', 'PlayAmr', 'PlayFr']),
+	('AnalogS', ['None', 'FM-Radio', 'SndChip']),
+	('MicMute', ['MuteOn', 'MuteOff']),
+	('Slider', ['Open', 'Close']),
+	('TestMode', ['None', 'Mic', 'Speaker', 'Receiver', 'MicRec']),
+	('VolSpeech', ['Step%d' % i for i in range(5)]),
+	('VolPlayer', ['Step%d' % i for i in range(15)]),
+	('SMVoice', ['VB08', 'VB16']),
+	('SMPCM0', ['P08', 'P11', 'P12', 'P16', 'P22', 'P24', 'P32', 'P44', 'P48']),
+	('ChnVoice', ['Voice', 'Binaural']),
+	('ChnPCM0', ['Mono', 'Stereo']),
+	('ASP', ['ASP_ON', 'ASP_OFF', 'ASP_FORCE']),
+	('PROV_ID', ['ROW', 'KPN', 'NeoChina']),
+]
+
 OPS = {
 	0x00: 'NoCmd', 0x11: 'ASetAmpG', 0x12: 'ACtrlPPAm', 0x13: 'ACckCtrl', 0x14: 'ASwitMux',
 	0x15: 'ASetAdcSR', 0x16: 'ASetDacSR', 0x17: 'AConModeS', 0x18: 'ASetMuxI', 0x19: 'AMonoCtrl',
@@ -71,6 +100,10 @@ OPS = {
 DSP_PLAIN = {0x22: (25, 2, 7), 0x24: (36, 1, 3), 0x28: (40, 1, 4), 0x29: (41, 1, 2),
 	0x2A: (42, 1, 1), 0x2C: (44, 1, 14), 0x2D: (45, 2, 4), 0x2E: (50, 2, 2), 0x2F: (49, 2, 4)}
 DCONF_2S_TAIL = {0: 9, 1: 9, 2: 18, 3: 18, 4: 18, 5: 14, 6: 14, 7: 23}
+LEFT_OUT = 0x03FF  # a branch that tools/sgold/routes.py left out
+# The SGOLD's executor (S65 v58 A124A450): 2D has eight words on pipe 1, 2E, 2F and 3A-3D are errors.
+SGOLD_PLAIN = {**{op: DSP_PLAIN[op] for op in (0x22, 0x24, 0x28, 0x29, 0x2A, 0x2C)}, 0x2D: (45, 1, 8)}
+SGOLD_2S_TAIL = {0: 9, 1: 9, 2: 18, 3: 3}
 AFE_SUB = {0x3A: 3, 0x3B: 4, 0x3C: 5, 0x3D: 6}
 
 # PMIC registers after the stock boot (doc/hw/dsp-audio-el71.md facts 32-33, pmic-stock-writes.md).
@@ -88,6 +121,17 @@ class Script:
 	offset: int
 	length: int
 	table_offset: int = -1
+	selectors: list = field(default_factory=lambda: SELECTORS)
+	entries: dict = field(default_factory=lambda: ENTRIES)
+	scaling: int = 4  # the header word of DSetScal's first default
+	type: int = -1  # SGOLD: hwid_get_mobile_type() of the phone it is for (audio_routing_init)
+
+	@property
+	def sgold(self):
+		return self.selectors is SGOLD_SELECTORS
+
+	def sel_index(self, name):
+		return next(i for i, (n, _) in enumerate(self.selectors) if n.lower() == name.lower())
 
 	def w(self, i):
 		if i < 0 or i >= len(self.words):
@@ -135,9 +179,37 @@ def _table_length(data, off):
 	return None, -1
 
 
+def find_sgold_scripts(data):
+	"""The SGOLD scripts of an image: word 3 = the DSP mask 0602, twelve scaling words and the format
+	words. The header of the S66 and C6V stocks lacks the first word and the volume entry."""
+	found = []
+	for m in re.finditer(rb'\x02\x06', data):
+		at = m.start()
+		if at % 2 or at < 6 or len(data) - at < 0x40:
+			continue
+		h = _u16s(data, at - 6, 0x1B)
+		if h[2] > 0xFF or not all(0x400 <= x <= 0x7FFF for x in h[4:0x10]):
+			continue
+		if h[0x12:0x16] == [3, 0x1A, 3, 8]:
+			off, entries, scaling = at - 4, {'on': 0xF, 'off': 0x10}, 3
+		elif h[0x13] == 3 and h[0x15] == 3:
+			off, entries, scaling = at - 6, {'on': 0x10, 'off': 0x11, 'vol': 0x12}, 4
+		else:
+			continue
+		length = min(0x8000, (len(data) - off) // 2)
+		found.append(Script(_u16s(data, off, length), off, length, selectors=SGOLD_SELECTORS,
+			entries=entries, scaling=scaling, type=_u16s(data, off + 2, 1)[0]))
+	return found
+
+
+def phone_script(scripts, mobile_type):
+	"""The one that the stock takes on a phone of that type; without a type, the first."""
+	return next((s for s in scripts if mobile_type in (None, s.type)), None)
+
+
 def load(path):
 	data = Path(path).read_bytes()
-	scripts = find_scripts(data)
+	scripts = find_scripts(data) or find_sgold_scripts(data)
 	if not scripts:
 		raise ScriptError('no audio script found in %s' % path)
 	return scripts
@@ -248,8 +320,8 @@ def expand_template(s, cmd):
 
 # --- disassembly ------------------------------------------------------------------------------
 
-def sel_value_name(sel, v):
-	names = SELECTORS[sel][1] if sel < len(SELECTORS) else None
+def sel_value_name(sel, v, selectors=SELECTORS):
+	names = selectors[sel][1] if sel < len(selectors) else None
 	if names and v < len(names):
 		return names[v]
 	return str(v)
@@ -276,9 +348,10 @@ def disassemble(s, start, out, seen=None, depth=0):
 		return
 	seen.add(start)
 	sel, brs = branches(s, start)
-	out.append('%snode %04X  select %s' % (ind, start, SELECTORS[sel][0] if sel < 16 else sel))
+	out.append('%snode %04X  select %s' % (ind, start,
+		s.selectors[sel][0] if sel < len(s.selectors) else sel))
 	for v, (p, count, size) in enumerate(brs):
-		out.append('%s  [%s] %d cmd' % (ind, sel_value_name(sel, v), count))
+		out.append('%s  [%s] %d cmd' % (ind, sel_value_name(sel, v, s.selectors), count))
 		q, calls = p + 1, []
 		for _ in range(count):
 			c = cmd_at(s, q)
@@ -307,6 +380,8 @@ class Sim:
 	asp_value: int = 0
 	trace: bool = False
 	vlpreg_legacy: bool = False
+	calibration: list = None  # SGOLD: DSetScal's words from the phone's EEPROM, for the script's
+	volume_node: int = 0  # SGOLD: the last node that chose by a volume
 
 	def pmic(self, reg, value):
 		self.shadow[reg] = value & 0xFF
@@ -352,6 +427,16 @@ class Sim:
 			self.pmic(reg, a[0])
 		elif op == 0x1D:
 			self.supply(a[0], a[1])
+		elif self.s.sgold and (op in (0x2E, 0x2F) or op in AFE_SUB):
+			self.note('bad', 'opcode %02X' % op)
+		elif self.s.sgold and op in SGOLD_PLAIN:
+			cmd, pipe, n = SGOLD_PLAIN[op]
+			self.dsp(cmd, pipe, (list(a) + [0] * n)[:n])
+		elif self.s.sgold and op == 0x25:
+			tail = SGOLD_2S_TAIL.get(a[1])
+			if tail is None:
+				return self.note('bad', 'DConf2S form %04X' % a[1])
+			self.dsp(37, 1, (list(a) + [0] * (2 + tail))[:2 + tail])
 		elif op in DSP_PLAIN:
 			cmd, pipe, n = DSP_PLAIN[op]
 			words = (list(a) + [0] * n)[:n]
@@ -383,7 +468,7 @@ class Sim:
 			self.note('ext_ls', a[0])
 		elif op == 0x35:
 			self.note('ext_mic', a[0])
-		elif op in (0x36, 0x37):
+		elif op in (0x36, 0x37, 0x39):
 			pass
 		else:
 			self.note('bad', 'opcode %02X' % op)
@@ -435,10 +520,10 @@ class Sim:
 			self.note('bad', 'ACtrlPPAm %d %d %d' % (path, enabled, source))
 
 	def volume_args(self, a):
-		h = self.s.header
-		if a[0] == 0:
-			return [h[4], h[5]]
-		return [h[10], h[11]]
+		if self.calibration:
+			return self.calibration
+		at = self.s.scaling + (6 if a[0] else 0)
+		return self.s.words[at:at + 2]
 
 	def run_cmd(self, c):
 		"""One command of a branch, after decoding."""
@@ -480,15 +565,20 @@ class Sim:
 		v = sel[node - 1] if node else 0
 		if v >= len(brs):
 			raise ScriptError('node %04X: %s = %d but only %d branches' % (
-				pos, SELECTORS[node][0], v, len(brs)))
+				pos, self.s.selectors[node][0], v, len(brs)))
 		p, count, _ = brs[v]
+		if self.s.w(p) == LEFT_OUT:
+			raise ScriptError('node %04X: branch %d was left out' % (pos, v))
+		if self.s.sgold and self.s.selectors[node][0] in ('VolSpeech', 'VolPlayer'):
+			self.volume_node = pos
 		if self.trace:
-			self.note('select', pos, SELECTORS[node][0], sel_value_name(node, v))
+			self.note('select', pos, self.s.selectors[node][0],
+				sel_value_name(node, v, self.s.selectors))
 		return p + 1, count
 
-	def walk(self, entry, sel, dry=False):
+	def walk(self, entry, sel, dry=False, node=None):
 		s = self.s
-		pos, stack = s.w(entry), []
+		pos, stack = s.w(entry) if node is None else node, []
 		steps = 0
 		while True:
 			pos, count = self.select(pos, sel)
@@ -523,7 +613,7 @@ class Sim:
 		self.bank = 0
 		self.absolute = False
 		if prelude is None:
-			prelude = entry != 0x14
+			prelude = entry != 0x14 and not self.s.sgold
 		if prelude:
 			sel = list(self.sel)
 			sel[SEL_INDEX['asp'] - 1] = 2
@@ -535,6 +625,16 @@ class Sim:
 	def run(self, entry):
 		return self.request(entry)
 
+	def sgold_volume(self):
+		"""A SGOLD stock's volume change: its entry, or for the older scripts of the S66 and C6V the last
+		node that chose by a volume."""
+		if 'vol' in self.s.entries:
+			return self.request(self.s.entries['vol'])
+		self.counters[:6] = [0] * 6
+		self.bank = 0
+		self.absolute = False
+		return self.walk(None, self.sel, node=self.volume_node)
+
 
 # --- emulator traces --------------------------------------------------------------------------
 
@@ -545,8 +645,10 @@ DSP_LEN = {cmd: n for cmd, _, n in DSP_PLAIN.values()}
 DSP_LEN.update({52: 3})
 
 
-def dsp_words(cmd, words):
+def dsp_words(cmd, words, sgold=False):
 	"""Trim a traced command to its length; the pipe also holds older commands' words."""
+	if sgold and cmd in (37, 45) and len(words) > 1:
+		return words[:8 if cmd == 45 else 2 + SGOLD_2S_TAIL.get(words[1], len(words))]
 	if cmd == 43 and words:
 		n = words[0] - 0x10000 if words[0] & 0x8000 else words[0]
 		return words[:abs(n) + 1]
@@ -555,10 +657,10 @@ def dsp_words(cmd, words):
 	return words[:DSP_LEN.get(cmd, len(words))]
 
 
-def read_trace(path, start=0.0, end=1e9):
+def read_trace(path, start=0.0, end=1e9, sgold=False):
 	"""PMIC writes and pipe 1/2 DSP commands of a `--trace-io DSP,PMIC --trace-time` log, in
 	order, as (time, event). A command is its pipe's words when COM_SET raises the pipe's bit
-	(dsp-boot.md fact 10), cut to the command's length."""
+	(dsp-boot.md fact 10), cut to the command's length, which is sgold's own for two of them."""
 	mem, out = {}, []
 	with open(path, errors='replace') as f:
 		for line in f:
@@ -582,7 +684,7 @@ def read_trace(path, start=0.0, end=1e9):
 						cmd = mem.get(base, 0)
 						words = [mem.get(i, 0) for i in range(base + 1, base + 28)]
 						if t >= start:
-							out.append((t, ('dsp', cmd, p, dsp_words(cmd, words))))
+							out.append((t, ('dsp', cmd, p, dsp_words(cmd, words, sgold))))
 	return out
 
 
@@ -618,21 +720,22 @@ def compare(sim_events, trace_events):
 
 # --- command line -----------------------------------------------------------------------------
 
-def parse_sel(items):
-	sel = [0] * 15
+def parse_sel(items, selectors=SELECTORS):
+	sel = [0] * (len(selectors) - 1)
+	index = {name.lower(): i for i, (name, _) in enumerate(selectors)}
 	for it in items or []:
 		k, _, v = it.partition('=')
-		i = SEL_INDEX.get(k.lower())
+		i = index.get(k.lower())
 		if i is None or i == 0:
 			raise SystemExit('unknown selector %s' % k)
-		names = [n.lower() for n in SELECTORS[i][1]]
+		names = [n.lower() for n in selectors[i][1]]
 		sel[i - 1] = int(v, 0) if v[:1].isdigit() else names.index(v.lower())
 	return sel
 
 
 def entry_word(s, name):
-	if name in ENTRIES:
-		return ENTRIES[name]
+	if name in s.entries:
+		return s.entries[name]
 	return int(name, 16)
 
 
@@ -666,18 +769,21 @@ def main(argv=None):
 		h = s.header
 		print('script at %#x (%#x), %d words, table %#x' % (s.offset, FLASH_BASE + s.offset,
 			s.length, s.table_offset))
-		print('version %#x hwid %#x/%#x build %#04x format %d.%d.%d.%d' % (h[0], h[1], h[2],
-			h[3], h[0x15], h[0x16], h[0x17], h[0x18]))
-		print('scaling 0: def %04X %04X min %04X %04X max %04X %04X' % tuple(h[4:10]))
-		print('scaling 1: def %04X %04X min %04X %04X max %04X %04X' % tuple(h[10:16]))
-		for k, v in ENTRIES.items():
+		if s.sgold:
+			print('for mobile type %d' % s.type)
+		else:
+			print('version %#x hwid %#x/%#x build %#04x format %d.%d.%d.%d' % (h[0], h[1], h[2],
+				h[3], h[0x15], h[0x16], h[0x17], h[0x18]))
+		print('scaling 0: def %04X %04X min %04X %04X max %04X %04X' % tuple(h[s.scaling:s.scaling + 6]))
+		print('scaling 1: def %04X %04X min %04X %04X max %04X %04X' % tuple(h[s.scaling + 6:s.scaling + 12]))
+		for k, v in s.entries.items():
 			print('entry %-4s word %#04x -> %04X' % (k, v, h[v]))
 	elif args.cmd == 'dis':
 		out = []
 		disassemble(s, s.w(entry_word(s, args.entry)), out)
 		print('\n'.join(out))
 	else:
-		sim = Sim(s, parse_sel(args.sel), trace=args.trace)
+		sim = Sim(s, parse_sel(args.sel, s.selectors), trace=args.trace)
 		for name in args.entry.split(','):
 			sim.note('entry', name)
 			ev = sim.run(entry_word(s, name))

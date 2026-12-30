@@ -1,87 +1,155 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Ogg Vorbis and AMR-WB in the "codecs" library package (DEC_LIBRARY, D131). The image registers
- * these stand-ins under the real backends' names; each stream opens the library from the apps
- * store and forwards to its backend, and the last stream's close closes it, so that the store
- * can write while neither plays. Without the package (or while the store writes) they decline
- * the stream: DEC_ERR_UNSUPPORTED.
+ * The decoders in the "codecs" package (D131): Ogg Vorbis and AMR-WB (DEC_LIBRARY), dr_flac and
+ * PacketVideo's in a library each (DEC_CODEC_LIBRARIES). The image registers stand-ins for the
+ * first three under the real backends' names; each stream opens the library from the apps store and
+ * forwards to its backend. PacketVideo's decoders are only called through arm_codecs.h. The last stream's close closes the library, so that its code
+ * leaves the RAM and the store can write. Without the package (or while the store writes) a stream
+ * is declined: DEC_ERR_UNSUPPORTED.
  */
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 
+#include "arm_codecs.h"
 #include "internal.h"
 
-#define LIBRARY "codecs"
+enum { LIB_AMR_WB, LIB_VORBIS, LIB_OLD_VORBIS, LIB_FLAC, LIB_AAC, LIB_MP3, LIBRARIES };
+enum { DRFLAC = 0, DRFLAC_FRAMES = 1 }; /* indices of names */
+#define NAMES 2
 
-enum { VORBIS, AMR_WB, COUNT };
-
-static const char *const names[COUNT] = {"dec_backend_vorbis", "dec_backend_amr_wb"};
+static struct library {
+	const char *name, *names[NAMES];
+	unsigned n, users;
+	void *addrs[NAMES];
+	const void *handle;
+} libraries[LIBRARIES] = {
+        [LIB_AMR_WB] = {.name = "codecs", .names = {"dec_backend_amr_wb"}, .n = 1},
+        [LIB_VORBIS] = {.name = "vorbisdec", .names = {"dec_backend_vorbis"}, .n = 1},
+        [LIB_OLD_VORBIS] = {.name = "codecs", .names = {"dec_backend_vorbis"}, .n = 1},
+#ifdef DEC_CODEC_LIBRARIES
+        [LIB_FLAC] = {.name = "flacdec", .names = {"dec_backend_flac", "dec_drflac_frames"}, .n = 2},
+        [LIB_AAC] = {.name = "aacdec", .names = {"dec_pvaac"}, .n = 1},
+        [LIB_MP3] = {.name = "mp3dec", .names = {"dec_pvmp3"}, .n = 1},
+#endif
+};
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static const struct dec_library_ops *ops;
-static const struct dec_backend *real[COUNT];
-static const void *handle;
-static unsigned users;
 
 struct proxy {
 	const struct dec_backend *b;
 	void *state;
+	unsigned library;
 };
 
 void dec_set_library_ops(const struct dec_library_ops *o) {
 	ops = o;
 }
 
-static const struct dec_backend *hold(unsigned which) {
-	const struct dec_backend *b = NULL;
+/* Export WHICH of the library, held until release(). */
+static int hold(unsigned library, unsigned which, void **addr) {
+	struct library *l = &libraries[library];
+	int ret = -ENOPKG;
 
 	pthread_mutex_lock(&lock);
-	if (!users && ops) {
-		void *addrs[COUNT];
-		if (ops->open(LIBRARY, names, COUNT, addrs, &handle) == 0) {
-			for (unsigned i = 0; i < COUNT; i++)
-				real[i] = addrs[i];
-			users = 1;
-		}
-	} else if (users)
-		users++;
-	if (users)
-		b = real[which];
+	if (l->users)
+		ret = 0;
+	else if (ops)
+		ret = ops->open(l->name, l->names, l->n, l->addrs, &l->handle);
+	if (!ret) {
+		l->users++;
+		*addr = l->addrs[which];
+	}
 	pthread_mutex_unlock(&lock);
-	return b;
+	return !ret ? DEC_OK : ret == -ENOMEM ? DEC_ERR_NOMEM : DEC_ERR_UNSUPPORTED;
 }
 
-static void release(void) {
+static void release(unsigned library) {
+	struct library *l = &libraries[library];
+
 	pthread_mutex_lock(&lock);
-	if (users && !--users)
-		ops->close(handle);
+	if (l->users && !--l->users)
+		ops->close(l->handle);
 	pthread_mutex_unlock(&lock);
 }
 
-static int proxy_open(unsigned which, void *state, const struct dec_reader *rd,
+#ifdef DEC_CODEC_LIBRARIES
+int dec_pvaac_open(const struct dec_pvaac **d) {
+	void *addr;
+	int ret = hold(LIB_AAC, 0, &addr);
+	if (ret == DEC_OK)
+		*d = addr;
+	return ret;
+}
+
+void dec_pvaac_close(void) {
+	release(LIB_AAC);
+}
+
+int dec_pvmp3_open(const struct dec_pvmp3 **d) {
+	void *addr;
+	int ret = hold(LIB_MP3, 0, &addr);
+	if (ret == DEC_OK)
+		*d = addr;
+	return ret;
+}
+
+void dec_pvmp3_close(void) {
+	release(LIB_MP3);
+}
+
+int dec_drflac_open(dec_drflac **d) {
+	void *addr;
+	int ret = hold(LIB_FLAC, DRFLAC_FRAMES, &addr);
+	if (ret == DEC_OK)
+		*d = (dec_drflac *)(uintptr_t)addr;
+	return ret;
+}
+
+void dec_drflac_close(void) {
+	release(LIB_FLAC);
+}
+#endif
+
+static int proxy_open(unsigned library, unsigned which, void *state, const struct dec_reader *rd,
         const struct dec_probe *p) {
 	struct proxy *x = state;
+	void *addr = NULL;
 
-	x->b = hold(which);
-	if (!x->b)
-		return DEC_ERR_UNSUPPORTED;
+	int held = hold(library, which, &addr);
+	/* Through codecs 1.3 the two file decoders shared a module. Only fall back on a
+	   lookup failure, never after the backend has started reading the stream. */
+	if (library == LIB_VORBIS && held == DEC_ERR_UNSUPPORTED) {
+		library = LIB_OLD_VORBIS;
+		held = hold(library, which, &addr);
+	}
+	if (held)
+		return held;
+	x->library = library;
+	x->b = addr;
 	x->state = calloc(1, x->b->state_size);
 	int r = x->state ? x->b->open(x->state, rd, p) : DEC_ERR_NOMEM;
 	if (r != DEC_OK) {
 		free(x->state);
-		release();
+		release(library);
 	}
 	return r;
 }
 
 static int vorbis_open(void *state, const struct dec_reader *rd, const struct dec_probe *p) {
-	return proxy_open(VORBIS, state, rd, p);
+	return proxy_open(LIB_VORBIS, 0, state, rd, p);
 }
 
 static int amr_wb_open(void *state, const struct dec_reader *rd, const struct dec_probe *p) {
-	return proxy_open(AMR_WB, state, rd, p);
+	return proxy_open(LIB_AMR_WB, 0, state, rd, p);
 }
+
+#ifdef DEC_CODEC_LIBRARIES
+static int flac_open(void *state, const struct dec_reader *rd, const struct dec_probe *p) {
+	return proxy_open(LIB_FLAC, DRFLAC, state, rd, p);
+}
+#endif
 
 static void proxy_info(void *state, struct dec_info *out) {
 	struct proxy *x = state;
@@ -102,7 +170,7 @@ static void proxy_close(void *state) {
 	struct proxy *x = state;
 	x->b->close(x->state);
 	free(x->state);
-	release();
+	release(x->library);
 }
 
 const struct dec_backend dec_backend_vorbis = {
@@ -128,3 +196,17 @@ const struct dec_backend dec_backend_amr_wb = {
         .seek = proxy_seek,
         .close = proxy_close,
 };
+
+#ifdef DEC_CODEC_LIBRARIES
+const struct dec_backend dec_backend_flac = {
+        .name = "dr_flac",
+        .format = TAGS_FMT_FLAC,
+        .rank = DEC_RANK_ARM,
+        .state_size = sizeof(struct proxy),
+        .open = flac_open,
+        .info = proxy_info,
+        .decode = proxy_decode,
+        .seek = proxy_seek,
+        .close = proxy_close,
+};
+#endif
