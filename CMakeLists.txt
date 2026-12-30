@@ -258,7 +258,8 @@ if(FW89_PACKAGED_APPS STREQUAL "default")
 	else()
 		set(FW89_PACKAGED)
 	endif()
-	if(NOT FW89_SGOLD_SHELL AND NOT (FW89_SGOLD_FULL AND FW89_RAMBOOT))
+	if(NOT FW89_SGOLD_SHELL AND NOT (FW89_SGOLD_FULL AND FW89_RAMBOOT) AND
+			EXISTS "${FW89_ROOT}/third_party/fw89-agave/fw89.json")
 		list(APPEND FW89_PACKAGED agave)
 	endif()
 	# Built but not preinstalled: the 8 MiB apps area has no room for them beside the others.
