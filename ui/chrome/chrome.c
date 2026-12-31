@@ -3,6 +3,7 @@
  * The chrome (doc/ui/README.md): status bar, header and softkey bar, as in the mockups' .sb,
  * .hd and .sk.
  */
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -607,16 +608,78 @@ void ui_statusbar_update(lv_obj_t *bar) {
 	stats_show();
 }
 
+
+static unsigned status_bg;
+
+static const struct fw89_setting statusbar_keys[] = {
+        {1, FW89_SETTING_INT, "icon_set", 0, 127, 0, NULL},
+        {2, FW89_SETTING_INT, "background", 0, 4, 0, NULL},
+        {3, FW89_SETTING_INT, "schema", 0, 1, 0, NULL},
+};
+static const struct fw89_settings_def statusbar_def = {
+        .name = "ui-statusbar", .version = 1, .keys = statusbar_keys, .count = 3};
+
+void ui_statusbar_settings_restore(void) {
+	status_bg = 0;
+	fw89_settings *st = fw89_settings_open(&statusbar_def);
+	if (!st)
+		return;
+	int bg = fw89_settings_get_int(st, 2);
+	if (bg >= 0 && bg < 5)
+		status_bg = (unsigned)bg;
+	fw89_settings_close(st);
+}
+
+unsigned fw89_statusbar_bg_count(void) {
+	return 5;
+}
+
+unsigned fw89_statusbar_bg_selected(void) {
+	return status_bg;
+}
+
+int fw89_statusbar_bg_select(unsigned index) {
+	if (index >= 5)
+		return -EINVAL;
+	int rc = 0;
+	fw89_settings *st = fw89_settings_open(&statusbar_def);
+	if (!st)
+		rc = -errno ? -errno : -EIO;
+	else {
+		rc = fw89_settings_set_int(st, 2, (int32_t)index);
+		fw89_settings_close(st);
+	}
+	if (!rc) {
+		status_bg = index;
+		ui_rebuild_all();
+	}
+	return rc;
+}
+
 lv_obj_t *ui_statusbar_create(fw89_screen *s) {
 	lv_obj_t *bar = ui_row(s->obj, UI_SPACE_XS);
 	lv_obj_set_size(bar, UI_SCREEN_W, UI_BAR_STATUS);
 	lv_obj_set_pos(bar, 0, 0);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
 	lv_obj_set_user_data(bar, s);
+	lv_opa_t alpha = LV_OPA_COVER;
+	bool grad = true;
+	switch (status_bg) {
+	case 0: alpha = s->wall ? LV_OPA_80 : LV_OPA_COVER; break;
+	case 1: alpha = LV_OPA_TRANSP; grad = false; break;
+	case 2: alpha = LV_OPA_60; break;
+	case 3: alpha = LV_OPA_COVER; break;
+	case 4: alpha = LV_OPA_COVER; grad = false; break;
+	}
 	const lv_image_dsc_t *theme_img = ui_theme_pack_image(UI_TP_STATUS);
-	if (theme_img) {
+	if (theme_img && status_bg != 1 && status_bg != 4) {
 		ui_set_bg(bar, UI_C_STATUSBAR_BACKGROUND, LV_OPA_TRANSP);
 		lv_obj_set_style_bg_image_src(bar, theme_img, 0);
+		lv_obj_set_style_bg_image_opa(bar, status_bg == 2 ? LV_OPA_60 : LV_OPA_COVER, 0);
+	} else {
+		ui_set_bg(bar, UI_C_STATUSBAR_BACKGROUND, alpha);
+		if (grad)
+			ui_panel_gradient(bar);
 	}
 	ui_statusbar_update(bar);
 	return bar;

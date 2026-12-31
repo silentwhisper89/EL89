@@ -107,11 +107,6 @@ void ui_screen_build(fw89_screen *s) {
 	if (wallpaper)
 		lv_image_set_src(lv_image_create(s->obj), wallpaper);
 	s->status = has_status(s) ? ui_statusbar_create(s) : NULL;
-	if (s->status && !ui_theme_plain() && !ui_theme_pack_image(UI_TP_STATUS)) {
-		/* The wallpaper shows through it. */
-		lv_opa_t opa = ui_color_opa(UI_C_STATUSBAR_BACKGROUND);
-		ui_set_bg(s->status, UI_C_STATUSBAR_BACKGROUND, s->wall ? (lv_opa_t)(opa * 4 / 5) : opa);
-	}
 	s->counter = NULL;
 	s->header = s->title && !s->full
 	                    ? ui_header_create(s->obj, s->title, s->title_data, s->pill, &s->counter)

@@ -35,6 +35,7 @@ void ui_core_init(void) {
 	ui_style_restore();
 	ui_font_restore();
 	ui_animations_restore();
+	ui_statusbar_settings_restore();
 	ui_set_bg(root, UI_C_BG, LV_OPA_COVER);
 	ui_sdk_status_events();
 	ui_appmgr_init();

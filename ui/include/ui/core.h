@@ -103,6 +103,8 @@ const lv_font_t *ui_font(enum ui_type t);
 void ui_style_restore(void);
 void ui_font_restore(void);
 void ui_animations_restore(void);
+void ui_statusbar_settings_restore(void);
+bool ui_panel_gradient(lv_obj_t *obj);
 bool ui_animations_on(void);
 const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback);
 int32_t ui_line(enum ui_type t);

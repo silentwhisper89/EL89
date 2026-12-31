@@ -728,10 +728,61 @@ static void appearance_activate(fw89_screen *s, unsigned row) {
 static const struct fw89_screen_def appearance_def = {
         .id = "appearance", .build = appearance_build, .activate = appearance_activate};
 
-enum { BAR_CPU, BAR_RAM, BAR_PERCENT, BAR_COUNT };
+
+static const char *const status_bg_keys[] = {
+        "settings.statusbar_bg_auto", "settings.statusbar_bg_transparent",
+        "settings.statusbar_bg_translucent", "settings.statusbar_bg_gradient",
+        "settings.statusbar_bg_solid"};
+
+static void status_bg_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	radio(r, fw89_tr(status_bg_keys[i]), fw89_statusbar_bg_selected() == i);
+}
+
+static void status_bg_activate(fw89_screen *s, unsigned row) {
+	(void)s;
+	if (fw89_statusbar_bg_select(row))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void status_bg_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.statusbar_bg"));
+	fw89_list(s, 5, FW89_ROW_SINGLE, status_bg_row, fw89_statusbar_bg_selected());
+	back_softkeys(s, true);
+}
+
+static const struct fw89_screen_def status_bg_def = {
+        .id = "statusbar-bg", .build = status_bg_build, .activate = status_bg_activate};
+
+static const char *status_icon_pack_name(void) {
+	const char *id = fw89_icon_pack_selected(FW89_ICONS_STATUS);
+	for (unsigned i = 0; id[0] && i < fw89_icon_pack_count(FW89_ICONS_STATUS); i++)
+		if (!strcmp(fw89_icon_pack_id(FW89_ICONS_STATUS, i), id))
+			return fw89_icon_pack_name(FW89_ICONS_STATUS, i);
+	return "FW89";
+}
+
+enum { BAR_ICONS, BAR_BG, BAR_CPU, BAR_RAM, BAR_PERCENT, BAR_COUNT };
 
 static void status_bar_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
+	if (i == BAR_ICONS) {
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_DEVICE_MOBILE;
+		r->label = fw89_tr("settings.statusbar_icons");
+		r->sub = status_icon_pack_name();
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == BAR_BG) {
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_CIRCLE;
+		r->label = fw89_tr("settings.statusbar_bg");
+		unsigned mode = fw89_statusbar_bg_selected();
+		r->sub = fw89_tr(status_bg_keys[mode < 5 ? mode : 0]);
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
 	if (i == BAR_CPU)
 		toggle(r, "settings.cpu_widget", st_get(FW89_SYS_CPU_WIDGET));
 	else if (i == BAR_RAM)
@@ -754,6 +805,14 @@ static void status_bar_build(fw89_screen *s) {
 static void status_bar_activate(fw89_screen *s, unsigned row) {
 	if (row == BAR_PERCENT) {
 		fw89_screen_push(fw89_screen_app(s), &percent_def, NULL);
+		return;
+	}
+	if (row == BAR_ICONS) {
+		icon_packs_group_push(fw89_screen_app(s), FW89_ICONS_STATUS);
+		return;
+	}
+	if (row == BAR_BG) {
+		fw89_screen_push(fw89_screen_app(s), &status_bg_def, NULL);
 		return;
 	}
 	int id = row == BAR_CPU ? FW89_SYS_CPU_WIDGET : FW89_SYS_RAM_WIDGET;
