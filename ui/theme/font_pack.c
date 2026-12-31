@@ -15,7 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <fw89/font.h>
+#include <fw89/system/legacy_fonts.h>
 
 #include "ui/core.h"
 #include "ui/font_pack.h"
@@ -254,10 +254,10 @@ int ui_font_pack_install(const char *path) {
 	return rc;
 }
 
-int fw89_font_pack_install(const char *path) {
+int el89_legacy_font_pack_install(const char *path) {
 	return ui_font_pack_install(path);
 }
 
-bool fw89_font_available(unsigned family) {
+bool el89_legacy_font_available(unsigned family) {
 	return ui_font_family_available(family);
 }

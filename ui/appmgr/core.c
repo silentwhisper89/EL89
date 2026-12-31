@@ -33,6 +33,8 @@ void ui_core_init(void) {
 	lv_obj_remove_style_all(root);
 	lv_obj_set_scrollable(root, false);
 	ui_style_restore();
+	ui_font_restore();
+	ui_animations_restore();
 	ui_set_bg(root, UI_C_BG, LV_OPA_COVER);
 	ui_sdk_status_events();
 	ui_appmgr_init();

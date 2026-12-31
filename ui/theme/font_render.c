@@ -11,10 +11,6 @@
 #include <limits.h>
 #include <stdlib.h>
 
-#ifndef FT_CONFIG_OPTION_SUBPIXEL_RENDERING
-#error "7cmOS requires the Ubuntu FreeType subpixel rendering option"
-#endif
-
 struct ui_raster {
 	FT_Library library;
 	FT_Face face;

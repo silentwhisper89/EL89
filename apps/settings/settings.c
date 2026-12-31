@@ -12,6 +12,7 @@
 #include <fw89/system/idle.h>
 #include <fw89/system/store.h>
 #include <fw89/system/style.h>
+#include <fw89/system/legacy_fonts.h>
 #include <fw89/system/target.h>
 #include <fw89/t9.h>
 
@@ -415,7 +416,210 @@ static void selector_style_build(fw89_screen *s) {
 static const struct fw89_screen_def selector_style_def = {
         .id = "selector-style", .build = selector_style_build, .activate = selector_style_activate};
 
-enum { A_THEME, A_ICONS, A_FONTS, A_STYLE, A_WALLPAPER, A_STATUS, A_WIDGETS, A_GRID, A_SWITCHER, A_COUNT };
+
+/* --- Old .el89font family picker and Typography page --------------------------------------- */
+
+static bool legacy_font_install_done(fw89_screen *s, const char *path, void *ctx) {
+	(void)s;
+	if (el89_legacy_font_pack_install(path)) {
+		fw89_toast(fw89_tr("settings.font_bad"), FW89_ICON_WARNING);
+		return false;
+	}
+	fw89_toast(fw89_tr("settings.font_installed"), FW89_ICON_CHECK_CIRCLE);
+	if (ctx)
+		fw89_screen_rebuild(ctx);
+	return true;
+}
+
+static void legacy_font_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	if (i == FW89_FONT_COUNT) {
+		static char count[16];
+		unsigned have = 0;
+		for (unsigned f = 1; f < FW89_FONT_COUNT; f++)
+			if (el89_legacy_font_available(f))
+				have++;
+		snprintf(count, sizeof(count), "%u/%u", have, (unsigned)(FW89_FONT_COUNT - 1));
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_FILE;
+		r->label = fw89_tr("settings.font_install");
+		r->sub = count;
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	radio(r, el89_legacy_font_name(i), i == el89_legacy_font_selected());
+}
+
+static void legacy_font_activate(fw89_screen *s, unsigned row) {
+	if (row == FW89_FONT_COUNT) {
+		struct fw89_folder_pick pick = {
+		        .title = fw89_tr("settings.font_install"),
+		        .start = "/card",
+		        .done = legacy_font_install_done,
+		};
+		fw89_file_pick(fw89_screen_app(s), &pick, s);
+		return;
+	}
+	if (el89_legacy_font_set(row))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void legacy_font_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.font"));
+	fw89_list(s, FW89_FONT_COUNT + 1, -1, legacy_font_row, el89_legacy_font_selected());
+	back_softkeys(s, false);
+}
+
+static const struct fw89_screen_def legacy_font_def = {
+        .id = "legacy-font", .build = legacy_font_build, .activate = legacy_font_activate};
+
+enum {
+	TYP_FONT,
+	TYP_TEXT_SIZE,
+	TYP_TITLE_FONT,
+	TYP_CLOCK_FONT,
+	TYP_ANIMATIONS,
+	TYP_SMOOTHING,
+	TYP_HINTING,
+	TYP_COUNT
+};
+
+static const char *const typ_size_keys[] = {
+        "settings.size_small", "settings.size_normal", "settings.size_large"};
+static const char *const typ_smooth_keys[] = {"settings.smooth_gray", "settings.smooth_mono"};
+static const char *const typ_hint_keys[] = {
+        "settings.hint_off", "settings.hint_light", "settings.hint_normal", "settings.hint_full"};
+static const char *typ_size_choices[3];
+static const char *typ_smooth_choices[2];
+static const char *typ_hint_choices[4];
+static const char *typ_family_choices[FW89_FONT_COUNT];
+
+static void typ_families_fill(void) {
+	typ_family_choices[0] = fw89_tr("settings.inherit_font");
+	for (unsigned i = 1; i < FW89_FONT_COUNT; i++)
+		typ_family_choices[i] = el89_legacy_font_name(i);
+}
+
+static void typ_size_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && el89_legacy_font_text_size_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typ_title_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && el89_legacy_font_title_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typ_clock_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && el89_legacy_font_clock_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typ_smooth_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && el89_legacy_font_smoothing_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typ_hint_chosen(fw89_screen *s, int index) {
+	(void)s;
+	if (index >= 0 && el89_legacy_font_hinting_set((unsigned)index))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void typography_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	r->kind = FW89_ROW_DOUBLE;
+	r->tail = FW89_TAIL_NEXT;
+	if (i == TYP_FONT) {
+		r->icon = FW89_ICON_FILE_TEXT;
+		r->label = fw89_tr("settings.font");
+		r->sub = el89_legacy_font_name(el89_legacy_font_selected());
+	} else if (i == TYP_TEXT_SIZE) {
+		r->icon = FW89_ICON_FILE_TEXT;
+		r->label = fw89_tr("settings.text_size");
+		r->sub = fw89_tr(typ_size_keys[el89_legacy_font_text_size() < 3
+		                                     ? el89_legacy_font_text_size()
+		                                     : 1]);
+	} else if (i == TYP_TITLE_FONT) {
+		unsigned family = el89_legacy_font_title_selected();
+		r->icon = FW89_ICON_LIST;
+		r->label = fw89_tr("settings.font_title");
+		r->sub = family ? el89_legacy_font_name(family) : fw89_tr("settings.inherit_font");
+	} else if (i == TYP_CLOCK_FONT) {
+		unsigned family = el89_legacy_font_clock_selected();
+		r->icon = FW89_ICON_CLOCK;
+		r->label = fw89_tr("settings.font_clock");
+		r->sub = family ? el89_legacy_font_name(family) : fw89_tr("settings.inherit_font");
+	} else if (i == TYP_ANIMATIONS) {
+		r->kind = FW89_ROW_SINGLE;
+		r->icon = FW89_ICON_PLAY;
+		r->label = fw89_tr("settings.animations");
+		r->tail = FW89_TAIL_TOGGLE;
+		r->on = fw89_animations_enabled();
+	} else if (i == TYP_SMOOTHING) {
+		unsigned mode = el89_legacy_font_smoothing_selected();
+		r->icon = FW89_ICON_CIRCLE_NOTCH;
+		r->label = fw89_tr("settings.smoothing");
+		r->sub = fw89_tr(typ_smooth_keys[mode < 2 ? mode : 0]);
+	} else if (i == TYP_HINTING) {
+		unsigned level = el89_legacy_font_hinting_selected();
+		r->icon = FW89_ICON_EQUALIZER;
+		r->label = fw89_tr("settings.hinting");
+		r->sub = fw89_tr(typ_hint_keys[level < 4 ? level : 0]);
+	}
+}
+
+static void typography_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.typography"));
+	fw89_list(s, TYP_COUNT, -1, typography_row, 0);
+	back_softkeys(s, false);
+}
+
+static void typography_activate(fw89_screen *s, unsigned row) {
+	if (row == TYP_FONT) {
+		fw89_screen_push(fw89_screen_app(s), &legacy_font_def, NULL);
+	} else if (row == TYP_TEXT_SIZE) {
+		for (unsigned i = 0; i < 3; i++)
+			typ_size_choices[i] = fw89_tr(typ_size_keys[i]);
+		fw89_sheet(s, fw89_tr("settings.text_size"), typ_size_choices, 3,
+		        el89_legacy_font_text_size() < 3 ? el89_legacy_font_text_size() : 1,
+		        typ_size_chosen);
+	} else if (row == TYP_TITLE_FONT) {
+		typ_families_fill();
+		unsigned family = el89_legacy_font_title_selected();
+		fw89_sheet(s, fw89_tr("settings.font_title"), typ_family_choices, FW89_FONT_COUNT,
+		        family < FW89_FONT_COUNT ? family : 0, typ_title_chosen);
+	} else if (row == TYP_CLOCK_FONT) {
+		typ_families_fill();
+		unsigned family = el89_legacy_font_clock_selected();
+		fw89_sheet(s, fw89_tr("settings.font_clock"), typ_family_choices, FW89_FONT_COUNT,
+		        family < FW89_FONT_COUNT ? family : 0, typ_clock_chosen);
+	} else if (row == TYP_ANIMATIONS) {
+		if (fw89_animations_set(!fw89_animations_enabled()))
+			fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+	} else if (row == TYP_SMOOTHING) {
+		for (unsigned i = 0; i < 2; i++)
+			typ_smooth_choices[i] = fw89_tr(typ_smooth_keys[i]);
+		unsigned mode = el89_legacy_font_smoothing_selected();
+		fw89_sheet(s, fw89_tr("settings.smoothing"), typ_smooth_choices, 2,
+		        mode < 2 ? mode : 0, typ_smooth_chosen);
+	} else if (row == TYP_HINTING) {
+		for (unsigned i = 0; i < 4; i++)
+			typ_hint_choices[i] = fw89_tr(typ_hint_keys[i]);
+		unsigned level = el89_legacy_font_hinting_selected();
+		fw89_sheet(s, fw89_tr("settings.hinting"), typ_hint_choices, 4,
+		        level < 4 ? level : 0, typ_hint_chosen);
+	}
+}
+
+static const struct fw89_screen_def typography_def = {
+        .id = "typography", .build = typography_build, .activate = typography_activate};
+
+enum { A_THEME, A_ICONS, A_FONTS, A_TYPOGRAPHY, A_STYLE, A_WALLPAPER, A_STATUS, A_WIDGETS, A_GRID, A_SWITCHER, A_COUNT };
 
 static void appearance_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
@@ -439,6 +643,14 @@ static void appearance_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		r->kind = FW89_ROW_SINGLE;
 		r->icon = FW89_ICON_FILE_TEXT;
 		r->label = fw89_tr("fonts.title");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == A_TYPOGRAPHY) {
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_FILE_TEXT;
+		r->label = fw89_tr("settings.typography");
+		r->sub = el89_legacy_font_name(el89_legacy_font_selected());
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -495,6 +707,8 @@ static void appearance_activate(fw89_screen *s, unsigned row) {
 		icon_packs_push(app);
 	else if (row == A_FONTS)
 		fonts_push(app);
+	else if (row == A_TYPOGRAPHY)
+		fw89_screen_push(app, &typography_def, NULL);
 	else if (row == A_STYLE)
 		fw89_screen_push(app, &selector_style_def, NULL);
 	else if (row == A_WALLPAPER) {

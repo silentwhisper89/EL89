@@ -109,7 +109,12 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/theme/store.c
 	${FW89_UI_DIR}/theme/theme.c
 	${FW89_UI_DIR}/theme/theme_pack.c
+	${FW89_UI_DIR}/theme/animations.c
 	${FW89_UI_DIR}/theme/fonts.c
+	${FW89_UI_DIR}/theme/font_pack.c
+	${FW89_UI_DIR}/theme/font_lvgl.c
+	${FW89_UI_DIR}/theme/font_render.c
+	${FW89_UI_DIR}/theme/typeface.c
 	${FW89_UI_DIR}/theme/surface_text.c
 	${FW89_UI_DIR}/widgets/editor.c
 	${FW89_UI_DIR}/widgets/list.c

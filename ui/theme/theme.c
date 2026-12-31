@@ -388,7 +388,7 @@ lv_obj_t *ui_col(lv_obj_t *parent, int32_t gap) {
 }
 
 void ui_label_data(lv_obj_t *label, bool focused) {
-	if (!focused || ui_test.noanim) {
+	if (!focused || !ui_animations_on()) {
 		lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
 		ui_marquee(label, false);
 		return;

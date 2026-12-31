@@ -101,6 +101,10 @@ void ui_fonts_start(void);
 const lv_font_t *ui_font(enum ui_type t);
 /* The old selector style setting (ui-style/relief), restored at UI start. */
 void ui_style_restore(void);
+void ui_font_restore(void);
+void ui_animations_restore(void);
+bool ui_animations_on(void);
+const lv_font_t *ui_typeface(enum ui_type role, const lv_font_t *fallback);
 int32_t ui_line(enum ui_type t);
 const lv_font_t *ui_icon_font(enum ui_icon_size size);
 int32_t ui_icon_px(enum ui_icon_size size);

@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <fw89/font.h>
+#include <fw89/system/legacy_fonts.h>
 #include <fw89/settings.h>
 #include <include/lvgl/font/lv_tiny_ttf.h>
 
@@ -299,11 +299,11 @@ static int font_store(uint16_t id, int32_t value) {
 	return rc;
 }
 
-unsigned fw89_font_selected(void) {
+unsigned el89_legacy_font_selected(void) {
 	return font_family;
 }
 
-int fw89_font_set(unsigned family) {
+int el89_legacy_font_set(unsigned family) {
 	if (family >= FW89_FONT_COUNT)
 		return -EINVAL;
 	font_family = family;
@@ -312,11 +312,11 @@ int fw89_font_set(unsigned family) {
 	return rc;
 }
 
-unsigned fw89_font_title_selected(void) {
+unsigned el89_legacy_font_title_selected(void) {
 	return title_family;
 }
 
-int fw89_font_title_set(unsigned family) {
+int el89_legacy_font_title_set(unsigned family) {
 	if (family >= FW89_FONT_COUNT)
 		return -EINVAL;
 	title_family = family;
@@ -325,11 +325,11 @@ int fw89_font_title_set(unsigned family) {
 	return rc;
 }
 
-unsigned fw89_font_clock_selected(void) {
+unsigned el89_legacy_font_clock_selected(void) {
 	return clock_family;
 }
 
-int fw89_font_clock_set(unsigned family) {
+int el89_legacy_font_clock_set(unsigned family) {
 	if (family >= FW89_FONT_COUNT)
 		return -EINVAL;
 	clock_family = family;
@@ -338,11 +338,11 @@ int fw89_font_clock_set(unsigned family) {
 	return rc;
 }
 
-unsigned fw89_font_text_size(void) {
+unsigned el89_legacy_font_text_size(void) {
 	return text_size;
 }
 
-int fw89_font_text_size_set(unsigned size) {
+int el89_legacy_font_text_size_set(unsigned size) {
 	if (size >= FW89_FONT_TEXT_SIZE_COUNT)
 		return -EINVAL;
 	text_size = size;
@@ -351,11 +351,11 @@ int fw89_font_text_size_set(unsigned size) {
 	return rc;
 }
 
-unsigned fw89_font_smoothing_selected(void) {
+unsigned el89_legacy_font_smoothing_selected(void) {
 	return font_smoothing;
 }
 
-int fw89_font_smoothing_set(unsigned mode) {
+int el89_legacy_font_smoothing_set(unsigned mode) {
 	if (mode >= FW89_FONT_SMOOTH_COUNT)
 		return -EINVAL;
 	font_smoothing = mode;
@@ -364,11 +364,11 @@ int fw89_font_smoothing_set(unsigned mode) {
 	return rc;
 }
 
-unsigned fw89_font_hinting_selected(void) {
+unsigned el89_legacy_font_hinting_selected(void) {
 	return font_hinting;
 }
 
-int fw89_font_hinting_set(unsigned level) {
+int el89_legacy_font_hinting_set(unsigned level) {
 	if (level >= FW89_FONT_HINT_COUNT)
 		return -EINVAL;
 	font_hinting = level;
@@ -377,7 +377,7 @@ int fw89_font_hinting_set(unsigned level) {
 	return rc;
 }
 
-const char *fw89_font_name(unsigned family) {
+const char *el89_legacy_font_name(unsigned family) {
 	static const char *const labels[FW89_FONT_COUNT] = {
 	        "settings.font_default",
 	        "settings.font_roboto",

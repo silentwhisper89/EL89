@@ -472,7 +472,7 @@ static void build_lock(void) {
 	lv_obj_set_size(fill, 0, UI_PROGRESS);
 	lv_obj_set_style_radius(fill, 2, 0);
 	ui_set_bg(fill, UI_C_PROGRESS_FILL, LV_OPA_COVER);
-	if (L.lock_card == UI_LOCK_CARD_HOLDING && !ui_test.noanim) {
+	if (L.lock_card == UI_LOCK_CARD_HOLDING && ui_animations_on()) {
 		lv_obj_update_layout(bar);
 		lv_anim_t a;
 		lv_anim_init(&a);
@@ -767,7 +767,7 @@ static void build_charging(lv_obj_t *o) {
 	L.chg_state = centred(o, UI_T_CAPTION, CHG_TEXT2, "", y + head + UI_SPACE_S);
 	charging_update();
 	L.chg_pulse = false;
-	charge_pulse(!ui_test.noanim && !ui_power.dark);
+	charge_pulse(ui_animations_on() && !ui_power.dark);
 
 	lv_obj_t *hint = ui_row(o, UI_SPACE_XS);
 	lv_obj_t *parts[] = {
@@ -1570,7 +1570,7 @@ uint32_t ui_layer_tick(void) {
 		}
 	}
 	if (L.modal == UI_SYS_CHARGING)
-		charge_pulse(!ui_test.noanim && !ui_power.dark);
+		charge_pulse(ui_animations_on() && !ui_power.dark);
 	if (L.modal == UI_SYS_CHARGE_DIAG && expired(L.modal_next)) {
 		L.modal_next = ui_ms() + DIAG_REFRESH_MS;
 		charge_diag_update();

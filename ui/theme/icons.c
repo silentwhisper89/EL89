@@ -1021,7 +1021,7 @@ static void frames_done(lv_anim_t *anim) {
 void ui_app_icon_play(lv_obj_t *obj, const char *app) {
 	struct art *a = art_of(obj);
 	char key[APP_KEY_LEN], second[APP_KEY_LEN];
-	if (!a || !a->im || ui_test.noanim || a->shown)
+	if (!a || !a->im || !ui_animations_on() || a->shown)
 		return;
 	if (fw89_target_is(app, FW89_TARGET_JAVA)) {
 		if (!a->im->pack)
@@ -1236,7 +1236,7 @@ void ui_icon_preview_follow(fw89_screen *s) {
 	preview_cancel(p);
 	snprintf(p->next.id, sizeof(p->next.id), "%s", id);
 	p->next.serial = list_serial;
-	if (!ui_test.noanim)
+	if (ui_animations_on())
 		p->timer = lv_timer_create(preview_step, PREVIEW_DELAY_MS, p);
 	if (p->timer)
 		return;
