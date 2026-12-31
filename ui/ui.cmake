@@ -58,6 +58,10 @@ endif()
 
 set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/appmgr/appmgr.c
+	${FW89_UI_DIR}/appmgr/launcher.c
+	${FW89_UI_DIR}/appmgr/launcher_model.c
+	${FW89_UI_DIR}/appmgr/launcher_store.c
+	${FW89_UI_DIR}/appmgr/launcher_art.c
 	${FW89_UI_DIR}/appmgr/call.c
 	${FW89_UI_DIR}/appmgr/lock.c
 	${FW89_UI_DIR}/sdk/call_log.c

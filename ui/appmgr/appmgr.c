@@ -51,6 +51,7 @@
 #include "module.h"
 #include "sdk_port.h"
 #include "switcher.h"
+#include "launcher.h"
 #include <platform/board.h>
 #include <platform/paths.h>
 
@@ -1508,6 +1509,7 @@ static bool home_key(fw89_screen *s, const struct fw89_key *k) {
 		case FW89_ROLE_CENTER:
 			other_open = false;
 			moving = -1;
+			ui_launcher_enter();
 			menu_open = true;
 			show_front();
 			return true;
@@ -1844,6 +1846,8 @@ static void refresh_other(fw89_screen *s) {
 static void menu_activate(fw89_screen *s, unsigned row);
 
 static bool menu_key(fw89_screen *s, const struct fw89_key *k) {
+	if (!other_open)
+		return ui_launcher_key(s, k);
 	bool press = k->type == FW89_KEY_PRESS;
 	if (!press && k->type != FW89_KEY_REPEAT)
 		return false;
@@ -1940,6 +1944,10 @@ static bool menu_key(fw89_screen *s, const struct fw89_key *k) {
 }
 
 static void menu_build(fw89_screen *s) {
+	if (!other_open) {
+		ui_launcher_build(s);
+		return;
+	}
 	int32_t small = UI_SQUARE;
 	fw89_sys_get(FW89_SYS_MENU_3X3, &small);
 	grid_small = small;
@@ -3390,4 +3398,58 @@ void ui_bench(void) {
 	printf("ui-bench: heap %lu bytes, used %lu, max used %lu, frag %u %%\n",
 	        (unsigned long)mon.total_size, (unsigned long)(mon.total_size - mon.free_size),
 	        (unsigned long)mon.max_used, mon.frag_pct);
+}
+
+
+/* --- 7cmOS launcher backend --------------------------------------------------------------- */
+
+static const char *launcher_alias(const char *id) {
+	if (!strcmp(id, "sms"))
+		return "messages";
+	if (!strcmp(id, "world-time"))
+		return "world_time";
+	if (!strcmp(id, "date-calc"))
+		return "date_calc";
+	if (!strcmp(id, "sim-services"))
+		return "simmenu";
+	return id;
+}
+
+const struct fw89_app_def *ui_launcher_app(const char *id, bool *running) {
+	struct fw89_app *app = app_by_id(launcher_alias(id));
+	if (running)
+		*running = app && app->running;
+	return app ? app->def : NULL;
+}
+
+const struct fw89_app_def *ui_launcher_registered(unsigned index) {
+	for (unsigned i = 0; i < napps; i++)
+		if (apps[i].def && index-- == 0)
+			return apps[i].def;
+	return NULL;
+}
+
+int ui_launcher_start(const char *id, const char *route) {
+	if (!strcmp(id, "settings") && route) {
+		if (!strcmp(route, "display"))
+			route = "page:display";
+		else if (!strcmp(route, "bluetooth"))
+			route = "page:bluetooth";
+	}
+	struct fw89_app *app = app_by_id(launcher_alias(id));
+	if (!app)
+		return -ENOENT;
+	int rc = user_open(app);
+	if (!rc && route && app->def->open)
+		app->def->open(app, route);
+	return rc;
+}
+
+void ui_launcher_switcher(void) {
+	sw_open_now();
+}
+
+int ui_launcher_session(const struct fw89_app_def *def) {
+	(void)def;
+	return -ENOSYS;
 }

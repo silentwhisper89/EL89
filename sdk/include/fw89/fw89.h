@@ -19,6 +19,7 @@
 #include <fw89/icons.h>
 #include <fw89/input.h>
 #include <fw89/java.h>
+#include <fw89/launcher.h>
 #include <fw89/media.h>
 #include <fw89/picture.h>
 #include <fw89/program.h>

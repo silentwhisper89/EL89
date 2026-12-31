@@ -2,10 +2,9 @@
 #include "launcher.h"
 #include "launcher_art.h"
 #include "launcher_store.h"
-#include "ui/icon_packages.h"
 
 #include <fw89/audio.h>
-#include <fw89/launcher.h>
+#include <fw89/system/icon_packs.h>
 #include <fw89/media.h>
 #include <fw89/settings.h>
 #include <fw89/sms.h>
@@ -78,23 +77,13 @@ static bool save_pref(unsigned id, int value) {
 	        ? fw89_settings_set_bool(prefs, id, value) : fw89_settings_set_int(prefs, id, value));
 }
 
-static void menu_pack_choice(char id[64]) {
-	bool legacy = pref(PREF_ART);
-	if (!prefs || !fw89_settings_get_str(prefs, PREF_MENU_PACK, id, 64)) {
-		strcpy(id, legacy ? "builtin.s40v3.menu" : "inherit");
-		return;
-	}
-	if (strcmp(id, "inherit") && !ui_icon_pack_exists(FW89_APP_ICONS, id))
-		strcpy(id, "inherit");
-}
-
 static const char *menu_pack(char id[64]) {
-	menu_pack_choice(id);
-	return !strcmp(id, "inherit") ? ui_icon_selection(FW89_APP_ICONS) : id;
+	snprintf(id, 64, "%s", fw89_icon_pack_selected(FW89_ICONS_APPS));
+	return id;
 }
 
 static bool motion_enabled(void) {
-	return pref(PREF_ANIMATE) && ui_animations_on() && !ui_power.dark;
+	return pref(PREF_ANIMATE) && !ui_power.dark;
 }
 
 static enum launcher_view view(void) {
@@ -228,6 +217,7 @@ void ui_launcher_build(fw89_screen *s) {
 	title(s, mode);
 	fw89_softkeys(s, ui_tr("ui.options"), FW89_ICON_CHECK, ui_tr(menu.moving ? "ui.cancel" : "ui.back"));
 	s->body = UI_BODY_CUSTOM;
+	s->custom = ui_launcher_body;
 }
 
 static bool playing(void) {
@@ -311,13 +301,21 @@ static const char *description(const struct launcher_node *node, char *out, size
 
 /* Keep the resting tile and preview aligned with ui_port_cursor's tile style. */
 static void tile_background(lv_obj_t *box, bool classic, bool selected) {
-	ui_set_bg(box, classic ? UI_C_MENU_SELECTION_BACKGROUND : UI_C_ACCENT_PRIMARY,
-	        selected ? LV_OPA_COVER : LV_OPA_TRANSP);
-	lv_obj_set_style_radius(box, UI_RADIUS_M, 0);
 	if (classic) {
+		lv_color_t base = ui_color(UI_C_ACCENT_SOFT);
+		ui_set_bg(box, UI_C_ACCENT_SOFT, selected ? LV_OPA_COVER : LV_OPA_TRANSP);
+		if (selected) {
+			lv_obj_set_style_bg_color(box, lv_color_mix(lv_color_white(), base, 24), 0);
+			lv_obj_set_style_bg_grad_color(box, lv_color_mix(lv_color_black(), base, 67), 0);
+			lv_obj_set_style_bg_grad_dir(box, LV_GRAD_DIR_VER, 0);
+		}
+		lv_obj_set_style_radius(box, UI_RADIUS_M, 0);
 		lv_obj_set_style_border_width(box, selected ? 1 : 0, 0);
 		lv_obj_set_style_border_color(box, ui_color(UI_C_MENU_SELECTION_BORDER), 0);
+		return;
 	}
+	ui_set_bg(box, UI_C_ACCENT_PRIMARY, selected ? LV_OPA_COVER : LV_OPA_TRANSP);
+	lv_obj_set_style_radius(box, UI_RADIUS_M, 0);
 }
 
 static void paint_tile(
@@ -397,7 +395,7 @@ static lv_obj_t *plain_tile(
 static void slide(fw89_screen *s, enum launcher_view mode, unsigned old, unsigned first,
         enum fw89_role role) {
 #ifdef SEVENCMOS_SYSTEM
-	if (!motion_enabled() || !ui_animations_on())
+	if (!motion_enabled())
 		return;
 	int top = ui_body_top(s), bottom = top + ui_body_height(s);
 	int delta = (int)menu.first - (int)first;
@@ -858,78 +856,48 @@ static const char *choice_name(unsigned id, unsigned choice) {
 	return node_title(&root[choice]);
 }
 
-static bool pack_at(unsigned row, struct fw89_icon_theme *pack) {
-	if (row)
-		return fw89_icon_theme_at(FW89_APP_ICONS, row - 1, pack);
-	*pack = (struct fw89_icon_theme){0};
-	strcpy(pack->id, "inherit");
-	snprintf(pack->name, sizeof(pack->name), "%s", ui_tr("launcher.icon_pack_apps"));
-	return true;
-}
-
-static bool pack_import_done(fw89_screen *s, const char *path, void *ctx) {
-	(void)ctx;
-	if (fw89_icon_theme_install(FW89_APP_ICONS, path)) {
-		fw89_toast(ui_tr("settings.iconpack_bad"), FW89_ICON_WARNING);
-		return false;
+static bool pack_at(unsigned row, struct fw89_icon_pack_info *pack) {
+	if (row == 0) {
+		memset(pack, 0, sizeof(*pack));
+		strcpy(pack->id, "");
+		strcpy(pack->name, "FW89 icons");
+		return true;
 	}
-	fw89_toast(ui_tr("settings.iconpack_installed"), FW89_ICON_CHECK_CIRCLE);
-	if (s)
-		fw89_screen_rebuild(s);
-	return true;
+	const char *id = fw89_icon_pack_id(FW89_ICONS_APPS, row - 1);
+	return id && !fw89_icon_pack_info(id, pack);
 }
 
 static void pack_row(fw89_screen *s, unsigned index, struct fw89_row *r) {
 	(void)s;
-	static struct fw89_icon_theme pack;
-	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
-	if (index == count + 1) {
-		r->kind = FW89_ROW_SINGLE;
-		r->icon = FW89_ICON_FILE;
-		r->label = ui_tr("settings.iconpack_install");
-		r->tail = FW89_TAIL_NEXT;
+	struct fw89_icon_pack_info pack;
+	if (!pack_at(index, &pack))
 		return;
-	}
-	if (pack_at(index, &pack)) {
-		char id[64];
-		menu_pack_choice(id);
-		r->label = pack.name;
-		r->tail = FW89_TAIL_RADIO;
-		r->on = !strcmp(id, pack.id);
-	}
+	r->label = index ? fw89_icon_pack_name(FW89_ICONS_APPS, index - 1) :
+	                   ui_tr("launcher.icon_pack_own");
+	r->tail = FW89_TAIL_RADIO;
+	r->on = !strcmp(fw89_icon_pack_selected(FW89_ICONS_APPS), pack.id);
 }
 
 static void pack_build(fw89_screen *s) {
-	char id[64];
-	menu_pack_choice(id);
-	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS) + 1;
+	const char *selected = fw89_icon_pack_selected(FW89_ICONS_APPS);
+	unsigned count = fw89_icon_pack_count(FW89_ICONS_APPS) + 1;
 	unsigned focus = 0;
-	struct fw89_icon_theme pack;
-	for (unsigned i = 0; i < count; i++)
-		if (pack_at(i, &pack) && !strcmp(pack.id, id)) {
+	for (unsigned i = 0; i < count; i++) {
+		if (!i ? !*selected : !strcmp(fw89_icon_pack_id(FW89_ICONS_APPS, i - 1), selected)) {
 			focus = i;
 			break;
 		}
+	}
 	fw89_title(s, ui_tr("launcher.icon_pack"));
-	fw89_list(s, count + 1, FW89_ROW_SINGLE, pack_row, focus);
+	fw89_list(s, count, FW89_ROW_SINGLE, pack_row, focus);
 	fw89_softkeys(s, NULL, FW89_ICON_CHECK, ui_tr("ui.back"));
 }
 
 static void pack_activate(fw89_screen *s, unsigned index) {
-	unsigned count = fw89_icon_theme_count(FW89_APP_ICONS);
-	if (index == count + 1) {
-		struct fw89_folder_pick pick = {
-		        .title = ui_tr("settings.iconpack_install"),
-		        .start = "/card",
-		        .done = pack_import_done,
-		};
-		fw89_file_pick(fw89_screen_app(s), &pick, s);
+	const char *id = index ? fw89_icon_pack_id(FW89_ICONS_APPS, index - 1) : "";
+	if (!id)
 		return;
-	}
-	struct fw89_icon_theme pack;
-	if (!pack_at(index, &pack))
-		return;
-	if (!prefs || fw89_settings_set_str(prefs, PREF_MENU_PACK, pack.id)) {
+	if (fw89_icon_pack_select(FW89_ICONS_APPS, id)) {
 		fw89_toast(ui_tr("settings.save_failed"), FW89_ICON_WARNING);
 		return;
 	}
@@ -956,15 +924,12 @@ static void settings_row(fw89_screen *s, unsigned index, struct fw89_row *r) {
 	unsigned id = index + 1;
 	r->label = ui_tr(setting_names[index]);
 	if (id == PREF_ART) {
-		static struct fw89_icon_theme pack;
-		char chosen[64];
-		menu_pack_choice(chosen);
-		for (unsigned i = 0; pack_at(i, &pack); i++)
-			if (!strcmp(pack.id, chosen))
-				break;
+		static struct fw89_icon_pack_info pack;
+		const char *selected = fw89_icon_pack_selected(FW89_ICONS_APPS);
 		r->kind = FW89_ROW_DOUBLE;
 		r->tail = FW89_TAIL_NEXT;
-		r->sub = pack.name;
+		r->sub = *selected && !fw89_icon_pack_info(selected, &pack) ?
+		        pack.name : ui_tr("launcher.icon_pack_own");
 		return;
 	}
 	if (keys[index].type == FW89_SETTING_BOOL) {

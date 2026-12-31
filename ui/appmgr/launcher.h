@@ -17,3 +17,4 @@ bool ui_launcher_key(fw89_screen *s, const struct fw89_key *k);
 void ui_launcher_badges(fw89_screen *s);
 void ui_launcher_search(void);
 void ui_launcher_sample(fw89_screen *s, lv_obj_t *body);
+void fw89_launcher_settings_open(fw89_app *app);

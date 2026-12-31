@@ -15,6 +15,7 @@
 #include <fw89/t9.h>
 
 #include "settings.h"
+#include <fw89/launcher.h>
 
 /* --- Values --------------------------------------------------------------------------------- */
 
@@ -1570,6 +1571,8 @@ static void settings_open(fw89_app *app, const char *arg) {
 		fonts_import(app, arg + 5);
 	else if (!strncmp(arg, "icons:", 6))
 		icon_packs_import(app, arg + 6);
+	else if (!strcmp(arg, "main-menu"))
+		fw89_launcher_settings_open(app);
 	else
 		bt_open(app, arg);
 }

@@ -10,7 +10,7 @@
 
 #include <fw89/fw89.h>
 
-#define FW89_API_COUNT 412
+#define FW89_API_COUNT 413
 
 struct fw89_api {
 	unsigned version; /* FW89_API_VERSION */
@@ -427,6 +427,7 @@ struct fw89_api {
 	fw89_screen *(*fw89_editor_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
 	fw89_screen *(*fw89_prose_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
 	fw89_screen *(*fw89_secret_push_ex)(fw89_app *app, const struct fw89_editor_def *def, const struct fw89_editor_ext *ext, void *ctx);
+	void (*fw89_launcher_settings_open)(fw89_app *app);
 };
 
 /* The firmware's table (sdk/src/api_table.c). */
@@ -846,4 +847,5 @@ struct fw89_api {
 		fw89_editor_push_ex, \
 		fw89_prose_push_ex, \
 		fw89_secret_push_ex, \
+		fw89_launcher_settings_open, \
 	}
