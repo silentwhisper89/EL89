@@ -7,11 +7,11 @@ packages and are not part of this repository.
 
 ## Current state
 
-- Working branch: `el89-main-069`; this tree is published on the public `main` branch.
-- EL71 base: **API 0.86**, firmware **0.87.0**, **369** public SDK functions.
-- 0.87.0 image: 6 553 948 bytes (83.3 % of the firmware region). The 0.86.2 image was
-  6 672 724 bytes (84.8 %); 0.86.1 was 6 697 300 bytes, 0.86.0 was 6 689 108 bytes and 0.85.4
-  was 6 426 916 bytes.
+- The current 0.88.x tree is documented in [EL89.md](EL89.md): firmware 0.88.2, API 0.106,
+  413 public SDK functions, with the old `.el89theme`/`.el89icons`/`.el89font` engines and the
+  old Typography/Selector/chrome restored.
+- The detailed sections below are the 0.87.0 base handover; the pack formats, content tooling
+  and legacy engine notes are kept here, while the current UI integration is in EL89.md.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
   changes since then are additive. The Telegram package is rebuilt for 0.85 with its
   Storage setting.
