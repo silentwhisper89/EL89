@@ -630,6 +630,7 @@ struct fw89_icon_install {
 	uint8_t *buf;     /* a picture, or a part of the file */
 	unsigned checked; /* pictures */
 	bool copying;
+	bool exists;      /* an old pack already converted into the image */
 	uint32_t at, size; /* bytes of it */
 	char path[PATH_LEN];
 	struct safefile to;
@@ -661,16 +662,22 @@ int fw89_icon_install_open(const char *path, struct fw89_icon_install **out) {
 	if (!ret) {
 		const struct fw89_icon_pack_info *info = &in->pack->info;
 		const struct listed *old = listed_id(info->id);
-		ret = old && old->rom                            ? -EPERM
-		      : old && old->group != info->group         ? -EEXIST
-		      : !old && ninstalled >= FW89_ICON_PACK_MAX ? -ENOSPC
-		                                                 : check_fallback(info);
+		if (old && old->rom && in->pack->legacy && old->group == info->group) {
+			/* The old Classic/S40v3 files have the same ids as the packs made part of the image;
+			   installing one selects the image's equivalent instead of failing. */
+			in->exists = true;
+		} else {
+			ret = old && old->rom                            ? -EPERM
+			      : old && old->group != info->group         ? -EEXIST
+			      : !old && ninstalled >= FW89_ICON_PACK_MAX ? -ENOSPC
+			                                                 : check_fallback(info);
+		}
 	}
-	if (!ret)
+	if (!ret && !in->exists)
 		ret = ui_pack_hold(in->pack);
-	if (!ret && fstat(in->pack->fd, &st) < 0)
+	if (!ret && !in->exists && fstat(in->pack->fd, &st) < 0)
 		ret = -errno;
-	if (!ret) {
+	if (!ret && !in->exists) {
 		in->size = (uint32_t)st.st_size;
 		in->buf = malloc(96 * 96 * 3 > COPY_STEP ? 96 * 96 * 3 : COPY_STEP);
 		ret = in->buf ? 0 : -ENOMEM;
@@ -686,6 +693,8 @@ int fw89_icon_install_open(const char *path, struct fw89_icon_install **out) {
 int fw89_icon_install_step(struct fw89_icon_install *in) {
 	const struct ui_pack *p = in->pack;
 	int ret;
+	if (in->exists)
+		return 1000;
 	if (in->checked < p->n) {
 		ret = ui_pack_pixels(p, &p->items[in->checked], in->buf);
 		in->checked++;
