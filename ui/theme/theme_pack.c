@@ -2,10 +2,10 @@
 /*
  * Siemens theme packs (.el89theme). A pack is a flat container like the icon/font packs:
  * a 160-byte header and records for theme.7cscheme, wallpaper, header, statusbar, softbar and
- * the three selection backgrounds. Installing extracts it to /data/Themes/<user-id>/, or to
- * /card/Themes/<user-id>/ when the built-in Settings app chooses the card; the existing
- * user-theme scanner then lists it, and the theme engine activates its assets when that
- * theme is selected.
+ * the three selection backgrounds. Installing extracts it to /data/Themes/<user-id>/ and
+ * installs its embedded .7cscheme into the current scheme store; the theme engine activates
+ * its image assets when that scheme is selected. The Settings theme installer detects the
+ * EL89THEM magic and uses this path transparently for old .el89theme files.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -19,9 +19,11 @@
 #include <unistd.h>
 
 #include <fw89/bus.h>
+#include <fw89/system/theme.h>
 #include <fw89/theme.h>
 
 #include "ui/core.h"
+#include "ui/scheme.h"
 #include "ui/theme_pack.h"
 
 #define TP_DIR       "/data/Themes"
@@ -407,7 +409,92 @@ int ui_theme_pack_remove_path(const char *path) {
 	return rc;
 }
 
-static int install_pack(const char *path, bool card) {
+static int pack_scheme_info(const struct tp_entry *text, struct fw89_theme_info *info) {
+	struct ui_scheme *s = malloc(sizeof(*s));
+	char *json = malloc(text->size + 1);
+	int rc = -ENOMEM;
+	if (s && json) {
+		memcpy(json, text->data, text->size);
+		json[text->size] = 0;
+		rc = ui_scheme_parse(json, text->size, s);
+		if (!rc && info)
+			*info = s->info;
+	}
+	free(s);
+	free(json);
+	return rc;
+}
+
+static int pack_magic(const char *path, bool *is_pack) {
+	*is_pack = false;
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -errno;
+	char magic[8];
+	ssize_t n = read(fd, magic, sizeof(magic));
+	int rc = 0;
+	if (n < 0)
+		rc = -errno;
+	else if (n == (ssize_t)sizeof(magic) && !memcmp(magic, TP_MAGIC, sizeof(magic)))
+		*is_pack = true;
+	close(fd);
+	return rc;
+}
+
+static int read_pack_file(const char *path, uint8_t **out, size_t *size_out) {
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -errno;
+	struct stat st;
+	int rc = 0;
+	if (fstat(fd, &st) < 0)
+		rc = -errno;
+	else if (st.st_size < (off_t)TP_HEADER || st.st_size > (off_t)TP_MAX_FILE)
+		rc = -EINVAL;
+	uint8_t *buf = NULL;
+	size_t size = rc ? 0 : (size_t)st.st_size;
+	if (!rc) {
+		buf = malloc(size);
+		if (!buf)
+			rc = -ENOMEM;
+	}
+	size_t got = 0;
+	while (!rc && got < size) {
+		ssize_t n = read(fd, buf + got, size - got);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			rc = -errno;
+		} else if (!n) {
+			rc = -EIO;
+		} else {
+			got += (size_t)n;
+		}
+	}
+	close(fd);
+	if (rc) {
+		free(buf);
+		return rc;
+	}
+	*out = buf;
+	*size_out = size;
+	return 0;
+}
+
+static int parse_pack(const uint8_t *buf, size_t size, struct tp_entry *entries,
+        const struct tp_entry **text) {
+	unsigned count = 0;
+	if (!parse_header(buf, &count) || !walk_entries(buf, size, count, entries))
+		return -EINVAL;
+	for (unsigned i = 0; i < count; i++)
+		if (entries[i].key->format == TP_TEXT) {
+			*text = &entries[i];
+			return 0;
+		}
+	return -EINVAL;
+}
+
+static int install_pack(const char *path, bool card, char *id_out, size_t id_out_len) {
 	if (!path || !*path)
 		return -EINVAL;
 	int fd = open(path, O_RDONLY);
@@ -463,16 +550,20 @@ static int install_pack(const char *path, bool card) {
 		return rc;
 	}
 
-	char id[48] = {0};
-	rc = ui_user_theme_parse_id_data(text->data, text->size, id, sizeof(id));
+	struct fw89_theme_info info;
+	rc = pack_scheme_info(text, &info);
 	if (rc) {
 		free(buf);
 		return rc;
 	}
+	char id[FW89_THEME_ID_MAX];
+	memcpy(id, info.id, sizeof(id));
 	if (strncmp(id, "user.", 5) || !id[5]) {
 		free(buf);
 		return -EINVAL;
 	}
+	if (id_out && id_out_len)
+		snprintf(id_out, id_out_len, "%s", id);
 	const char *dir = card ? TP_CARD_DIR : TP_DIR;
 	if (mkdir(dir, 0755) && errno != EEXIST) {
 		free(buf);
@@ -509,21 +600,67 @@ static int install_pack(const char *path, bool card) {
 	return rc;
 }
 
-int fw89_theme_pack_install_to(const char *path, bool card) {
-	if (card) {
-		struct fw89_status st;
-		fw89_status_get(&st);
-		if (st.card != FW89_CARD_MOUNTED)
-			return -ENODEV;
-	}
-	int rc = install_pack(path, card);
+int ui_theme_pack_file_info(const char *path, struct fw89_theme_info *info, bool *handled) {
+	*handled = false;
+	bool is_pack = false;
+	int rc = pack_magic(path, &is_pack);
 	if (rc)
 		return rc;
-	ui_user_themes_refresh();
-	ui_theme_restore();
-	return 0;
+	if (!is_pack)
+		return 0;
+	*handled = true;
+	uint8_t *buf = NULL;
+	size_t size = 0;
+	rc = read_pack_file(path, &buf, &size);
+	if (rc)
+		return rc;
+	struct tp_entry entries[TP_KEYS];
+	const struct tp_entry *text = NULL;
+	rc = parse_pack(buf, size, entries, &text);
+	if (!rc)
+		rc = pack_scheme_info(text, info);
+	free(buf);
+	return rc;
 }
 
-int fw89_theme_pack_install(const char *path) {
-	return fw89_theme_pack_install_to(path, false);
+int ui_theme_pack_install(const char *path, bool *handled) {
+	*handled = false;
+	bool is_pack = false;
+	int rc = pack_magic(path, &is_pack);
+	if (rc)
+		return rc;
+	if (!is_pack)
+		return 0;
+	*handled = true;
+	char id[FW89_THEME_ID_MAX] = {0};
+	rc = install_pack(path, false, id, sizeof(id));
+	if (rc)
+		return rc;
+	char scheme[192];
+	if (snprintf(scheme, sizeof(scheme), "%s/%s/theme.7cscheme", TP_DIR, id) >=
+	        (int)sizeof(scheme))
+		return -ENAMETOOLONG;
+	return fw89_theme_install(scheme);
+}
+
+void ui_theme_pack_remove_id(const char *scheme_id) {
+	if (!scheme_id || !*scheme_id)
+		return;
+	char path[192];
+	if (snprintf(path, sizeof(path), "%s/%s", TP_DIR, scheme_id) < (int)sizeof(path))
+		(void)ui_theme_pack_remove_path(path);
+}
+
+void ui_theme_pack_activate_id(const char *scheme_id) {
+	if (!scheme_id || !*scheme_id) {
+		ui_theme_pack_activate(NULL);
+		return;
+	}
+	char path[192];
+	if (snprintf(path, sizeof(path), "%s/%s/theme.7cscheme", TP_DIR, scheme_id) >=
+	        (int)sizeof(path)) {
+		ui_theme_pack_activate(NULL);
+		return;
+	}
+	ui_theme_pack_activate(path);
 }

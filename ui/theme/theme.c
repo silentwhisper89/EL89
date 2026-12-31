@@ -116,7 +116,11 @@ void ui_obj_move_to_index_quiet(lv_obj_t *o, int32_t index) {
 }
 
 void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa) {
-	lv_obj_set_style_text_color(obj, ui_color(c), 0);
+	ui_set_text_color_lv(obj, ui_color(c), opa);
+}
+
+void ui_set_text_color_lv(lv_obj_t *obj, lv_color_t c, lv_opa_t opa) {
+	lv_obj_set_style_text_color(obj, c, 0);
 	lv_obj_set_style_text_opa(obj, opa, 0);
 }
 

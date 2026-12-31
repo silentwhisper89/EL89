@@ -22,6 +22,7 @@
 #include <safefile/safefile.h>
 
 #include "ui/core.h"
+#include "ui/theme_pack.h"
 #include "ui_images.h"
 
 #define WALL_MAGIC "FW89WAL"
@@ -138,7 +139,12 @@ static const lv_image_dsc_t *theme_wall(void) {
 }
 
 const lv_image_dsc_t *ui_wallpaper(void) {
-	return W.custom ? &W.dsc : theme_wall();
+	if (W.custom)
+		return &W.dsc;
+	const lv_image_dsc_t *pack = ui_theme_pack_wallpaper();
+	if (pack)
+		return pack;
+	return theme_wall();
 }
 
 bool ui_wallpaper_custom(void) {

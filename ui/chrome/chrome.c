@@ -12,6 +12,7 @@
 #include <platform/cpu.h>
 
 #include "ui/core.h"
+#include "ui/theme_pack.h"
 #include "ui/sounds.h"
 
 /* The battery (doc/ui/README.md, "Status bar"): a pack's picture for the level, or FW89's own drawn on the
@@ -581,6 +582,11 @@ lv_obj_t *ui_statusbar_create(fw89_screen *s) {
 	lv_obj_set_pos(bar, 0, 0);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
 	lv_obj_set_user_data(bar, s);
+	const lv_image_dsc_t *theme_img = ui_theme_pack_image(UI_TP_STATUS);
+	if (theme_img) {
+		ui_set_bg(bar, UI_C_STATUSBAR_BACKGROUND, LV_OPA_TRANSP);
+		lv_obj_set_style_bg_image_src(bar, theme_img, 0);
+	}
 	ui_statusbar_update(bar);
 	return bar;
 }
@@ -594,6 +600,11 @@ lv_obj_t *ui_header_create(lv_obj_t *parent, const char *title, bool data, const
 	lv_obj_set_style_border_side(hd, LV_BORDER_SIDE_BOTTOM, 0);
 	lv_obj_set_style_border_width(hd, 1, 0);
 	lv_obj_set_style_border_color(hd, ui_color(UI_C_HEADER_SEPARATOR), 0);
+	const lv_image_dsc_t *theme_head = ui_theme_pack_image(UI_TP_HEADER);
+	if (theme_head) {
+		ui_set_bg(hd, UI_C_HEADER_BACKGROUND, LV_OPA_TRANSP);
+		lv_obj_set_style_bg_image_src(hd, theme_head, 0);
+	}
 	lv_obj_t *t = ui_label(hd, UI_T_TITLE, UI_C_HEADER_FOREGROUND, title);
 	lv_obj_set_flex_grow(t, 1);
 	if (data)
@@ -647,6 +658,11 @@ lv_obj_t *ui_softkeys_create(lv_obj_t *parent, const char *left, uint16_t icon, 
 	lv_obj_set_pos(bar, 0, UI_SCREEN_H - UI_BAR_SOFTKEY);
 	lv_obj_set_style_pad_hor(bar, UI_PAD, 0);
 	ui_set_bg(bar, UI_C_SOFTBAR_BACKGROUND, LV_OPA_COVER);
+	const lv_image_dsc_t *theme_soft = ui_theme_pack_image(UI_TP_SOFTKEY);
+	if (theme_soft) {
+		ui_set_bg(bar, UI_C_SOFTBAR_BACKGROUND, LV_OPA_TRANSP);
+		lv_obj_set_style_bg_image_src(bar, theme_soft, 0);
+	}
 	lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_TOP, 0);
 	lv_obj_set_style_border_width(bar, 1, 0);
 	lv_obj_set_style_border_color(bar, ui_color(UI_C_SOFTBAR_SEPARATOR), 0);

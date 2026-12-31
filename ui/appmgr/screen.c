@@ -9,6 +9,7 @@
 
 #include <fw89/system/drive_strip.h>
 #include "ui/core.h"
+#include "ui/theme_pack.h"
 #include "sdk_port.h"
 
 char *ui_strdup(const char *s) {
@@ -97,11 +98,16 @@ void ui_screen_build(fw89_screen *s) {
 	s->obj = ui_box(ui_root());
 	lv_obj_set_size(s->obj, UI_SCREEN_W, UI_SCREEN_H);
 	ui_set_bg(s->obj, UI_C_BG, LV_OPA_COVER);
+	const lv_image_dsc_t *pack_bg = ui_theme_pack_image(UI_TP_BODY);
+	if (!pack_bg)
+		pack_bg = ui_theme_pack_wallpaper();
+	if (pack_bg)
+		lv_obj_set_style_bg_image_src(s->obj, pack_bg, 0);
 	const lv_image_dsc_t *wallpaper = s->wall ? ui_wallpaper() : NULL;
 	if (wallpaper)
 		lv_image_set_src(lv_image_create(s->obj), wallpaper);
 	s->status = has_status(s) ? ui_statusbar_create(s) : NULL;
-	if (s->status && !ui_theme_plain()) {
+	if (s->status && !ui_theme_plain() && !ui_theme_pack_image(UI_TP_STATUS)) {
 		/* The wallpaper shows through it. */
 		lv_opa_t opa = ui_color_opa(UI_C_STATUSBAR_BACKGROUND);
 		ui_set_bg(s->status, UI_C_STATUSBAR_BACKGROUND, s->wall ? (lv_opa_t)(opa * 4 / 5) : opa);
@@ -133,7 +139,7 @@ void ui_screen_build(fw89_screen *s) {
 			lv_obj_center(digit);
 		}
 	}
-	if (s->header && !s->wall)
+	if (s->header && !s->wall && !ui_theme_pack_image(UI_TP_HEADER))
 		ui_set_area(s->header, UI_C_HEADER_BACKGROUND);
 	s->bodyobj = ui_box(s->obj);
 	lv_obj_set_pos(s->bodyobj, 0, ui_body_top(s));
@@ -141,7 +147,7 @@ void ui_screen_build(fw89_screen *s) {
 	s->widget = NULL;
 	switch (s->body) {
 		case UI_BODY_LIST:
-			if (!s->wall)
+			if (!s->wall && !ui_theme_pack_active())
 				ui_set_area(s->bodyobj, UI_C_LIST_BACKGROUND);
 			ui_list_build(s);
 			break;

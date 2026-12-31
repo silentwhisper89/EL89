@@ -17,6 +17,7 @@
 
 #include "ui/core.h"
 #include "ui/scheme.h"
+#include "ui/theme_pack.h"
 #include "ui/theme_store.h"
 
 #ifndef SCHEMES_DIR /* the host tests' own */
@@ -302,15 +303,17 @@ static int show(const char *id, bool light) {
 	int builtin = ui_scheme_builtin_find(id);
 	if (builtin >= 0) {
 		use_builtin((unsigned)builtin, light);
+		ui_theme_pack_activate(NULL);
 		return 0;
 	}
 	int ret;
 	struct ui_scheme *s = load_installed(id, &ret);
 	if (!s)
 		return ret;
-	if (s->info.modes & 1u << light)
+	if (s->info.modes & 1u << light) {
 		use(s->palette[light], id, light);
-	else
+		ui_theme_pack_activate_id(id);
+	} else
 		ret = -ENOENT;
 	free(s);
 	return ret < 0 ? ret : 0;
@@ -441,7 +444,10 @@ unsigned fw89_theme_trial_seconds(void) {
 /* --- Installing ----------------------------------------------------------------------------- */
 
 int fw89_theme_file_info(const char *path, struct fw89_theme_info *info) {
-	int ret;
+	bool legacy = false;
+	int ret = ui_theme_pack_file_info(path, info, &legacy);
+	if (legacy)
+		return ret;
 	struct ui_scheme *s = load(path, &ret);
 	if (s)
 		*info = s->info;
@@ -461,8 +467,11 @@ static bool is_kept(const char *id, char *kept) {
 }
 
 int fw89_theme_install(const char *path) {
+	bool legacy = false;
+	int ret = ui_theme_pack_install(path, &legacy);
+	if (legacy)
+		return ret;
 	size_t size;
-	int ret;
 	char *json = read_file(path, &size, &ret);
 	if (!json)
 		return ret;
@@ -481,6 +490,7 @@ int fw89_theme_install(const char *path) {
 		if (!(s->info.modes & 1u << light))
 			light = !light;
 		use(s->palette[light], s->info.id, light);
+		ui_theme_pack_activate_id(s->info.id);
 		trial_start(kept);
 		trial.file = json;
 		trial.size = size;
@@ -526,6 +536,7 @@ int fw89_theme_delete(unsigned index) {
 	}
 	if (unlink(path) < 0)
 		return -errno;
+	ui_theme_pack_remove_id(in->id);
 	listed = false;
 	return 0;
 }

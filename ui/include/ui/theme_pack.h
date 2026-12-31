@@ -2,7 +2,10 @@
 #pragma once
 
 #include <lvgl.h>
+#include <stdbool.h>
 #include <stdint.h>
+
+#include <fw89/system/theme.h>
 
 enum ui_theme_pack_image {
 	UI_TP_WALLPAPER,
@@ -17,6 +20,10 @@ enum ui_theme_pack_image {
 };
 
 void ui_theme_pack_activate(const char *scheme_path);
+void ui_theme_pack_activate_id(const char *scheme_id);
+int ui_theme_pack_file_info(const char *path, struct fw89_theme_info *info, bool *handled);
+int ui_theme_pack_install(const char *path, bool *handled);
+void ui_theme_pack_remove_id(const char *scheme_id);
 bool ui_theme_pack_active(void);
 const lv_image_dsc_t *ui_theme_pack_image(enum ui_theme_pack_image which);
 const lv_image_dsc_t *ui_theme_pack_wallpaper(void);

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ui/core.h"
+#include "ui/theme_pack.h"
 
 int32_t ui_row_height(int kind) {
 	switch (kind) {
@@ -58,6 +59,8 @@ struct paints {
 static struct paint recording[PAINTS];
 static unsigned nrecorded;
 static bool recording_on;
+static lv_color_t focus_text_color;
+static bool focus_text_custom;
 
 static void record(struct paint p) {
 	if (!recording_on)
@@ -89,7 +92,10 @@ static void paint_tint(const struct paint *p, bool focused) {
 	lv_opa_t opa = focused && ui_theme_plain() ? p->opa : LV_OPA_COVER;
 	if (p->flag && (focused || ui_theme_plain()))
 		opa = (lv_opa_t)(opa / 2);
-	ui_set_text_color(p->o, (enum ui_color)(focused ? p->c_f : p->c), opa);
+	if (focused && focus_text_custom)
+		ui_set_text_color_lv(p->o, focus_text_color, opa);
+	else
+		ui_set_text_color(p->o, (enum ui_color)(focused ? p->c_f : p->c), opa);
 }
 
 /* Text colour of a part of the row: c normally, c_f (at opa) on the focus bar. */
@@ -120,10 +126,25 @@ void ui_menu_border(lv_obj_t *o, bool focused) {
 }
 
 static void focus_bar(lv_obj_t *row, bool menu, bool focused) {
-	ui_set_bg(row, menu ? UI_C_MENU_SELECTION_BACKGROUND : UI_C_LIST_SELECTION_BACKGROUND,
-	        focused ? LV_OPA_COVER : LV_OPA_TRANSP);
+	int32_t height = lv_obj_get_height(row);
+	lv_color_t c;
+	focus_text_custom = focused && ui_theme_pack_selection_text(height, &c);
+	if (focus_text_custom)
+		focus_text_color = c;
+	const lv_image_dsc_t *img = focused ? ui_theme_pack_selection(height) : NULL;
+	enum ui_color bg = menu ? UI_C_MENU_SELECTION_BACKGROUND : UI_C_LIST_SELECTION_BACKGROUND;
+	if (img) {
+		ui_set_bg(row, bg, LV_OPA_TRANSP);
+		lv_obj_set_style_bg_image_src(row, img, 0);
+		lv_obj_set_style_bg_image_opa(row, LV_OPA_COVER, 0);
+	} else {
+		lv_obj_set_style_bg_image_src(row, NULL, 0);
+		ui_set_bg(row, bg, focused ? LV_OPA_COVER : LV_OPA_TRANSP);
+	}
 	if (menu)
 		ui_menu_border(row, focused);
+	if (focused && img)
+		lv_obj_set_style_radius(row, 5, 0);
 }
 
 /* A background that differs on the focus bar. */

@@ -108,6 +108,7 @@ set(FW89_UI_SOURCES
 	${FW89_UI_DIR}/theme/schemes.c
 	${FW89_UI_DIR}/theme/store.c
 	${FW89_UI_DIR}/theme/theme.c
+	${FW89_UI_DIR}/theme/theme_pack.c
 	${FW89_UI_DIR}/theme/fonts.c
 	${FW89_UI_DIR}/theme/surface_text.c
 	${FW89_UI_DIR}/widgets/editor.c

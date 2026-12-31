@@ -166,6 +166,7 @@ int ui_icons_store(enum fw89_icon_group group, const char *id);
 void ui_icons_start(void);
 void ui_icons_follow(void);
 void ui_set_text_color(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
+void ui_set_text_color_lv(lv_obj_t *obj, lv_color_t c, lv_opa_t opa);
 void ui_set_bg(lv_obj_t *obj, enum ui_color c, lv_opa_t opa);
 /* The background of a part of the screen, if it isn't the screen's. */
 void ui_set_area(lv_obj_t *obj, enum ui_color c);

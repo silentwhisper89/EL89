@@ -71,10 +71,44 @@ static int compare_name(const void *name, const void *entry) {
 	return strcmp(name, *(const char *const *)entry);
 }
 
-int ui_scheme_token(const char *name) {
+static int standard_token(const char *name) {
 	const char *const *t =
 	        bsearch(name, token_names, COUNT(token_names), sizeof(token_names[0]), compare_name);
 	return t ? (int)(UI_C_ROOTS + (t - token_names)) : -ENOENT;
+}
+
+/* EL89 0.87 .7cscheme files name a root colour (bg, surface, text, accent, ...) in addition to
+   the semantic tokens of 7cmOS. These names are not in 7cmOS's token table, but the built-in
+   tables still know where each root lands, so old files can be read in place. */
+static const struct legacy_token {
+	const char *name;
+	const char *token;
+} legacy_tokens[] = {
+	{"bg", "surface.primary"},
+	{"surface", "surface.secondary"},
+	{"raised", "surface.raised"},
+	{"line", "border.primary"},
+	{"bar", "softbar.background"},
+	{"text", "text.primary"},
+	{"text2", "text.secondary"},
+	{"text3", "text.tertiary"},
+	{"accent", "accent.primary"},
+	{"onAccent", "accent.foreground"},
+	{"accentSoft", "accent.muted"},
+	{"ok", "semantic.success"},
+	{"warn", "semantic.warning"},
+	{"danger", "semantic.error"},
+	{"scrim", "dialog.scrim"},
+};
+
+int ui_scheme_token(const char *name) {
+	int c = standard_token(name);
+	if (c >= 0)
+		return c;
+	for (unsigned i = 0; i < COUNT(legacy_tokens); i++)
+		if (!strcmp(name, legacy_tokens[i].name))
+			return standard_token(legacy_tokens[i].token);
+	return -ENOENT;
 }
 
 /* --- A file's colours ----------------------------------------------------------------------- */
@@ -204,12 +238,36 @@ static void color_member(struct reader *r, struct layer *layer, const struct jso
 		token[name->len] = '\0';
 		c = ui_scheme_token(token);
 	}
-	if (c < 0)
+	if (c < 0) {
+		/* Old EL89 theme files carry their wallpaper and boot-glow roots here. The old theme
+		   packs draw those from bitmap assets; the colour-only format has no matching token. */
+		if (json_is(name, "wallTop") || json_is(name, "wallBottom") ||
+		        json_is(name, "wallGlow") || json_is(name, "bootGlow"))
+			return;
 		r->info->unknown++;
-	else if (parse_color(v, ALPHA_TOKEN(c), &layer->argb[c]))
-		layer->set[c] = true;
-	else
+		return;
+	}
+	uint32_t argb;
+	if (!parse_color(v, ALPHA_TOKEN(c), &argb)) {
 		r->bad_value = true;
+		return;
+	}
+	layer->argb[c] = argb;
+	layer->set[c] = true;
+	/* The old root "bar" named the header, status and soft-key surfaces; the new tables kept
+	   only the soft-bar fallback, so set all three for an old file. */
+	if (!strcmp(token, "bar")) {
+		int h = standard_token("header.background");
+		int st = standard_token("statusbar.background");
+		if (h >= 0) {
+			layer->argb[h] = argb;
+			layer->set[h] = true;
+		}
+		if (st >= 0) {
+			layer->argb[st] = argb;
+			layer->set[st] = true;
+		}
+	}
 }
 
 static void file_member(
