@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -25,6 +26,15 @@ void lodepng_free(void *ptr);
 #define ENTRIES_MAX 4096
 #define STORE_MAX   (2u * 1024 * 1024) /* of all pictures, decoded */
 #define KEY_MAX     96
+#define LEGACY_MAGIC "EL89ICON"
+#define LEGACY_HEADER 160u
+#define LEGACY_ENTRY 64u
+#define LEGACY_KEY_LEN 48u
+#define LEGACY_ID_LEN 32u
+#define LEGACY_NAME_LEN 96u
+#define LEGACY_VERSION_LEN 16u
+#define LEGACY_MAX_ICONS 128u
+#define LEGACY_MAX_FILE (512u * 1024u)
 #define FPS_MIN     6
 #define FPS_MAX     12
 #define END_SIZE    22
@@ -229,6 +239,127 @@ static int read_item(int fd, const struct ui_pack_item *it, uint8_t **out) {
 	return 0;
 }
 
+
+static bool id_ok(const char *id, bool pack);
+
+static bool legacy_text(const uint8_t *p, size_t n, char *out, size_t cap) {
+	if (!memchr(p, 0, n))
+		return false;
+	size_t len = strlen((const char *)p);
+	if (!len || len >= cap)
+		return false;
+	memcpy(out, p, len + 1);
+	return true;
+}
+
+/* An EL89ICON pack (the old .el89icons): a 160-byte header and RGB565A8 records. It is kept as
+   found; the kit installs it under a .7cicons name and the reader below goes back to the flat
+   records when it sees the magic. */
+static int legacy_open(const char *path, struct ui_pack *p) {
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -errno;
+	struct stat st;
+	if (fstat(fd, &st) < 0) {
+		int rc = -errno;
+		close(fd);
+		return rc;
+	}
+	uint8_t h[LEGACY_HEADER];
+	if (st.st_size < (off_t)LEGACY_HEADER || st.st_size > (off_t)LEGACY_MAX_FILE) {
+		close(fd);
+		return -ENOENT;
+	}
+	int rc = read_at(fd, 0, h, sizeof(h));
+	if (rc) {
+		close(fd);
+		return rc;
+	}
+	if (memcmp(h, LEGACY_MAGIC, 8)) {
+		close(fd);
+		return -ENOENT;
+	}
+	unsigned kind = le16(h + 10);
+	if (le16(h + 8) != 1 || (kind != 1 && kind != 2)) {
+		close(fd);
+		return -EBADMSG;
+	}
+	char id[LEGACY_ID_LEN], name[LEGACY_NAME_LEN], version[LEGACY_VERSION_LEN];
+	if (!legacy_text(h + 12, LEGACY_ID_LEN, id, sizeof(id)) ||
+	        !legacy_text(h + 44, LEGACY_NAME_LEN, name, sizeof(name)) ||
+	        !legacy_text(h + 140, LEGACY_VERSION_LEN, version, sizeof(version)) ||
+	        !id_ok(id, true)) {
+		close(fd);
+		return -EBADMSG;
+	}
+	unsigned count = le16(h + 156);
+	if (!count || count > LEGACY_MAX_ICONS) {
+		close(fd);
+		return -EBADMSG;
+	}
+	p->legacy = true;
+	p->info.group = kind == 1 ? FW89_ICONS_APPS : FW89_ICONS_STATUS;
+	snprintf(p->info.id, sizeof(p->info.id), "%s", id);
+	snprintf(p->info.name, sizeof(p->info.name), "%s", name);
+	snprintf(p->info.version, sizeof(p->info.version), "%s", version);
+	p->info.images = count;
+	p->info.animations = 0;
+	p->items = calloc(count, sizeof(*p->items));
+	if (!p->items) {
+		close(fd);
+		return -ENOMEM;
+	}
+	size_t keys_len = 0, at = LEGACY_HEADER, total = 0;
+	for (unsigned i = 0; i < count; i++) {
+		uint8_t e[LEGACY_ENTRY];
+		if (at > (size_t)st.st_size - LEGACY_ENTRY || read_at(fd, (uint32_t)at, e, sizeof(e))) {
+			close(fd);
+			return -EBADMSG;
+		}
+		char key[LEGACY_KEY_LEN];
+		if (!legacy_text(e, LEGACY_KEY_LEN, key, sizeof(key))) {
+			close(fd);
+			return -EBADMSG;
+		}
+		unsigned w = le16(e + 48), hh = le16(e + 50);
+		uint32_t bytes = le32(e + 56);
+		if (e[52] != 1 || !w || !hh || w > 256 || hh > 256 || w > 255 || hh > 255 ||
+		        bytes != (uint32_t)w * hh * 3) {
+			close(fd);
+			return -EBADMSG;
+		}
+		size_t data_at = at + LEGACY_ENTRY;
+		if (bytes > (size_t)st.st_size - data_at) {
+			close(fd);
+			return -EBADMSG;
+		}
+		size_t klen = strlen(key) + 1;
+		if (keys_len + klen > UINT16_MAX) {
+			close(fd);
+			return -EFBIG;
+		}
+		char *keys = realloc(p->keys, keys_len + klen);
+		if (!keys) {
+			close(fd);
+			return -ENOMEM;
+		}
+		p->keys = keys;
+		memcpy(keys + keys_len, key, klen);
+		struct ui_pack_item *it = &p->items[p->n++];
+		*it = (struct ui_pack_item){.key = (uint16_t)keys_len, .size = (uint8_t)(w > hh ? w : hh),
+		        .w = (uint16_t)w, .h = (uint16_t)hh, .frame = 0, .method = 0xFF,
+		        .offset = (uint32_t)data_at, .length = bytes, .packed = bytes};
+		keys_len += klen;
+		total += (size_t)w * hh * 3;
+		at = (data_at + bytes + 3u) & ~(size_t)3u;
+	}
+	close(fd);
+	if (total > STORE_MAX)
+		return -EFBIG;
+	p->path = strdup(path);
+	return p->path ? 0 : -ENOMEM;
+}
+
 /* --- The manifest --------------------------------------------------------------------------- */
 
 /* Which object or array of the manifest a value is in. */
@@ -324,7 +455,8 @@ static bool add_item(struct reader *r, const struct json_value *v, unsigned size
 	}
 	struct ui_pack_item *it = &p->items[p->n++];
 	*it = (struct ui_pack_item){
-	        .key = (uint16_t)r->keys_len, .size = (uint8_t)size, .frame = (uint8_t)frame};
+	        .key = (uint16_t)r->keys_len, .size = (uint8_t)size, .w = (uint16_t)size,
+	        .h = (uint16_t)size, .frame = (uint8_t)frame};
 	item_of(e, it);
 	return true;
 }
@@ -506,7 +638,16 @@ int ui_pack_open(const char *path, struct ui_pack **out) {
 	if (!p)
 		return -ENOMEM;
 	p->fd = -1;
-	int ret = zip_open(&zip, path);
+	int ret = legacy_open(path, p);
+	if (!ret) {
+		*out = p;
+		return 0;
+	}
+	if (ret != -ENOENT) {
+		ui_pack_close(p);
+		return ret;
+	}
+	ret = zip_open(&zip, path);
 	if (!ret) {
 		const uint8_t *e = zip_find(&zip, (struct name){"manifest.json", 13});
 		struct ui_pack_item it;
@@ -551,14 +692,20 @@ int ui_pack_hold(struct ui_pack *p) {
 /* --- Pictures ------------------------------------------------------------------------------- */
 
 size_t ui_pack_bytes(const struct ui_pack *p, const struct ui_pack_item *it) {
-	return (size_t)it->size * it->size * (p->mono ? 1 : 3);
+	return (size_t)it->w * it->h * (p->legacy || !p->mono ? 3 : 1);
 }
 
 int ui_pack_pixels(const struct ui_pack *p, const struct ui_pack_item *it, uint8_t *out) {
-	uint8_t *png;
 	int fd = p->fd < 0 ? open(p->path, O_RDONLY) : p->fd;
 	if (fd < 0)
 		return -errno;
+	if (p->legacy) {
+		int ret = read_at(fd, it->offset, out, ui_pack_bytes(p, it));
+		if (fd != p->fd)
+			close(fd);
+		return ret;
+	}
+	uint8_t *png;
 	int ret = read_item(fd, it, &png);
 	if (fd != p->fd)
 		close(fd);
@@ -570,7 +717,7 @@ int ui_pack_pixels(const struct ui_pack *p, const struct ui_pack_item *it, uint8
 	lodepng_state_init(&state);
 	state.decoder.zlibsettings.max_output_size = size * (size * 8 + 1);
 	unsigned err = lodepng_inspect(&w, &h, &state, png, it->length);
-	if (!err && w == size && h == size)
+	if (!err && w == it->w && h == it->h)
 		err = lodepng_decode(&rgba, &w, &h, &state, png, it->length);
 	lodepng_state_cleanup(&state);
 	free(png);
@@ -578,7 +725,7 @@ int ui_pack_pixels(const struct ui_pack *p, const struct ui_pack_item *it, uint8
 		lodepng_free(rgba);
 		return err == 83 ? -ENOMEM : -EBADMSG;
 	}
-	size_t area = (size_t)size * size;
+	size_t area = (size_t)it->w * it->h;
 	uint8_t *alpha = p->mono ? out : out + 2 * area;
 	for (size_t i = 0; i < area; i++) {
 		const unsigned char *c = rgba + 4 * i;

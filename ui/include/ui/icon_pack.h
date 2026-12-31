@@ -15,7 +15,8 @@
 
 struct ui_pack_item {
 	uint16_t key;        /* in ui_pack.keys */
-	uint8_t size;        /* pixels a side */
+	uint8_t size;        /* largest side, for choosing one that fits */
+	uint16_t w, h;       /* legacy .el89icons can be rectangular */
 	uint8_t frame;       /* 0 for the still picture, else from 1 */
 	uint8_t fps, frames; /* of a frame's animation */
 	uint8_t method;
@@ -24,7 +25,8 @@ struct ui_pack_item {
 
 struct ui_pack {
 	struct fw89_icon_pack_info info;
-	bool mono; /* the pictures are masks for the theme's colour */
+	bool mono;   /* the pictures are masks for the theme's colour */
+	bool legacy; /* an old EL89ICON flat container, not a ZIP */
 	char *path;
 	int fd; /* the file, after ui_pack_hold(); else -1 */
 	char *keys;

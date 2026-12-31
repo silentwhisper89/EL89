@@ -294,7 +294,7 @@ static struct ui_image *hold(const struct ui_pack *p, const struct ui_pack_item 
 			im->used = ++use_count;
 			return im;
 		}
-	im = new_image(ui_pack_bytes(p, it), it->size, it->size, p->mono);
+	im = new_image(ui_pack_bytes(p, it), it->w, it->h, p->mono);
 	if (!im || ui_pack_pixels(p, it, im->px)) {
 		missed = true;
 		free(im);
@@ -807,6 +807,29 @@ static struct ui_image *find_in(
 static struct ui_image *find(
         enum fw89_icon_group group, const char *key, const char *second, unsigned max) {
 	return find_in(&G[group].c, key, second, max);
+}
+
+bool ui_icon_status_legacy(void) {
+	return G[FW89_ICONS_STATUS].c.n && G[FW89_ICONS_STATUS].c.packs[0]->legacy;
+}
+
+static void release_status_art(lv_event_t *e) {
+	ui_image_release(lv_event_get_user_data(e));
+}
+
+lv_obj_t *ui_icon_status_art(lv_obj_t *parent, const char *key, unsigned max) {
+	struct ui_image *im = find(FW89_ICONS_STATUS, key, "", max);
+	if (!im)
+		return NULL;
+	lv_obj_t *img = lv_image_create(parent);
+	if (!img) {
+		ui_image_release(im);
+		return NULL;
+	}
+	lv_image_set_src(img, &im->dsc);
+	lv_obj_set_size(img, im->dsc.header.w, im->dsc.header.h);
+	lv_obj_add_event_cb(img, release_status_art, LV_EVENT_DELETE, im);
+	return img;
 }
 
 int32_t ui_icon_art_px(enum ui_icon_size size) {

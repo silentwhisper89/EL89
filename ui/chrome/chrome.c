@@ -9,6 +9,7 @@
 #include <fw89/bus.h>
 #include <fw89/bluetooth.h>
 #include <fw89/settings.h>
+#include <fw89/theme.h>
 #include <platform/cpu.h>
 
 #include "ui/core.h"
@@ -153,6 +154,8 @@ enum { /* battery_draw()'s state, above the level */
 	BATTERY_NUMBERED = 0x200
 };
 
+static unsigned status_light(void);
+
 static void battery_draw(lv_event_t *e) {
 	lv_draw_rect_dsc_t d;
 	const unsigned state = (unsigned)(uintptr_t)lv_event_get_user_data(e);
@@ -185,6 +188,8 @@ static bool battery_shown(void) {
 }
 
 static int32_t battery_width(bool numbered, bool with_bolt) {
+	if (ui_icon_status_legacy() && !with_bolt)
+		return 30;
 	return !numbered && ui_icon_in_pack(battery_icon(), UI_IS_STATUS)
 	               ? ui_icon_art_px(UI_IS_STATUS)
 	               : (numbered ? NUMBERED_W : BATTERY_W) + BATTERY_NUB_W +
@@ -192,6 +197,18 @@ static int32_t battery_width(bool numbered, bool with_bolt) {
 }
 
 static void battery(lv_obj_t *bar, bool numbered, bool with_bolt) {
+	if (ui_icon_status_legacy() && !with_bolt &&
+	        ui_status.battery != FW89_BATTERY_UNKNOWN) {
+		unsigned percent = ui_status.battery > 100 ? 100 : ui_status.battery;
+		unsigned color = percent <= 10 ? 2 : percent <= 20 ? 1 : 0;
+		unsigned level = (percent + 9) / 10;
+		if (level > 10)
+			level = 10;
+		char key[24];
+		snprintf(key, sizeof(key), "bat.%u.%u.%u", status_light(), color, level);
+		if (ui_icon_status_art(bar, key, 40))
+			return;
+	}
 	if (!numbered && ui_icon_in_pack(battery_icon(), UI_IS_STATUS)) {
 		ui_icon(bar, battery_icon() | FW89_ICON_FILL, UI_IS_STATUS,
 		        ui_status.charging || ui_status.battery <= 10 ? battery_color()
@@ -229,6 +246,12 @@ static bool in_service(void) {
 	return ui_status.registration == FW89_REG_REGISTERED || ui_status.registration == FW89_REG_ROAMING;
 }
 
+static unsigned status_light(void) {
+	bool light = false;
+	fw89_theme_selected(&light);
+	return light ? 1u : 0u;
+}
+
 static int32_t signal_bar_h(int i) {
 	return ui_icon_px(UI_IS_STATUS) * (5 + 3 * i) / 14;
 }
@@ -236,6 +259,7 @@ static int32_t signal_bar_h(int i) {
 static int32_t signal_width(void) {
 	return !ui_status.gsm                                 ? 0
 	       : ui_status.registration == FW89_REG_RADIO_OFF ? ui_icon_art_px(UI_IS_STATUS)
+	       : ui_icon_status_legacy()                    ? 26
 	       : 4 * ((ui_icon_px(UI_IS_STATUS) - 3) / 4) + 3;
 }
 
@@ -260,6 +284,13 @@ static void signal_bars(lv_obj_t *bar) {
 	if (ui_status.registration == FW89_REG_RADIO_OFF) {
 		ui_icon(bar, FW89_ICON_AIRPLANE | FW89_ICON_FILL, UI_IS_STATUS, UI_C_STATUSBAR_FOREGROUND);
 		return;
+	}
+	if (ui_icon_status_legacy()) {
+		unsigned level = in_service() ? (ui_status.signal > 4 ? 4 : ui_status.signal) : 0;
+		char key[24];
+		snprintf(key, sizeof(key), "sig.%u.%u", status_light(), level);
+		if (ui_icon_status_art(bar, key, 40))
+			return;
 	}
 	if (!in_service()) {
 		lv_obj_t *o = ui_box(bar);

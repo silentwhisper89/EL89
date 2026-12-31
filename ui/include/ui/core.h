@@ -134,6 +134,9 @@ extern char ui_icon_lost[64]; /* the last such icon that was drawn, "" for none 
 #endif
 /* Whether ui_icon() would draw a pack's picture for it. */
 bool ui_icon_in_pack(unsigned icon, enum ui_icon_size size);
+/* An old .el89icons status set in use: its signal/battery records are drawn by key. */
+bool ui_icon_status_legacy(void);
+lv_obj_t *ui_icon_status_art(lv_obj_t *parent, const char *key, unsigned max);
 /* An app's picture from the pack, up to max pixels in a box of max a side, or NULL without one: the
    caller draws the app's icon. app is an app's or module's id, UI_ICON_MENU_OTHER, or a Java
    program's target id: its own icon, once it is read. A single-colour picture has the object's text
