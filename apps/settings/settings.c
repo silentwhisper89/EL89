@@ -11,6 +11,7 @@
 #include <fw89/system/card.h>
 #include <fw89/system/idle.h>
 #include <fw89/system/store.h>
+#include <fw89/system/style.h>
 #include <fw89/system/target.h>
 #include <fw89/t9.h>
 
@@ -393,7 +394,28 @@ static void push_widgets(fw89_app *app) {
 
 static const struct fw89_screen_def status_bar_def;
 
-enum { A_THEME, A_ICONS, A_FONTS, A_WALLPAPER, A_STATUS, A_WIDGETS, A_GRID, A_SWITCHER, A_COUNT };
+static void selector_style_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
+	(void)s;
+	radio(r, fw89_tr(i ? "settings.style_gloss" : "settings.style_flat"),
+	        fw89_style_relief() == (i == 1));
+}
+
+static void selector_style_activate(fw89_screen *s, unsigned row) {
+	(void)s;
+	if (fw89_style_set_relief(row != 0))
+		fw89_toast(fw89_tr("settings.save_failed"), FW89_ICON_WARNING);
+}
+
+static void selector_style_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("settings.style"));
+	fw89_list(s, 2, FW89_ROW_SINGLE, selector_style_row, fw89_style_relief() ? 1 : 0);
+	back_softkeys(s, true);
+}
+
+static const struct fw89_screen_def selector_style_def = {
+        .id = "selector-style", .build = selector_style_build, .activate = selector_style_activate};
+
+enum { A_THEME, A_ICONS, A_FONTS, A_STYLE, A_WALLPAPER, A_STATUS, A_WIDGETS, A_GRID, A_SWITCHER, A_COUNT };
 
 static void appearance_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 	(void)s;
@@ -417,6 +439,14 @@ static void appearance_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 		r->kind = FW89_ROW_SINGLE;
 		r->icon = FW89_ICON_FILE_TEXT;
 		r->label = fw89_tr("fonts.title");
+		r->tail = FW89_TAIL_NEXT;
+		return;
+	}
+	if (i == A_STYLE) {
+		r->kind = FW89_ROW_DOUBLE;
+		r->icon = FW89_ICON_GEAR_SIX;
+		r->label = fw89_tr("settings.style");
+		r->sub = fw89_tr(fw89_style_relief() ? "settings.style_gloss" : "settings.style_flat");
 		r->tail = FW89_TAIL_NEXT;
 		return;
 	}
@@ -465,6 +495,8 @@ static void appearance_activate(fw89_screen *s, unsigned row) {
 		icon_packs_push(app);
 	else if (row == A_FONTS)
 		fonts_push(app);
+	else if (row == A_STYLE)
+		fw89_screen_push(app, &selector_style_def, NULL);
 	else if (row == A_WALLPAPER) {
 		if (fw89_wallpaper_set(NULL) == 0)
 			fw89_toast(fw89_tr("settings.wallpaper_done"), FW89_ICON_CHECK_CIRCLE);

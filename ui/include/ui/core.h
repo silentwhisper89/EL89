@@ -99,6 +99,8 @@ lv_opa_t ui_color_opa(enum ui_color c);
 const lv_font_t *ui_builtin_font(enum ui_type t);
 void ui_fonts_start(void);
 const lv_font_t *ui_font(enum ui_type t);
+/* The old selector style setting (ui-style/relief), restored at UI start. */
+void ui_style_restore(void);
 int32_t ui_line(enum ui_type t);
 const lv_font_t *ui_icon_font(enum ui_icon_size size);
 int32_t ui_icon_px(enum ui_icon_size size);
