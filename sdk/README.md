@@ -274,6 +274,9 @@ version added, for choosing that oldest version.
 
 EL89 0.88.2 restores the old `.el89theme`, `.el89icons` and `.el89font` engines
 and the old Typography/Selector/status-bar chrome without changing API 0.106.
+
+EL89 0.88.3 makes Agave Browser 1.17 a default app package and the main-menu browser;
+API 0.106 is unchanged.
 | 0.103 | Streaming playback through `fw89_pcm_*`, `fw89_audio_tone`, and `fw89_code_sync` for runtime-generated code |
 
 ## The function table and the exports

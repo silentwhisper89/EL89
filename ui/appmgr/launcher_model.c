@@ -12,7 +12,7 @@
 static const struct launcher_node root[] = {
         APP("apps"),
         APP("messages"),
-        APP("browser"),
+        APP("agave"),
         APP("camera"),
         APP("music"),
         APP("files"),

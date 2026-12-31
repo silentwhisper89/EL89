@@ -1,8 +1,9 @@
 # EL89 (FW89)
 
 This repository is the EL89 firmware for the Siemens EL71/E71, a fork of FW89 kept on the
-upstream tree. EL89 0.88.2 merges FW89 0.104 (SDK API 0.106) and restores the full early
-EL89 look: the 7cmOS launcher and old browser, S40v3 application icons, the old
+upstream tree. EL89 0.88.3 merges FW89 0.104 (SDK API 0.106) and makes Agave Browser 1.17
+the default Browser item, as a package among the default apps. 0.88.2 restored the full
+early EL89 look: the 7cmOS launcher, S40v3 application icons, the old
 `.el89theme`/`.el89icons`/`.el89font` packs, Typography and Selector style, and the old
 chrome gloss/relief and status bar. See [EL89.md](EL89.md) for the EL89 changes and the
 app packages (kept outside Git); the `v0.87.0` tag is the old pack-stack release.
