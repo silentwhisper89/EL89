@@ -274,6 +274,10 @@ bool accessory_uart_peer(void) {
 	return s != HEADSET && (s != EMPTY || hal_gpio_read(FW89_GPIO_AC_RX));
 }
 
+bool accessory_usb_cable(void) {
+	return state == OTHER && code == 0xdd;
+}
+
 bool accessory_vibra_locked(void) {
 	return state == OTHER || state == USB;
 }
@@ -300,7 +304,7 @@ enum accessory_usb_path accessory_usb_sample(uint32_t lines) {
 	/* DCA-540: a data-only USB cable, code 0xDD.  It has no charging supply, and its
 	 * lines read like a serial cable's, so the generic sample below would call it
 	 * "a PC's power, no USB cable".  The stock sees it as USB; do the same. */
-	if (state == OTHER && code == 0xdd)
+	if (accessory_usb_cable())
 		return ACCESSORY_USB_CANDIDATE;
 	return taken || high ? ACCESSORY_USB_WAIT : ACCESSORY_USB_CANDIDATE;
 }
