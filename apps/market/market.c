@@ -636,7 +636,12 @@ static void browse(struct market *m, fw89_screen *s, unsigned page, const char *
 		unsigned sdk = fw89_api_version();
 		int n;
 		if (m->packs) {
-			const char *packs_root = !strcmp(m->platform, "sgold") ? "/v1/sgold/packs" : "/v1/packs";
+			char branch_packs[32];
+			const char *packs_root = "/v1/packs";
+			if (!strcmp(m->platform, "sgold") || !strcmp(m->platform, "sgold-130x130")) {
+				snprintf(branch_packs, sizeof(branch_packs), "/v1/%s/packs", m->platform);
+				packs_root = branch_packs;
+			}
 			n = snprintf(path, sizeof(path),
 			        "%s/%s.json?platform=%s&screen=%dx%d&sdk=%u.%u&page=%u&limit=%u",
 			        packs_root, m->packs == PACK_THEME ? "themes" : "icons", m->platform,
@@ -1160,7 +1165,7 @@ static int create(fw89_app *app) {
 	load_endpoint(m);
 	fw89_device_info(&m->device);
 #ifdef FW89_SGOLD_FULL
-	m->platform = "sgold";
+	m->platform = "sgold-130x130";
 #else
 	m->platform = !strcmp(m->device.model, "E71") || !strcmp(m->device.model, "EL71")
 	                      ? "sgold2-240x320"

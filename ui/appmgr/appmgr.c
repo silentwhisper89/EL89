@@ -1100,8 +1100,10 @@ static void home_clock(lv_obj_t *c, bool compact_clock) {
 		lv_obj_set_style_pad_bottom(
 		        ap_label, compact_clock ? 0 : (UI_TYPE_DISPLAY_LINE - UI_TYPE_TITLE_LINE) / 4, 0);
 	}
-	ui_date_short(buf, sizeof(buf), wd, md, mo);
-	ui_label(c, home_fit_style(c, buf, UI_T_TITLE, 0), UI_C_TEXT, buf);
+	if (!UI_SQUARE) {
+		ui_date_short(buf, sizeof(buf), wd, md, mo);
+		ui_label(c, home_fit_style(c, buf, UI_T_TITLE, 0), UI_C_TEXT, buf);
+	}
 }
 
 static void home_line(lv_obj_t *box, int style, int color, const char *text) {
