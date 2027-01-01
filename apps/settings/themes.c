@@ -8,7 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
+#include <fw89/fs.h>
 #include <fw89/system/theme.h>
 
 #include "settings.h"
@@ -146,6 +148,7 @@ struct details {
 	struct fw89_theme_info info;
 	char path[512];     /* the file to install; "" for an installed scheme */
 	char installed[32]; /* the version it replaces */
+	bool pack;          /* an .el89theme pack, whose image set may go to the card */
 };
 
 static void free_ctx(fw89_screen *s) {
@@ -184,15 +187,13 @@ static void details_build(fw89_screen *s) {
 		fw89_softkeys(s, NULL, FW89_ICON_NONE, fw89_tr("ui.back"));
 }
 
-static bool install_key(fw89_screen *s, const struct fw89_key *k) {
-	if (!pressed(k, FW89_ROLE_SOFT_LEFT) && !pressed(k, FW89_ROLE_CENTER))
-		return false;
+static bool install_now(fw89_screen *s, bool card) {
 	struct details *d = fw89_screen_ctx(s);
 	fw89_app *app = fw89_screen_app(s);
 	/* Opened during this scheme's trial, whose screen is still there. */
 	bool on_trial = fw89_theme_trial_seconds() &&
 	                !strcmp(fw89_theme_scheme_id(fw89_theme_selected(NULL)), d->info.id);
-	int ret = fw89_theme_install(d->path);
+	int ret = d->pack ? fw89_theme_pack_install_to(d->path, card) : fw89_theme_install(d->path);
 	int index = ret < 0 ? ret : fw89_theme_find(d->info.id);
 	if (index >= 0 && !on_trial) {
 		bool light;
@@ -210,6 +211,23 @@ static bool install_key(fw89_screen *s, const struct fw89_key *k) {
 	return true;
 }
 
+static void target_chosen(fw89_screen *s, bool card) {
+	(void)install_now(s, card);
+}
+
+static bool install_key(fw89_screen *s, const struct fw89_key *k) {
+	if (!pressed(k, FW89_ROLE_SOFT_LEFT) && !pressed(k, FW89_ROLE_CENTER))
+		return false;
+	struct details *d = fw89_screen_ctx(s);
+	if (d->pack) {
+		settings_choose_target(s, fw89_tr("settings.install_target"),
+		                       !strncmp(d->path, "/card/", 6), target_chosen);
+		return true;
+	}
+	install_now(s, false);
+	return true;
+}
+
 static const struct fw89_screen_def info_def = {
         .id = "theme-info", .build = details_build, .destroy = free_ctx};
 static const struct fw89_screen_def install_def = {
@@ -222,6 +240,7 @@ void themes_import(fw89_app *app, const char *path) {
 		struct fw89_theme_info old;
 		int index = fw89_theme_find(d->info.id);
 		snprintf(d->path, sizeof(d->path), "%s", path);
+		d->pack = !strcasecmp(fw89_path_ext(path), "el89theme");
 		if (index >= 0)
 			snprintf(d->installed, sizeof(d->installed), "%s",
 			        fw89_theme_info((unsigned)index, &old) < 0 ? "?" : old.version);
@@ -343,6 +362,8 @@ static void option_chosen(fw89_screen *s, int option) {
 	struct fw89_folder_pick pick = {.title = fw89_tr("theme.install_title"), .done = file_chosen};
 	switch (option) {
 		case O_INSTALL:
+			if (settings_card_mounted())
+				pick.start = "/card";
 			fw89_file_pick(app, &pick, NULL);
 			break;
 		case O_INFO:

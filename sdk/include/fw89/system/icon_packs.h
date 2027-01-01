@@ -63,6 +63,10 @@ int fw89_icon_pack_file_info(const char *path, struct fw89_icon_pack_info *info)
    pack, -ELOOP if that falls back on it, -ENOSPC with FW89_ICON_PACK_MAX installed. */
 struct fw89_icon_install;
 int fw89_icon_install_open(const char *path, struct fw89_icon_install **out);
+/* The same, but stores the installed .7cicons on the phone (ICONS_DIR) or the card
+   (/card/Icons7); the other copy of the same pack is removed. */
+int fw89_icon_install_open_to(
+        const char *path, bool card, struct fw89_icon_install **out);
 int fw89_icon_install_step(struct fw89_icon_install *in);
 void fw89_icon_install_close(struct fw89_icon_install *in);
 

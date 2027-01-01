@@ -512,6 +512,14 @@ int fw89_theme_install(const char *path) {
 	return ret < 0 ? ret : 0;
 }
 
+int fw89_theme_pack_install_to(const char *path, bool card) {
+	bool handled = false;
+	if (!path)
+		return -EINVAL;
+	int ret = ui_theme_pack_install_to(path, card, &handled);
+	return handled ? ret : -EINVAL;
+}
+
 int fw89_theme_export(unsigned index, const char *folder, char *path, size_t len) {
 	const struct installed *in = installed_at(index);
 	if (fw89_theme_builtin(index) || !in)

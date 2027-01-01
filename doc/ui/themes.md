@@ -12,6 +12,12 @@ light variant. Options installs a file, and shows, exports or deletes an install
 on a `.7cscheme` or `.el89theme` file in Files opens the same installer. The App Store's
 Themes & icons section lists theme files from its store and opens this installer as well.
 
+When an `.el89theme` pack is installed and a memory card is mounted, Settings asks where to put
+its image set: **Phone memory** or **Memory card**. The image set is extracted to
+`/data/Themes/ID` or `/card/Themes/ID`. The small `.7cscheme` colour file is always installed
+among the schemes in phone memory, so the scheme stays listed if the card is removed; its
+pictures are then absent. The `ID` is the scheme's id, for example `user.el89.theme.sky`.
+
 - **Trial:** colours of a file can make the phone unreadable, so an installed scheme is shown for
   15 s first. Without *Keep* the scheme before it returns, also after a restart. END counts as
   Cancel.
@@ -109,6 +115,10 @@ copy"; the trial takes the preview's place.
 - Installed files are `/data/fw89var/settings/themes/ID.7cscheme`, 64 at most. The choice is the
   setting `theme` in the namespace `system`: `user.terra/light`. If it can't be loaded at the start,
   FW89's own scheme is shown.
+- An `.el89theme` pack's image set, including the three selection backgrounds, is in
+  `/data/Themes/ID` or `/card/Themes/ID`; the scheme loads it when selected. The `.7cscheme` in
+  `/data/fw89var/settings/themes` stays the scheme's index. Installing the pack to one storage
+  removes its image set from the other.
 - The built-in wallpaper is tinted to the scheme; a user's picture isn't.
 
 Tests: `ui.scheme` compares the phone's resolver with the model on the built-in schemes and on valid

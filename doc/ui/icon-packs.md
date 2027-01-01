@@ -22,6 +22,11 @@ replaced by a file; opening a file whose id is an image pack's selects that pack
 `.7cicons` or `.el89icons` file in Files opens the same installer; the pack is then in use. The App
 Store's Themes & icons section lists icon-pack files from its store and opens this installer as well.
 
+When a memory card is mounted, installing a pack asks where to keep it: **Phone memory** or
+**Memory card**. The installed file is `/data/fw89var/settings/icons/ID.7cicons` or
+`/card/Icons7/ID.7cicons`; the same pack on the other storage is removed. Packs on both are listed,
+phone memory first when the same id is in both.
+
 ## FW89's packs
 
 | Pack | Look | Groups | Licence |
@@ -133,8 +138,9 @@ An icon that no pack in the chain has is FW89's own.
 - **The package has another file, `large.icons`:** FW89's own icons at the hero size that the image
   lacks ([Adding an icon](README.md#adding-an-icon); the format is in `tools/ui/gen_large_icons.py`).
   They are read and kept in memory like a pack's pictures, but aren't a pack: no list shows them.
-- Installed files are `/data/fw89var/settings/icons/ID.7cicons`, as they came. The choices are the
-  settings `icons_apps`, `icons_system` and `icons_status` in the namespace `system`.
+- Installed files are `/data/fw89var/settings/icons/ID.7cicons` or
+  `/card/Icons7/ID.7cicons`, as they came; the storage is chosen when installing. The choices are
+  the settings `icons_apps`, `icons_system` and `icons_status` in the namespace `system`.
 - **Installing decodes every picture first,** so a broken one is found before the pack is used. That
   takes about 11–14 s for 250 pictures in the emulator with a build, in steps with a progress
   dialog that can be cancelled.

@@ -22,9 +22,14 @@
 #ifndef FONT_DIR
 #define FONT_DIR FW89_VAR_SETTINGS "/fonts"
 #endif
+#ifndef FONT_CARD_DIR
+#define FONT_CARD_DIR "/card/Fonts"
+#endif
 #define CHOICE FONT_DIR "/selected"
+#define DIR_LEN \
+	(sizeof(FONT_DIR) > sizeof(FONT_CARD_DIR) ? sizeof(FONT_DIR) : sizeof(FONT_CARD_DIR))
 /* A slash and any unsigned. */
-#define PATH_LEN (sizeof(FONT_DIR) + 11)
+#define PATH_LEN (DIR_LEN + 11)
 #define BPP      (UI_DENSITY_COMPACT ? 1 : 4)
 #define MAGIC    (0x464e0100u + BPP)
 #define LIMIT    (UI_DENSITY_COMPACT ? 128u * 1024 : 384u * 1024)
@@ -217,8 +222,22 @@ static uint32_t checksum(struct pack *p) {
 	return sum;
 }
 
+static void slot_path_in(char *path, const char *dir, unsigned slot) {
+	snprintf(path, PATH_LEN, "%s/%u", dir, slot);
+}
+
 static void slot_path(char *path, unsigned slot) {
-	snprintf(path, PATH_LEN, FONT_DIR "/%u", slot);
+	slot_path_in(path, FONT_DIR, slot);
+}
+
+static void card_slot_path(char *path, unsigned slot) {
+	slot_path_in(path, FONT_CARD_DIR, slot);
+}
+
+static bool slot_file_exists(const char *dir, unsigned slot) {
+	char path[PATH_LEN];
+	slot_path_in(path, dir, slot);
+	return !access(path, F_OK);
 }
 
 static bool valid_header(const struct header *h) {
@@ -272,11 +291,7 @@ static bool complete(const char *path, void *ctx) {
 	return true;
 }
 
-int fw89_font_name(unsigned slot, char name[FW89_FONT_NAME]) {
-	if (!slot || slot > FW89_FONT_SLOTS)
-		return -EINVAL;
-	char path[PATH_LEN];
-	slot_path(path, slot);
+static int font_name_at(const char *path, char name[FW89_FONT_NAME]) {
 	int fd = safefile_open(path, complete, NULL);
 	if (fd < 0)
 		return fd;
@@ -289,31 +304,69 @@ int fw89_font_name(unsigned slot, char name[FW89_FONT_NAME]) {
 	return 0;
 }
 
-int fw89_font_install(struct fw89_font_job *j) {
+int fw89_font_name(unsigned slot, char name[FW89_FONT_NAME]) {
+	if (!slot || slot > FW89_FONT_SLOTS)
+		return -EINVAL;
+	char path[PATH_LEN];
+	slot_path(path, slot);
+	int r = font_name_at(path, name);
+	if (!r)
+		return 0;
+	card_slot_path(path, slot);
+	int rc = font_name_at(path, name);
+	if (!rc)
+		return 0;
+	return r != -ENOENT ? r : rc;
+}
+
+int fw89_font_install_to(struct fw89_font_job *j, bool card) {
 	if (j->index != TOTAL)
 		return -EINVAL;
-	int r = safefile_mkdirs(FONT_DIR);
+	const char *dir = card ? FONT_CARD_DIR : FONT_DIR;
+	int r = safefile_mkdirs(dir);
 	if (r)
 		return r;
 	unsigned slot = 0;
+	bool move = false;
 	for (unsigned i = 1; i <= FW89_FONT_SLOTS; i++) {
 		char name[FW89_FONT_NAME];
 		r = fw89_font_name(i, name);
 		if (!r) {
-			if (!strcmp(name, j->pack->h.name))
+			if (strcmp(name, j->pack->h.name))
+				continue;
+			bool on_phone = slot_file_exists(FONT_DIR, i);
+			bool on_card = slot_file_exists(FONT_CARD_DIR, i);
+			if (card ? on_card : on_phone)
 				return -EEXIST;
-		} else if (r != -ENOENT && r != -EINVAL)
+			slot = i;
+			move = true;
+			break;
+		}
+		if (r != -ENOENT && r != -EINVAL)
 			return r;
-		else if (!slot)
+		if (!slot)
 			slot = i;
 	}
 	if (!slot)
 		return -ENOSPC;
 	char path[PATH_LEN];
-	slot_path(path, slot);
+	slot_path_in(path, dir, slot);
 	j->pack->h.check = checksum(j->pack);
 	r = safefile_replace(path, j->pack, j->pack->h.size);
-	return r ? r : (int)slot;
+	if (r)
+		return r;
+	if (move) {
+		if (card)
+			slot_path(path, slot);
+		else
+			card_slot_path(path, slot);
+		(void)unlink(path);
+	}
+	return (int)slot;
+}
+
+int fw89_font_install(struct fw89_font_job *j) {
+	return fw89_font_install_to(j, false);
 }
 
 /* Stable LVGL font addresses let existing labels remeasure when the selection changes.
@@ -379,16 +432,26 @@ static void discard_unused(void) {
 	}
 }
 
+static struct pack *load_slot(unsigned slot) {
+	const char *dirs[] = {FONT_DIR, FONT_CARD_DIR};
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		char path[PATH_LEN];
+		slot_path_in(path, dirs[i], slot);
+		safefile_recover(path, complete, NULL);
+		struct pack *p = load(path);
+		if (p)
+			return p;
+	}
+	return NULL;
+}
+
 static int apply(uint8_t ids[FW89_FONT_ROLES], bool save) {
 	for (unsigned i = 0; i < FW89_FONT_ROLES; i++) {
 		unsigned id = ids[i];
 		if (id > FW89_FONT_SLOTS)
 			return -EINVAL;
 		if (id && !loaded[id]) {
-			char path[PATH_LEN];
-			slot_path(path, id);
-			safefile_recover(path, complete, NULL);
-			loaded[id] = load(path);
+			loaded[id] = load_slot(id);
 			if (!loaded[id]) {
 				if (save) {
 					discard_unused();
@@ -488,9 +551,19 @@ int fw89_font_remove(unsigned slot) {
 		if (r)
 			return r;
 	}
+	bool removed = false;
 	char path[PATH_LEN];
 	slot_path(path, slot);
-	return unlink(path) ? -errno : 0;
+	if (!unlink(path))
+		removed = true;
+	else if (errno != ENOENT)
+		return -errno;
+	card_slot_path(path, slot);
+	if (!unlink(path))
+		removed = true;
+	else if (errno != ENOENT)
+		return -errno;
+	return removed ? 0 : -ENOENT;
 }
 
 /* Render a few glyphs before committing to a full conversion. */

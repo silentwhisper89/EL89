@@ -13,12 +13,18 @@ expect files/folder
 key center                      # bars.7cicons
 expect settings/icon-pack-install
 key soft_left
+expect settings/icon-pack-install+sheet
+key up                          # Phone memory
+key center
 @wait files/folder+toast 20
 key down
 key center                      # shapes.7cicons
 expect settings/icon-pack-install
 shot install
 key soft_left
+expect settings/icon-pack-install+sheet
+key up                          # Phone memory
+key center
 @wait files/folder+toast 20
 shot installed
 @restart

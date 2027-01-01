@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Settings only. All operations run on the UI thread. Slot zero means the built-in face. */
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 enum {
@@ -20,6 +21,9 @@ void fw89_font_close(struct fw89_font_job *job);
 void fw89_font_preview(struct fw89_font_job *job, uint16_t *pixels, int width, int height,
         uint16_t fg, uint16_t bg);
 int fw89_font_install(struct fw89_font_job *job);
+/* The same, but stores the converted font on the phone or the card (/card/Fonts); slots are
+   shared, so at most FW89_FONT_SLOTS fonts live in both together. */
+int fw89_font_install_to(struct fw89_font_job *job, bool card);
 int fw89_font_name(unsigned slot, char name[FW89_FONT_NAME]);
 unsigned fw89_font_selected(enum fw89_font_role role);
 int fw89_font_select(enum fw89_font_role role, unsigned slot);

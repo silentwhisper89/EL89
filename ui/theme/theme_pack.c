@@ -2,10 +2,11 @@
 /*
  * Siemens theme packs (.el89theme). A pack is a flat container like the icon/font packs:
  * a 160-byte header and records for theme.7cscheme, wallpaper, header, statusbar, softbar and
- * the three selection backgrounds. Installing extracts it to /data/Themes/<user-id>/ and
- * installs its embedded .7cscheme into the current scheme store; the theme engine activates
- * its image assets when that scheme is selected. The Settings theme installer detects the
- * EL89THEM magic and uses this path transparently for old .el89theme files.
+ * the three selection backgrounds. Installing extracts it to /data/Themes/<user-id>/ or, when
+ * asked, /card/Themes/<user-id>/ and installs its embedded .7cscheme into the current scheme
+ * store; the theme engine activates its image assets when that scheme is selected. The Settings
+ * theme installer detects the EL89THEM magic and uses this path transparently for old .el89theme
+ * files.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -623,7 +624,7 @@ int ui_theme_pack_file_info(const char *path, struct fw89_theme_info *info, bool
 	return rc;
 }
 
-int ui_theme_pack_install(const char *path, bool *handled) {
+int ui_theme_pack_install_to(const char *path, bool card, bool *handled) {
 	*handled = false;
 	bool is_pack = false;
 	int rc = pack_magic(path, &is_pack);
@@ -633,22 +634,29 @@ int ui_theme_pack_install(const char *path, bool *handled) {
 		return 0;
 	*handled = true;
 	char id[FW89_THEME_ID_MAX] = {0};
-	rc = install_pack(path, false, id, sizeof(id));
+	rc = install_pack(path, card, id, sizeof(id));
 	if (rc)
 		return rc;
 	char scheme[192];
-	if (snprintf(scheme, sizeof(scheme), "%s/%s/theme.7cscheme", TP_DIR, id) >=
-	        (int)sizeof(scheme))
+	if (snprintf(scheme, sizeof(scheme), "%s/%s/theme.7cscheme", card ? TP_CARD_DIR : TP_DIR,
+	            id) >= (int)sizeof(scheme))
 		return -ENAMETOOLONG;
 	return fw89_theme_install(scheme);
+}
+
+int ui_theme_pack_install(const char *path, bool *handled) {
+	return ui_theme_pack_install_to(path, false, handled);
 }
 
 void ui_theme_pack_remove_id(const char *scheme_id) {
 	if (!scheme_id || !*scheme_id)
 		return;
-	char path[192];
-	if (snprintf(path, sizeof(path), "%s/%s", TP_DIR, scheme_id) < (int)sizeof(path))
-		(void)ui_theme_pack_remove_path(path);
+	const char *dirs[] = {TP_DIR, TP_CARD_DIR};
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		char path[192];
+		if (snprintf(path, sizeof(path), "%s/%s", dirs[i], scheme_id) < (int)sizeof(path))
+			(void)ui_theme_pack_remove_path(path);
+	}
 }
 
 void ui_theme_pack_activate_id(const char *scheme_id) {
@@ -656,11 +664,15 @@ void ui_theme_pack_activate_id(const char *scheme_id) {
 		ui_theme_pack_activate(NULL);
 		return;
 	}
-	char path[192];
-	if (snprintf(path, sizeof(path), "%s/%s/theme.7cscheme", TP_DIR, scheme_id) >=
-	        (int)sizeof(path)) {
-		ui_theme_pack_activate(NULL);
+	const char *dirs[] = {TP_DIR, TP_CARD_DIR};
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		char path[192];
+		if (snprintf(path, sizeof(path), "%s/%s/theme.7cscheme", dirs[i], scheme_id) >=
+		            (int)sizeof(path) ||
+		        access(path, R_OK))
+			continue;
+		ui_theme_pack_activate(path);
 		return;
 	}
-	ui_theme_pack_activate(path);
+	ui_theme_pack_activate(NULL);
 }

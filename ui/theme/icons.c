@@ -30,16 +30,24 @@
 #ifndef ICONS_DIR /* the host tests' own */
 #define ICONS_DIR FW89_VAR_SETTINGS "/icons"
 #endif
+#ifndef ICONS_CARD_DIR
+#define ICONS_CARD_DIR "/card/Icons7"
+#endif
 #ifndef ICONS_ROM_DIR
 #define ICONS_ROM_DIR "/rom"
 #endif
 #define SUFFIX     ".7cicons"
 #define LARGE_FILE ICONS_ROM_DIR "/large.icons"
 #define DIR_LEN \
-	(sizeof(ICONS_DIR) > sizeof(ICONS_ROM_DIR) ? sizeof(ICONS_DIR) : sizeof(ICONS_ROM_DIR))
+	(sizeof(ICONS_DIR) > sizeof(ICONS_ROM_DIR)                                   \
+	         ? (sizeof(ICONS_DIR) > sizeof(ICONS_CARD_DIR) ? sizeof(ICONS_DIR)   \
+	                                                       : sizeof(ICONS_CARD_DIR)) \
+	         : (sizeof(ICONS_ROM_DIR) > sizeof(ICONS_CARD_DIR) ? sizeof(ICONS_ROM_DIR) \
+	                                                           : sizeof(ICONS_CARD_DIR)))
 #define PATH_LEN    (DIR_LEN + FW89_ICON_PACK_ID_MAX + sizeof(SUFFIX) + sizeof(".tmp"))
 #define ROM_MAX     16 /* packs in the image */
 #define PACKS_MAX   (ROM_MAX + FW89_ICON_PACK_MAX)
+#define SCAN_MAX    (ROM_MAX + 2 * FW89_ICON_PACK_MAX)
 #define CACHE_MAX   (UI_DENSITY_COMPACT ? 32u * 1024 : 96u * 1024) /* pictures nothing shows */
 #define COPY_STEP   8192u
 #define APP_KEY_LEN 96
@@ -80,6 +88,7 @@ struct listed {
 	char fallback[FW89_ICON_PACK_ID_MAX];
 	enum fw89_icon_group group;
 	bool rom;
+	bool card;
 };
 static struct listed *list; /* the image's first, each part sorted by id */
 static unsigned nlist, ninstalled;
@@ -88,12 +97,20 @@ static unsigned list_serial; /* changes with the installed packs */
 
 /* --- Installed packs ------------------------------------------------------------------------ */
 
+static void dir_path(char *buf, const char *dir, const char *id) {
+	snprintf(buf, PATH_LEN, "%s/%s" SUFFIX, dir, id);
+}
+
 static void file_path(char *buf, const char *id) {
-	snprintf(buf, PATH_LEN, ICONS_DIR "/%s" SUFFIX, id);
+	dir_path(buf, ICONS_DIR, id);
+}
+
+static void card_path(char *buf, const char *id) {
+	dir_path(buf, ICONS_CARD_DIR, id);
 }
 
 static void rom_path(char *buf, const char *id) {
-	snprintf(buf, PATH_LEN, ICONS_ROM_DIR "/%s" SUFFIX, id);
+	dir_path(buf, ICONS_ROM_DIR, id);
 }
 
 bool fw89_icon_pack_in_image(const char *id) {
@@ -110,11 +127,17 @@ static bool valid(const char *path, void *ctx) {
 	return !ret;
 }
 
-/* The image's pack goes before an installed one with its id. */
+/* The image's pack goes before an installed one with its id; phone memory goes before the card. */
 static int open_pack(const char *id, struct ui_pack **out) {
 	char path[PATH_LEN];
 	bool rom = fw89_icon_pack_in_image(id);
-	(rom ? rom_path : file_path)(path, id);
+	if (rom)
+		rom_path(path, id);
+	else {
+		file_path(path, id);
+		if (access(path, R_OK))
+			card_path(path, id);
+	}
 	*out = NULL;
 	int ret = rom ? 0 : safefile_recover(path, valid, NULL);
 	if (ret >= 0)
@@ -137,35 +160,57 @@ static void relist(void) {
 	list_serial++;
 }
 
+static bool listed_has(const char *id) {
+	for (unsigned i = 0; i < nlist; i++)
+		if (!strcmp(list[i].id, id))
+			return true;
+	return false;
+}
+
+static void add_listed(const char *id, bool rom) {
+	struct ui_pack *p;
+	int ret = open_pack(id, &p);
+	if (ret) {
+		printf("icons: %s: error %d\n", id, ret);
+		return;
+	}
+	struct listed *l = &list[nlist++];
+	strcpy(l->id, p->info.id);
+	strcpy(l->name, p->info.name);
+	strcpy(l->fallback, p->info.fallback);
+	l->group = p->info.group;
+	l->rom = rom;
+	if (!rom) {
+		char internal[PATH_LEN];
+		file_path(internal, id);
+		l->card = access(internal, R_OK) != 0;
+		ninstalled++;
+	}
+	ui_pack_close(p);
+}
+
 static void refresh(void) {
 	if (listed)
 		return;
 	free(list);
 	nlist = ninstalled = 0;
 	list = calloc(PACKS_MAX, sizeof(*list));
-	char (*ids)[FW89_ICON_PACK_ID_MAX] = calloc(PACKS_MAX, sizeof(*ids));
-	unsigned nrom = 0, n = 0;
+	char (*ids)[FW89_ICON_PACK_ID_MAX] = calloc(SCAN_MAX, sizeof(*ids));
+	unsigned nrom = 0, ninternal = 0, ncard = 0;
 	if (list && ids) {
 		nrom = ui_store_ids(ICONS_ROM_DIR, SUFFIX, ids[0], sizeof(ids[0]), ROM_MAX);
-		n = nrom + ui_store_ids(ICONS_DIR, SUFFIX, ids[nrom], sizeof(ids[0]), FW89_ICON_PACK_MAX);
-	}
-	for (unsigned i = 0; i < n; i++) {
-		struct ui_pack *p;
-		if (i >= nrom && fw89_icon_pack_in_image(ids[i]))
-			continue;
-		int ret = open_pack(ids[i], &p);
-		if (ret) {
-			printf("icons: %s: error %d\n", ids[i], ret);
-			continue;
+		ninternal = ui_store_ids(ICONS_DIR, SUFFIX, ids[nrom], sizeof(ids[0]),
+		                         FW89_ICON_PACK_MAX);
+		ncard = ui_store_ids(ICONS_CARD_DIR, SUFFIX, ids[nrom + ninternal], sizeof(ids[0]),
+		                     FW89_ICON_PACK_MAX);
+		for (unsigned i = 0; i < nrom; i++)
+			add_listed(ids[i], true);
+		for (unsigned i = nrom; i < nrom + ninternal + ncard; i++) {
+			if (fw89_icon_pack_in_image(ids[i]) || listed_has(ids[i]) ||
+			    ninstalled >= FW89_ICON_PACK_MAX)
+				continue;
+			add_listed(ids[i], false);
 		}
-		struct listed *l = &list[nlist++];
-		strcpy(l->id, p->info.id);
-		strcpy(l->name, p->info.name);
-		strcpy(l->fallback, p->info.fallback);
-		l->group = p->info.group;
-		l->rom = i < nrom;
-		ninstalled += !l->rom;
-		ui_pack_close(p);
 	}
 	free(ids);
 	if (nlist)
@@ -581,7 +626,12 @@ int fw89_icon_pack_export(const char *id, const char *folder, char *path, size_t
 	const struct listed *l = listed_id(id);
 	if (!l)
 		return -ENOENT;
-	(l->rom ? rom_path : file_path)(from, id);
+	if (l->rom)
+		rom_path(from, id);
+	else if (l->card)
+		card_path(from, id);
+	else
+		file_path(from, id);
 	return ui_store_export(from, folder, id, SUFFIX, path, len);
 }
 
@@ -615,9 +665,19 @@ int fw89_icon_pack_delete(const char *id) {
 		if (ret < 0)
 			return ret;
 	}
+	bool removed = false;
 	file_path(path, gone);
-	if (unlink(path) < 0)
+	if (!unlink(path))
+		removed = true;
+	else if (errno != ENOENT)
 		return -errno;
+	card_path(path, gone);
+	if (!unlink(path))
+		removed = true;
+	else if (errno != ENOENT)
+		return -errno;
+	if (!removed)
+		return -ENOENT;
 	relist();
 	reload(gone);
 	return 0;
@@ -631,6 +691,7 @@ struct fw89_icon_install {
 	unsigned checked; /* pictures */
 	bool copying;
 	bool exists;      /* an old pack already converted into the image */
+	bool card;        /* install to the memory card */
 	uint32_t at, size; /* bytes of it */
 	char path[PATH_LEN];
 	struct safefile to;
@@ -651,13 +712,15 @@ static int check_fallback(const struct fw89_icon_pack_info *info) {
 	return -ELOOP;
 }
 
-int fw89_icon_install_open(const char *path, struct fw89_icon_install **out) {
+int fw89_icon_install_open_to(
+        const char *path, bool card, struct fw89_icon_install **out) {
 	struct stat st;
 	*out = NULL;
 	struct fw89_icon_install *in = calloc(1, sizeof(*in));
 	if (!in)
 		return -ENOMEM;
 	in->to.fd = -1;
+	in->card = card;
 	int ret = ui_pack_open(path, &in->pack);
 	if (!ret) {
 		const struct fw89_icon_pack_info *info = &in->pack->info;
@@ -690,6 +753,10 @@ int fw89_icon_install_open(const char *path, struct fw89_icon_install **out) {
 	return 0;
 }
 
+int fw89_icon_install_open(const char *path, struct fw89_icon_install **out) {
+	return fw89_icon_install_open_to(path, false, out);
+}
+
 int fw89_icon_install_step(struct fw89_icon_install *in) {
 	const struct ui_pack *p = in->pack;
 	int ret;
@@ -702,8 +769,13 @@ int fw89_icon_install_step(struct fw89_icon_install *in) {
 	}
 	if (!in->copying) {
 		in->copying = true;
-		file_path(in->path, p->info.id);
-		ret = safefile_mkdirs(ICONS_DIR);
+		if (in->card) {
+			card_path(in->path, p->info.id);
+			ret = safefile_mkdirs(ICONS_CARD_DIR);
+		} else {
+			file_path(in->path, p->info.id);
+			ret = safefile_mkdirs(ICONS_DIR);
+		}
 		if (ret >= 0)
 			ret = safefile_begin(&in->to, in->path);
 		return ret < 0 ? ret : 500;
@@ -717,6 +789,14 @@ int fw89_icon_install_step(struct fw89_icon_install *in) {
 		return ret < 0 ? ret : (int)(500 + (uint64_t)499 * in->at / (in->size + 1));
 	}
 	ret = safefile_commit(&in->to);
+	if (!ret) {
+		char other[PATH_LEN];
+		if (in->card)
+			file_path(other, p->info.id);
+		else
+			card_path(other, p->info.id);
+		(void)unlink(other);
+	}
 	relist();
 	if (ret < 0)
 		return ret;

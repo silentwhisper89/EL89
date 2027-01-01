@@ -37,6 +37,10 @@ int fw89_theme_file_info(const char *path, struct fw89_theme_info *info);
    new one's trial (fw89_theme_trial_seconds()), and the old file is replaced only by
    fw89_theme_keep(). -ENOSPC when FW89_THEME_USER_MAX are installed. */
 int fw89_theme_install(const char *path);
+/* Installs an EL89THEME pack and keeps its image set on the phone (/data/Themes) or the card
+   (/card/Themes); the small .7cscheme index is installed as fw89_theme_install() does. -EINVAL
+   when path is not an EL89THEME pack. */
+int fw89_theme_pack_install_to(const char *path, bool card);
 /* Copies the file of an installed scheme, as it came, to a folder: "ID.7cscheme", with a number
    when that exists. Its path is in path. */
 int fw89_theme_export(unsigned index, const char *folder, char *path, size_t len);

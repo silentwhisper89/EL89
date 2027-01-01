@@ -22,6 +22,7 @@ enum ui_theme_pack_image {
 void ui_theme_pack_activate(const char *scheme_path);
 void ui_theme_pack_activate_id(const char *scheme_id);
 int ui_theme_pack_file_info(const char *path, struct fw89_theme_info *info, bool *handled);
+int ui_theme_pack_install_to(const char *path, bool card, bool *handled);
 int ui_theme_pack_install(const char *path, bool *handled);
 void ui_theme_pack_remove_id(const char *scheme_id);
 bool ui_theme_pack_active(void);

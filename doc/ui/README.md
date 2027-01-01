@@ -1397,13 +1397,13 @@ is left alone: its defaults apply and changes to it are refused until the next s
 | `status-bar` | CPU Freq and %, Free RAM and Battery % ([status bar](#status-bar)) | Centre toggles a reading or opens Battery % |
 | `settings/switcher` | Task Switcher in Appearance sets the [switcher's look](#running-apps-and-the-switcher) | Centre selects Cards or List |
 | `fonts` | System font, Bold font, Clock font, Install TTF, Restore defaults and Remove font | Centre opens the selected action |
-| `font-preview` | A sample of the selected file at UI and clock sizes | Install starts conversion. Cancel leaves the previous selection intact |
+| `font-preview` | A sample of the selected file at UI and clock sizes | Install asks Phone memory or Memory card when a card is mounted, then starts conversion. Cancel leaves the previous selection intact |
 | `theme` | Light variant (toggle) and the colour schemes; Options: Install from file, and for an installed scheme Information, Export, Delete | centre applies; an installed scheme goes through `theme-keep` |
-| `theme-install`, `theme-info` | A scheme's name, author, version, licence, variants, parent and warnings | left softkey installs or replaces |
+| `theme-install`, `theme-info` | A scheme's name, author, version, licence, variants, parent and warnings | left softkey installs or replaces; an `.el89theme` pack asks Phone memory or Memory card when a card is mounted |
 | `theme-keep` | *Keep this theme?*, shown in the new colours with the seconds left of 15 | left softkey or centre keeps; Cancel, END or the time brings the old scheme back |
 | `icons` | Applications, System icons, Status bar, each with the pack in use | centre opens |
 | `icon-packs` | FW89 and the group's packs, below them some icons of the focused one; Options: Install from file, and for a pack Information, Export, Delete | centre applies |
-| `icon-pack-install`, `icon-pack-info` | A pack's name, group, author, version, licence and number of pictures | left softkey installs or replaces, with a progress dialog |
+| `icon-pack-install`, `icon-pack-info` | A pack's name, group, author, version, licence and number of pictures | left softkey installs or replaces, with a progress dialog; when a card is mounted, asks Phone memory or Memory card first |
 | `backlight` | 10 s, 15 s, 30 s, 1 min, 2 min, 5 min | centre chooses |
 | `date-time` | Automatic time (toggle), Date ›, Time ›, 24-hour clock (toggle), Time zone (the region with its UTC offset now, or the offset alone) ›, Internet time | centre edits, toggles, updates or opens the regions; Left/Right on time zone: an offset without a region, ±30 min; [below](#date-and-time) |
 | `time-zone` | *Without summer time*, then 83 cities from west to east with their offsets now; the focus is on the one in use, else on the first with the present offset | centre chooses |
@@ -2033,16 +2033,21 @@ card.
 ## Installing TrueType fonts
 
 Open a `.ttf` file in Files or choose **Settings → Appearance → Fonts → Install TTF**.
-Review the sample and press **Install**. The phone converts the font once. You can then
-delete the original or remove the card. Under **Fonts**, choose **System font** to set
-normal and bold text together. **Bold font** overrides the strong styles and **Clock font**
-sets the large digits independently. **Restore defaults** keeps the installed fonts.
-Removing an active font switches its roles to the built-in faces.
+Review the sample and press **Install**. When a memory card is mounted, Settings asks where
+to store the converted font: **Phone memory** (`/data/fw89var/settings/fonts`) or **Memory
+card** (`/card/Fonts`); without a card it uses phone memory. The eight font slots are shared
+by both storages, so the same font installed on the other storage is moved. The phone
+converts the font once. A font on the phone lets you delete the original or remove the card;
+a font on the card needs that card. Under **Fonts**, choose **System font** to set normal and
+bold text together. **Bold font** overrides the strong styles and **Clock font** sets the
+large digits independently. **Restore defaults** keeps the installed fonts. Removing an
+active font switches its roles to the built-in faces.
 
 An `.el89font` pack (the EL89 0.87 families) is installed by opening it in Files or from
-**Settings → Appearance → Typography → Font → Install font pack**. It puts the seven TTF files
-under `/data/Fonts`, and the families are selected on the Typography page rather than under the
-user fonts above.
+**Settings → Appearance → Typography → Font → Install font pack**. When a card is mounted, both
+paths ask **Phone memory** or **Memory card** first; the seven TTF files go under `/data/Fonts` or
+`/card/Fonts`, and the same files on the other storage are removed. The families are selected on
+the Typography page rather than under the user fonts above.
 
 The phone accepts up to eight distinct filenames and Unicode TrueType outlines up to
 4 MiB per input file. FreeType draws the default face without bytecode hinting. A regular

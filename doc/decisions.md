@@ -2225,3 +2225,16 @@ the `ssh` package: preinstalled on the SGOLD2 phones, a file beside the install 
 the least room. Dropbear uses its own ChaCha20-Poly1305 and HMAC instead of NuttX's `/dev/crypto`, which a
 package can't carry, and compares the password in RAM instead of through a password file. A store job stops the
 server, as it stops music. Images keep NSH for the console (D100). [pan-ssh.md](pan-ssh.md#the-package)
+
+### D220. Themes, icon packs and fonts can live on the memory card
+
+When a pack is installed and a card is mounted, Settings asks **Phone memory** or **Memory card**.
+An `.el89theme` pack's image set goes to `/data/Themes/ID` or `/card/Themes/ID`; its `.7cscheme`
+index stays in `/data/fw89var/settings/themes`, so the scheme stays listed without the card but
+its pictures do not. Installed icon packs are `/data/fw89var/settings/icons/ID.7cicons` or
+`/card/Icons7/ID.7cicons`; the list scans both, phone memory first. An `.el89font` pack puts its
+seven TTF files in `/data/Fonts` or `/card/Fonts`. User TTF fonts keep their eight numbered slots
+in `/data/fw89var/settings/fonts` or `/card/Fonts`; the same font installed on the other storage is
+moved. Installing on one storage removes the same pack or files from the other. A card holding a
+pack or font is needed while it is used. [themes](ui/themes.md), [icons](ui/icon-packs.md),
+[fonts](ui/README.md#installing-truetype-fonts)

@@ -284,6 +284,11 @@ stack and the default Store URL.
 EL89 0.88.5 adds the Store's theme and icon-pack catalogs; the catalog reader accepts
 pack file URLs and the `packs` root array. API 0.106 and all public SDK names are
 unchanged.
+
+EL89 0.88.6 adds the system-only memory-card install targets for theme packs, icon packs and
+fonts (`fw89_theme_pack_install_to`, `fw89_icon_install_open_to`,
+`el89_legacy_font_pack_install_to` and `fw89_font_install_to` in `fw89/system/*.h`). API 0.106
+and all public app-facing SDK names are unchanged.
 | 0.103 | Streaming playback through `fw89_pcm_*`, `fw89_audio_tone`, and `fw89_code_sync` for runtime-generated code |
 
 ## The function table and the exports

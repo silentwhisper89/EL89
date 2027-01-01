@@ -22,6 +22,8 @@ struct preview {
 	struct fw89_font_job *job;
 	fw89_timer *timer;
 	uint16_t *pixels;
+	bool prefer_card;
+	bool card;
 };
 
 static void preview_build(fw89_screen *s) {
@@ -68,12 +70,26 @@ static void step(void *ctx) {
 	stop(s);
 	fw89_progress_close(s);
 	if (r == 1000)
-		r = fw89_font_install(p->job);
+		r = fw89_font_install_to(p->job, p->card);
 	fw89_screen_pop(s);
 	if (r < 0)
 		failed(r);
 	else
 		fw89_toast(fw89_tr("fonts.done"), FW89_ICON_CHECK_CIRCLE);
+}
+
+static void start_install(fw89_screen *s, bool card) {
+	struct preview *p = fw89_screen_ctx(s);
+	p->card = card;
+	p->timer = fw89_timer_start(fw89_screen_app(s), 1, true, step, s);
+	if (!p->timer)
+		failed(-ENOMEM);
+	else
+		fw89_progress_show(s, FW89_ICON_FILE_TEXT, fw89_tr("fonts.install"), stop);
+}
+
+static void target_chosen(fw89_screen *s, bool card) {
+	start_install(s, card);
 }
 
 static bool install(fw89_screen *s, const struct fw89_key *k) {
@@ -83,11 +99,8 @@ static bool install(fw89_screen *s, const struct fw89_key *k) {
 		return false;
 	if (p->timer)
 		return true;
-	p->timer = fw89_timer_start(fw89_screen_app(s), 1, true, step, s);
-	if (!p->timer)
-		failed(-ENOMEM);
-	else
-		fw89_progress_show(s, FW89_ICON_FILE_TEXT, fw89_tr("fonts.install"), stop);
+	settings_choose_target(s, fw89_tr("settings.install_target"), p->prefer_card,
+	                       target_chosen);
 	return true;
 }
 
@@ -117,19 +130,29 @@ static void legacy_import_build(fw89_screen *s) {
 	fw89_softkeys(s, fw89_tr("theme.install"), FW89_ICON_CHECK, fw89_tr("ui.cancel"));
 }
 
+static void legacy_install(fw89_screen *s, bool card) {
+	struct legacy_import *p = fw89_screen_ctx(s);
+	int r = el89_legacy_font_pack_install_to(p->path, card);
+	if (r) {
+		fw89_error(fw89_tr(r == -EINVAL || r == -EBADMSG ? "settings.font_bad"
+		                                                : "fonts.failed"));
+		return;
+	}
+	fw89_screen_pop(s);
+	fw89_toast(fw89_tr("settings.font_installed"), FW89_ICON_CHECK_CIRCLE);
+}
+
+static void legacy_target_chosen(fw89_screen *s, bool card) {
+	legacy_install(s, card);
+}
+
 static bool legacy_import_key(fw89_screen *s, const struct fw89_key *k) {
 	if (k->type != FW89_KEY_PRESS)
 		return false;
 	const struct legacy_import *p = fw89_screen_ctx(s);
 	if (k->role == FW89_ROLE_CENTER || k->role == FW89_ROLE_SOFT_LEFT) {
-		int r = el89_legacy_font_pack_install(p->path);
-		if (r) {
-			fw89_error(fw89_tr(r == -EINVAL || r == -EBADMSG ? "settings.font_bad"
-			                                                : "fonts.failed"));
-			return true;
-		}
-		fw89_screen_pop(s);
-		fw89_toast(fw89_tr("settings.font_installed"), FW89_ICON_CHECK_CIRCLE);
+		settings_choose_target(s, fw89_tr("settings.install_target"),
+		                       !strncmp(p->path, "/card/", 6), legacy_target_chosen);
 		return true;
 	}
 	if (k->role == FW89_ROLE_SOFT_RIGHT || k->role == FW89_ROLE_END) {
@@ -171,6 +194,7 @@ void fonts_import(fw89_app *app, const char *path) {
 	}
 	int r = fw89_font_open(path, &p->job);
 	snprintf(p->name, sizeof(p->name), "%s", fw89_path_name(path));
+	p->prefer_card = !strncmp(path, "/card/", 6);
 	if (!r && fw89_screen_push(app, &preview_def, p))
 		return;
 	fw89_font_close(p->job);

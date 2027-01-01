@@ -52,6 +52,9 @@ int el89_legacy_font_smoothing_set(unsigned mode);
 unsigned el89_legacy_font_hinting_selected(void);
 int el89_legacy_font_hinting_set(unsigned level);
 int el89_legacy_font_pack_install(const char *path);
+/* Installs the pack's TTF files to phone memory (/data/Fonts) or the card (/card/Fonts); the
+   same files on the other storage are removed. */
+int el89_legacy_font_pack_install_to(const char *path, bool card);
 /* The old Typography page also had the Animations toggle. */
 bool fw89_animations_enabled(void);
 int fw89_animations_set(bool on);

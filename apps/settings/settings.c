@@ -19,6 +19,34 @@
 #include "settings.h"
 #include <fw89/launcher.h>
 
+/* --- Pack install target -------------------------------------------------------------------- */
+
+bool settings_card_mounted(void) {
+	struct fw89_status st;
+	fw89_status_get(&st);
+	return st.card == FW89_CARD_MOUNTED;
+}
+
+static settings_target_fn target_done;
+
+static void target_chosen(fw89_screen *s, int index) {
+	settings_target_fn done = target_done;
+	target_done = NULL;
+	if (index >= 0 && done)
+		done(s, index != 0);
+}
+
+void settings_choose_target(
+        fw89_screen *s, const char *title, bool prefer_card, settings_target_fn done) {
+	if (!settings_card_mounted()) {
+		done(s, false);
+		return;
+	}
+	const char *items[] = {fw89_tr("settings.phone_memory"), fw89_tr("settings.card")};
+	target_done = done;
+	fw89_sheet(s, title, items, 2, prefer_card ? 1 : 0, target_chosen);
+}
+
 /* --- Values --------------------------------------------------------------------------------- */
 
 #define SYS_COUNT (FW89_SYS_SWITCHER_LIST + 1)
@@ -419,9 +447,11 @@ static const struct fw89_screen_def selector_style_def = {
 
 /* --- Old .el89font family picker and Typography page --------------------------------------- */
 
+static bool legacy_font_card;
+
 static bool legacy_font_install_done(fw89_screen *s, const char *path, void *ctx) {
 	(void)s;
-	if (el89_legacy_font_pack_install(path)) {
+	if (el89_legacy_font_pack_install_to(path, legacy_font_card)) {
 		fw89_toast(fw89_tr("settings.font_bad"), FW89_ICON_WARNING);
 		return false;
 	}
@@ -429,6 +459,20 @@ static bool legacy_font_install_done(fw89_screen *s, const char *path, void *ctx
 	if (ctx)
 		fw89_screen_rebuild(ctx);
 	return true;
+}
+
+static void legacy_font_pick(fw89_screen *s, bool card) {
+	legacy_font_card = card;
+	struct fw89_folder_pick pick = {
+	        .title = fw89_tr("settings.font_install"),
+	        .start = "/card",
+	        .done = legacy_font_install_done,
+	};
+	fw89_file_pick(fw89_screen_app(s), &pick, s);
+}
+
+static void legacy_font_target_chosen(fw89_screen *s, bool card) {
+	legacy_font_pick(s, card);
 }
 
 static void legacy_font_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
@@ -452,12 +496,8 @@ static void legacy_font_row(fw89_screen *s, unsigned i, struct fw89_row *r) {
 
 static void legacy_font_activate(fw89_screen *s, unsigned row) {
 	if (row == FW89_FONT_COUNT) {
-		struct fw89_folder_pick pick = {
-		        .title = fw89_tr("settings.font_install"),
-		        .start = "/card",
-		        .done = legacy_font_install_done,
-		};
-		fw89_file_pick(fw89_screen_app(s), &pick, s);
+		settings_choose_target(s, fw89_tr("settings.install_target"), true,
+		                       legacy_font_target_chosen);
 		return;
 	}
 	if (el89_legacy_font_set(row))

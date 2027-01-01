@@ -110,10 +110,12 @@ static uint8_t *font_load(const char *name, size_t *len) {
 		}
 	if (cached_count >= FONT_CACHE_MAX)
 		return NULL;
+	int fd = -1;
 	char path[128];
-	if (snprintf(path, sizeof(path), "/data/Fonts/%s", name) >= (int)sizeof(path))
-		return NULL;
-	int fd = open(path, O_RDONLY);
+	if (snprintf(path, sizeof(path), "/data/Fonts/%s", name) < (int)sizeof(path))
+		fd = open(path, O_RDONLY);
+	if (fd < 0 && snprintf(path, sizeof(path), "/card/Fonts/%s", name) < (int)sizeof(path))
+		fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return NULL;
 	struct stat st;

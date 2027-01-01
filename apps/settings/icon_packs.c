@@ -113,6 +113,25 @@ static void install_step(void *ctx) {
 	fw89_toast(fw89_tr("icons.done"), FW89_ICON_CHECK_CIRCLE);
 }
 
+static bool install_start(fw89_screen *s, bool card) {
+	struct details *d = fw89_screen_ctx(s);
+	int ret = fw89_icon_install_open_to(d->path, card, &d->install);
+	if (!ret && !(d->timer = fw89_timer_start(fw89_screen_app(s), 1, true, install_step, s)))
+		ret = -ENOMEM;
+	if (ret) {
+		install_end(d);
+		show_error(ret);
+		return true;
+	}
+	fw89_progress_show(s, FW89_ICON_IMAGES, fw89_tr("icons.install_title"), install_cancelled);
+	fw89_progress_update(s, d->info.name, NULL, 0, NULL);
+	return true;
+}
+
+static void target_chosen(fw89_screen *s, bool card) {
+	(void)install_start(s, card);
+}
+
 static bool install_key(fw89_screen *s, const struct fw89_key *k) {
 	struct details *d = fw89_screen_ctx(s);
 	if (d->install || (!pressed(k, FW89_ROLE_SOFT_LEFT) && !pressed(k, FW89_ROLE_CENTER)))
@@ -128,16 +147,8 @@ static bool install_key(fw89_screen *s, const struct fw89_key *k) {
 		fw89_toast(fw89_tr("icons.done"), FW89_ICON_CHECK_CIRCLE);
 		return true;
 	}
-	int ret = fw89_icon_install_open(d->path, &d->install);
-	if (!ret && !(d->timer = fw89_timer_start(fw89_screen_app(s), 1, true, install_step, s)))
-		ret = -ENOMEM;
-	if (ret) {
-		install_end(d);
-		show_error(ret);
-		return true;
-	}
-	fw89_progress_show(s, FW89_ICON_IMAGES, fw89_tr("icons.install_title"), install_cancelled);
-	fw89_progress_update(s, d->info.name, NULL, 0, NULL);
+	settings_choose_target(s, fw89_tr("settings.install_target"),
+	                       !strncmp(d->path, "/card/", 6), target_chosen);
 	return true;
 }
 
@@ -264,6 +275,8 @@ static void option_chosen(fw89_screen *s, int option) {
 	struct fw89_folder_pick pick = {.title = fw89_tr("icons.install_title"), .done = file_chosen};
 	switch (option) {
 		case O_INSTALL:
+			if (settings_card_mounted())
+				pick.start = "/card";
 			fw89_file_pick(app, &pick, NULL);
 			break;
 		case O_INFO:

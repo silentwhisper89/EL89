@@ -3,8 +3,8 @@
  * External UI font packs (.el89font). The flat container is the icon-pack one with a font
  * magic and a whitelist of the seven TTF files the typeface knows:
  *   roboto-400/600, opensans-400/600, ubuntu-400/700, siemens.
- * Installing copies them to /data/Fonts; the base then uses these files instead of embedding
- * the TTFs in the firmware. The built-in bitmap fonts remain the fallback.
+ * Installing copies them to /data/Fonts or, when asked, /card/Fonts; the base then uses these files
+ * instead of embedding the TTFs in the firmware. The built-in bitmap fonts remain the fallback.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -21,6 +21,7 @@
 #include "ui/font_pack.h"
 
 #define FP_DIR        "/data/Fonts"
+#define FP_CARD_DIR   "/card/Fonts"
 #define FP_MAGIC      "EL89FONT"
 #define FP_FORMAT     1u
 #define FP_HEADER     160u
@@ -90,6 +91,15 @@ const char *ui_font_file_name(unsigned family, bool strong) {
 	return NULL;
 }
 
+static bool font_present(const char *name) {
+	char path[128];
+	if (snprintf(path, sizeof(path), FP_DIR "/%s", name) < (int)sizeof(path) &&
+	        !access(path, R_OK))
+		return true;
+	return snprintf(path, sizeof(path), FP_CARD_DIR "/%s", name) < (int)sizeof(path) &&
+	       !access(path, R_OK);
+}
+
 bool ui_font_family_available(unsigned family) {
 	if (family == FW89_FONT_DEFAULT)
 		return true;
@@ -98,9 +108,7 @@ bool ui_font_family_available(unsigned family) {
 		if (keys[i].family != family)
 			continue;
 		need++;
-		char path[128];
-		if (snprintf(path, sizeof(path), FP_DIR "/%s", keys[i].name) >= (int)sizeof(path) ||
-		        access(path, R_OK))
+		if (!font_present(keys[i].name))
 			return false;
 	}
 	return need != 0;
@@ -158,7 +166,7 @@ static bool walk_entries(const uint8_t *buf, size_t size, unsigned count,
 	return at <= size;
 }
 
-int ui_font_pack_install(const char *path) {
+int ui_font_pack_install_to(const char *path, bool card) {
 	if (!path || !*path)
 		return -EINVAL;
 	int fd = open(path, O_RDONLY);
@@ -206,14 +214,16 @@ int ui_font_pack_install(const char *path) {
 		return rc;
 	}
 
-	if (mkdir(FP_DIR, 0755) && errno != EEXIST) {
+	const char *dir = card ? FP_CARD_DIR : FP_DIR;
+	const char *other = card ? FP_DIR : FP_CARD_DIR;
+	if (mkdir(dir, 0755) && errno != EEXIST) {
 		free(buf);
 		return -errno;
 	}
 	char tmps[FP_MAX_FONTS][96];
 	unsigned made = 0;
 	for (unsigned i = 0; i < count && !rc; i++) {
-		snprintf(tmps[i], sizeof(tmps[i]), FP_DIR "/.font-%u.tmp", i);
+		snprintf(tmps[i], sizeof(tmps[i]), "%s/.font-%u.tmp", dir, i);
 		int out = open(tmps[i], O_WRONLY | O_CREAT | O_TRUNC, 0600);
 		if (out < 0) {
 			rc = -errno;
@@ -237,13 +247,22 @@ int ui_font_pack_install(const char *path) {
 	if (!rc) {
 		for (unsigned i = 0; i < count; i++) {
 			char dest[128];
-			if (snprintf(dest, sizeof(dest), FP_DIR "/%s", entries[i].key->name) >=
+			if (snprintf(dest, sizeof(dest), "%s/%s", dir, entries[i].key->name) >=
 			        (int)sizeof(dest) || rename(tmps[i], dest) < 0) {
 				rc = -errno;
 				int keep = made;
 				for (unsigned j = i; j < count && j < (unsigned)keep; j++)
 					unlink(tmps[j]);
 				break;
+			}
+		}
+		if (!rc) {
+			for (unsigned i = 0; i < count; i++) {
+				char old[128];
+				if (snprintf(old, sizeof(old), "%s/%s", other, entries[i].key->name) >=
+				        (int)sizeof(old))
+					continue;
+				(void)unlink(old);
 			}
 		}
 	} else {
@@ -254,8 +273,16 @@ int ui_font_pack_install(const char *path) {
 	return rc;
 }
 
+int ui_font_pack_install(const char *path) {
+	return ui_font_pack_install_to(path, false);
+}
+
+int el89_legacy_font_pack_install_to(const char *path, bool card) {
+	return ui_font_pack_install_to(path, card);
+}
+
 int el89_legacy_font_pack_install(const char *path) {
-	return ui_font_pack_install(path);
+	return ui_font_pack_install_to(path, false);
 }
 
 bool el89_legacy_font_available(unsigned family) {

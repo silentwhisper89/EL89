@@ -47,6 +47,14 @@ void bt_summary(char *out, size_t size);
 
 void bt_open(fw89_app *app, const char *arg);
 
+/* Whether a memory card is mounted. */
+bool settings_card_mounted(void);
+/* Asks where a pack should go. Without a mounted card, done is called at once with false; with
+   one, it gets a sheet with Phone memory and Memory card, card preferred when prefer_card. */
+typedef void (*settings_target_fn)(fw89_screen *s, bool card);
+void settings_choose_target(
+        fw89_screen *s, const char *title, bool prefer_card, settings_target_fn done);
+
 /* The colour schemes (themes.c). */
 void themes_push(fw89_app *app);
 const char *themes_summary(void);
