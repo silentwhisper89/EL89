@@ -125,7 +125,10 @@ void sampler_failed(int error) {
 
 static void usb_supply(enum power_charger c) {
 #ifndef FW89_RAMBOOT
-	storaged_usb(c == POWER_CHARGER_USB);
+	/* The USB worker must look for a data-only cable such as the DCA-540, which
+	 * reports no charging supply.  It decides from the accessory lines itself. */
+	(void)c;
+	storaged_usb(true);
 #else
 	(void)c;
 #endif
