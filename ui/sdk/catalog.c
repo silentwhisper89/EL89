@@ -23,9 +23,14 @@ struct reader {
 	unsigned cap;
 };
 
+static bool root_list(const struct reader *r, const struct json_string *key) {
+	return r->updates ? json_is(key, "updates")
+	                  : json_is(key, "apps") || json_is(key, "packs");
+}
+
 static int enter(void *ctx, int where, const struct json_string *key) {
 	struct reader *r = ctx;
-	if (where == ROOT && json_is(key, r->updates ? "updates" : "apps"))
+	if (where == ROOT && root_list(r, key))
 		return LIST;
 	if (where == ENTRY) {
 		if (json_is(key, "models"))
@@ -56,7 +61,7 @@ static void member(
 	if (where == ROOT) {
 		if (json_is(key, "schema"))
 			r->schema = v->type == J_INTEGER && v->integer == 1;
-		if (json_is(key, r->updates ? "updates" : "apps"))
+		if (root_list(r, key))
 			r->list = v->type == J_ARRAY;
 		if (json_is(key, "total") && v->type == J_INTEGER && v->integer >= 0) {
 			r->total = true;
@@ -107,9 +112,15 @@ static bool file_url(const char *s, const char *suffix) {
 	       !strcmp(s + 71, suffix);
 }
 
-static bool valid(const struct catalog_file *f, bool update) {
+static bool pack_url(const char *s) {
+	return file_url(s, ".el89theme") || file_url(s, ".7cscheme") ||
+	       file_url(s, ".el89icons") || file_url(s, ".7cicons");
+}
+
+static bool valid(const struct catalog_file *f, const char *suffix) {
 	return f->name && *f->name && f->version && *f->version && f->size && f->sha256 &&
-	       file_url(f->url, update ? ".upd89" : ".pkg89") && strlen(f->sha256) == 64 &&
+	       strlen(f->sha256) == 64 &&
+	       (suffix ? file_url(f->url, suffix) : file_url(f->url, ".pkg89") || pack_url(f->url)) &&
 	       !memcmp(f->url + 7, f->sha256, 64);
 }
 
@@ -127,8 +138,8 @@ static void element(void *ctx, int where, const struct json_value *v) {
 		i->shots[i->nshots++] = v->str.s;
 	if (where != LIST || r->bad)
 		return;
-	if (v->type != J_OBJECT || !valid(&i->file, r->updates) ||
-	        (r->bundle && !valid(&i->bundle, false))) {
+	if (v->type != J_OBJECT || !valid(&i->file, r->updates ? ".upd89" : NULL) ||
+	        (r->bundle && !valid(&i->bundle, ".pkg89"))) {
 		r->bad = true;
 		return;
 	}

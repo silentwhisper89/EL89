@@ -11,6 +11,13 @@ even when there are no matches. Choose a result to see its version, download siz
 description. Options includes screenshots when available. Pictures opens a
 preview on demand.
 
+**Themes & icons** opens **Themes** and **Icon packs** lists from the store's
+pack catalogs. An entry shows its version, size and description; Options
+installs it by opening the matching Settings installer (`.el89theme` and
+`.7cscheme` for themes; `.el89icons` and `.7cicons` for icon packs) or saves
+the file under Downloads with its pack extension. Store screenshots are
+available under Options too and open in Pictures.
+
 **System updates** offers [Update system, Firmware only and Update apps](system-updates.md).
 The Store checks space before requesting any payloads. It streams changed default
 packages straight to flash and can reopen after reboot to finish an approved update.
@@ -107,6 +114,13 @@ below are relative to the configured store's base URL, with any prefix preserved
   use the image name alone. `sdk` is the phone's `FW89_API_VERSION`. The
   server answers with the newest version of each app that runs on it, and leaves out
   apps with none ([limits](../sdk/guide.md#sdk-versions-in-the-app-store)).
+- GET `/v1/packs/themes.json?platform=PLATFORM&screen=WIDTHxHEIGHT&sdk=0.90&page=1&limit=32`
+  and `/v1/packs/icons.json?...` return the same schema with a `packs` array.
+  An entry has the app fields; its file URL is `/files/<sha256>.el89theme` or
+  `.7cscheme` for a theme and `.el89icons` or `.7cicons` for an icon pack;
+  any other extension makes the response invalid. Screenshot links follow the
+  app rules. Installing a pack opens the Settings installer instead of the
+  package installer.
 - GET `/v1/PLATFORM/{stable,testing}/{latest,history}.json` and
   `/v1/PLATFORM/one-offs.json` return updates. PLATFORM is sgold2-240x320
   for E71 and EL71, sgold2-132x176 for S75, S68 and C81, and sgold for SGOLD.

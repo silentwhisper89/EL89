@@ -45,6 +45,7 @@ def walk(name, board):
     launch = [('center', 'menu'), ('6', home)]
     edit = [('center', settings), ('center', editor)]
     if err := steps(*launch, ('down', home), ('center', editor), ('soft_right', home),
+                    ('down', home), ('center', 'market/market-packs'), ('soft_right', home),
                     ('down', home), ('center', 'market/market-updates'), ('soft_right', home),
                     ('down', home), ('center', 'market/market+dialog'), ('soft_right', home),
                     ('down', home), *edit, ('2:long', editor), ('center', settings)):
@@ -56,7 +57,7 @@ def walk(name, board):
     if not restart(phone, failures, 'store'):
         return failures[0]
     # Append to the address read by the new instance of the app.
-    if err := steps(*launch, *[('down', home)] * 4, *edit, ('3:long', editor), ('center', settings)):
+    if err := steps(*launch, *[('down', home)] * 5, *edit, ('3:long', editor), ('center', settings)):
         return err
     if not saved(r'https://whisper\.obeytheobservers\.ru/el8923'):
         return 'the Store did not reload the custom address after a restart'

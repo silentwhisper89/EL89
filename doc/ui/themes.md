@@ -9,7 +9,8 @@ made for 7cmOS installs in FW89 and resolves to the same colours. Icons are a ch
 
 Settings > Appearance > Color scheme lists the built-in schemes and the installed ones, and a toggle for the
 light variant. Options installs a file, and shows, exports or deletes an installed scheme. Centre
-on a `.7cscheme` or `.el89theme` file in Files opens the same installer.
+on a `.7cscheme` or `.el89theme` file in Files opens the same installer. The App Store's
+Themes & icons section lists theme files from its store and opens this installer as well.
 
 - **Trial:** colours of a file can make the phone unreadable, so an installed scheme is shown for
   15 s first. Without *Keep* the scheme before it returns, also after a restart. END counts as

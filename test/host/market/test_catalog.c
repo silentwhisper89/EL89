@@ -40,6 +40,24 @@ int main(void) {
 	assert(c.count == 1 && c.items[0].bundle.size == 3027118);
 	assert(!strcmp(c.items[0].filename, "camera.upd89"));
 	free(c.items);
+	char packs[] = "{\"schema\":1,\"total\":1,\"packs\":[{" FILE_FIELDS(
+	        ".el89theme") ",\"title\":\"Sky\",\"description\":\"theme\","
+	                      "\"screenshots\":[\"/files/" HASH ".png\"]}]}";
+	assert(!fw89_catalog_read(&c, packs, strlen(packs), "sgold2-240x320", "EL71", false));
+	assert(c.count == 1 && c.total == 1 && c.items[0].nshots == 1);
+	free(c.items);
+	char iconpacks[] =
+	        "{\"schema\":1,\"total\":1,\"packs\":[{" FILE_FIELDS(".el89icons") ",\"icon\":26}]}";
+	assert(!fw89_catalog_read(&c, iconpacks, strlen(iconpacks), "sgold2-240x320", "EL71", false));
+	assert(c.count == 1 && c.total == 1 && c.items[0].icon == 26);
+	free(c.items);
+	char modernpacks[] =
+	        "{\"schema\":1,\"total\":1,\"packs\":[{" FILE_FIELDS(".7cicons") "}]}";
+	assert(!fw89_catalog_read(&c, modernpacks, strlen(modernpacks), "sgold2-240x320", "EL71", false));
+	assert(c.count == 1 && c.total == 1);
+	free(c.items);
+	reject("{\"schema\":1,\"total\":1,\"packs\":[{" FILE_FIELDS(".zip") "}]}", false);
+	reject("{\"schema\":1,\"packs\":[]}", false);
 	reject("{\"schema\":1,\"total\":1,\"apps\":[{\"url\":\"https://other.example/\"}]}", false);
 	reject("{\"schema\":1,\"apps\":[]}", false);
 	reject("{\"schema\":1,\"total\":0,\"apps\":[{" FILE_FIELDS(".pkg89") "}]}", false);

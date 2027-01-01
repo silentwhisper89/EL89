@@ -16,6 +16,7 @@
 #include "endpoint.h"
 
 #define PAGE      10
+#define PACK_PAGE 32
 #define LOGS_PATH "/v1/logs"
 
 enum {
@@ -31,11 +32,17 @@ enum action {
 	SAVE,
 	INSTALL,
 	INSTALL_RAM,
+	PACK,
 	PREVIEW,
 	UPLOAD,
 	PLAN,
 	EXPORTS,
 	CORE
+};
+enum pack_kind {
+	PACK_NONE,
+	PACK_THEME,
+	PACK_ICON
 };
 static const char *const channels[] = {"market.stable", "market.history", "market.testing",
         "market.test_history", "market.one_off"};
@@ -53,6 +60,7 @@ struct market {
 	struct catalog_item *item;
 	char *body;
 	unsigned page, pending;
+	unsigned packs, limit;
 	int channel;
 	char query[60], requested[60], path[DOWNLOAD_PATH], preview[DOWNLOAD_PATH];
 	fw89_timer *timer;
@@ -225,6 +233,18 @@ static void show_preview(struct market *m) {
 		fw89_error(fw89_tr("ui.unavailable"));
 }
 
+static void pack_open(struct market *m) {
+	char arg[DOWNLOAD_PATH + 8];
+	if (!m->packs || !m->path[0])
+		return;
+	snprintf(arg, sizeof(arg), "%s%s", m->packs == PACK_THEME ? "theme:" : "icons:", m->path);
+	if (fw89_app_start("settings", arg) < 0) {
+		unlink(m->path);
+		fw89_error(fw89_tr("ui.unavailable"));
+	}
+	m->path[0] = 0;
+}
+
 static void downloaded(fw89_screen *s) {
 	struct market *m = state(s);
 	if (m->action == SAVE) {
@@ -237,6 +257,10 @@ static void downloaded(fw89_screen *s) {
 		m->preview_due = true;
 		if (m->front)
 			show_preview(m);
+		return;
+	}
+	if (m->action == PACK) {
+		pack_open(m);
 		return;
 	}
 	char note[768], name[128];
@@ -605,20 +629,34 @@ static void browse(struct market *m, fw89_screen *s, unsigned page, const char *
 	char path[URL_MAX];
 	if (query != m->requested)
 		snprintf(m->requested, sizeof(m->requested), "%s", query);
+	m->limit = m->packs ? PACK_PAGE : PAGE;
 	if (m->channel >= 0)
 		snprintf(path, sizeof(path), "/v1/%s/%s.json", m->platform, feeds[m->channel]);
 	else {
 		unsigned sdk = fw89_api_version();
-		int n = snprintf(path, sizeof(path),
-		        "/v1/apps?platform=%s&screen=%dx%d&sdk=%u.%u&page=%u&limit=%u&q=", m->platform,
-		        fw89_ui_size(FW89_SIZE_SCREEN_W), fw89_ui_size(FW89_SIZE_SCREEN_H), sdk >> 8,
-		        sdk & 0xff, page, PAGE);
-		if (n < 0 || (size_t)n + strlen(m->requested) * 3 >= sizeof(path)) {
-			fw89_error(fw89_tr("market.request_long"));
-			return;
+		int n;
+		if (m->packs) {
+			n = snprintf(path, sizeof(path),
+			        "/v1/packs/%s.json?platform=%s&screen=%dx%d&sdk=%u.%u&page=%u&limit=%u",
+			        m->packs == PACK_THEME ? "themes" : "icons", m->platform,
+			        fw89_ui_size(FW89_SIZE_SCREEN_W), fw89_ui_size(FW89_SIZE_SCREEN_H), sdk >> 8,
+			        sdk & 0xff, page, m->limit);
+			if (n < 0 || (size_t)n >= sizeof(path)) {
+				fw89_error(fw89_tr("market.request_long"));
+				return;
+			}
+		} else {
+			n = snprintf(path, sizeof(path),
+			        "/v1/apps?platform=%s&screen=%dx%d&sdk=%u.%u&page=%u&limit=%u&q=",
+			        m->platform, fw89_ui_size(FW89_SIZE_SCREEN_W),
+			        fw89_ui_size(FW89_SIZE_SCREEN_H), sdk >> 8, sdk & 0xff, page, m->limit);
+			if (n < 0 || (size_t)n + strlen(m->requested) * 3 >= sizeof(path)) {
+				fw89_error(fw89_tr("market.request_long"));
+				return;
+			}
+			for (const unsigned char *q = (const unsigned char *)m->requested; *q; q++)
+				n += snprintf(path + n, sizeof(path) - n, "%%%02X", *q);
 		}
-		for (const unsigned char *q = (const unsigned char *)m->requested; *q; q++)
-			n += snprintf(path + n, sizeof(path) - n, "%%%02X", *q);
 	}
 	m->pending = page;
 	m->action = BROWSE;
@@ -642,8 +680,11 @@ static void transfer(fw89_screen *s, enum action action, unsigned shot) {
 	m->firmware = m->channel >= 0 && !m->bundle;
 	const char *name = m->firmware ? STORE_UPDATE : STORE_PACKAGE;
 	const char *url = f->url;
-	char filename[112], sha[65];
+	const char *ext = m->packs ? strrchr(f->url, '.') : m->firmware ? ".upd89" : ".pkg89";
+	char filename[112], packname[48], sha[65];
 	unsigned size = f->size;
+	if (!ext)
+		ext = "";
 	if (action == INSTALL_RAM) {
 		m->download = fw89_download_begin_ram(m->firmware, size, f->sha256);
 		if (!m->download) {
@@ -658,13 +699,16 @@ static void transfer(fw89_screen *s, enum action action, unsigned shot) {
 	}
 	if (action == SAVE) {
 		char stem[48];
-		snprintf(stem, sizeof(stem), "%.24s-%.20s", f->name, f->version);
+		const char *base = m->packs && f->title ? f->title : f->name;
+		snprintf(stem, sizeof(stem), "%.24s-%.20s", base, f->version);
 		for (char *p = stem; *p; p++)
 			if (!strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.", *p))
 				*p = '_';
-		snprintf(filename, sizeof(filename), "/Downloads/%s-%.8s.%s", stem, f->sha256,
-		        m->firmware ? "upd89" : "pkg89");
+		snprintf(filename, sizeof(filename), "/Downloads/%s-%.8s%s", stem, f->sha256, ext);
 		name = filename;
+	} else if (action == PACK) {
+		snprintf(packname, sizeof(packname), "/Downloads/.fw89-install%s", ext);
+		name = packname;
 	} else if (action == PREVIEW) {
 		m->preview[0] = 0;
 		m->preview_due = false;
@@ -696,8 +740,36 @@ static void shot_chosen(fw89_screen *s, int index) {
 
 static void chosen(fw89_screen *s, int index);
 
+static void show_shots(fw89_screen *s) {
+	struct market *m = state(s);
+	if (m->item->nshots == 1) {
+		transfer(s, PREVIEW, 0);
+	} else {
+		const char *numbers[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
+		fw89_sheet(s, fw89_tr("market.shots"), numbers, m->item->nshots, 0, shot_chosen);
+	}
+}
+
+static void pack_chosen(fw89_screen *s, int index) {
+	if (index < 0)
+		return;
+	if (index == 0)
+		transfer(s, PACK, 0);
+	else if (index == 1)
+		transfer(s, SAVE, 0);
+	else
+		show_shots(s);
+}
+
 static void options(fw89_screen *s) {
 	struct market *m = state(s);
+	if (m->packs) {
+		const char *items[] = {fw89_tr("market.install"), fw89_tr("market.download"),
+		        fw89_tr("market.shots")};
+		fw89_sheet(s, fw89_tr("ui.options"), items, m->item->nshots ? 3 : 2, 0,
+		        pack_chosen);
+		return;
+	}
 	const char *items[] = {fw89_tr("market.install"), fw89_tr("market.download"),
 	        fw89_tr("market.install_ram"),
 	        fw89_tr(m->item->bundle.url ? "market.bundle" : "market.shots")};
@@ -785,7 +857,7 @@ static void list_row(fw89_screen *s, unsigned n, struct fw89_row *r) {
 		r->icon = previous ? FW89_ICON_CARET_LEFT : FW89_ICON_CARET_RIGHT;
 		static char page[32];
 		snprintf(page, sizeof(page), "%u / %u", previous ? m->page - 1 : m->page + 1,
-		        m->catalog.total ? (m->catalog.total - 1) / PAGE + 1 : 1);
+		        m->catalog.total ? (m->catalog.total - 1) / m->limit + 1 : 1);
 		r->sub = page;
 		return;
 	}
@@ -803,19 +875,22 @@ static void list_row(fw89_screen *s, unsigned n, struct fw89_row *r) {
 static void list_build(fw89_screen *s) {
 	struct market *m = state(s);
 	unsigned n = m->catalog.count;
-	if (m->channel < 0) {
+	if (m->packs) {
+		fw89_title(s, fw89_tr(m->packs == PACK_THEME ? "market.themes" : "market.icons"));
+		n += (m->page > 1) + (m->page * m->limit < m->catalog.total);
+	} else if (m->channel < 0) {
 		if (*m->query)
 			fw89_title_data(s, m->query);
 		else
 			fw89_title(s, fw89_tr("market.catalog"));
-		n += (m->page > 1) + (m->page * PAGE < m->catalog.total);
+		n += (m->page > 1) + (m->page * m->limit < m->catalog.total);
 	} else
 		fw89_title(s, fw89_tr(channels[m->channel]));
 	if (n)
 		fw89_list(s, n, FW89_ROW_DOUBLE, list_row, 0);
 	else
 		fw89_empty(s, FW89_ICON_GLOBE, fw89_tr("market.empty"), NULL);
-	fw89_softkeys(s, m->channel < 0 ? fw89_tr("market.search") : NULL,
+	fw89_softkeys(s, !m->packs && m->channel < 0 ? fw89_tr("market.search") : NULL,
 	        n ? FW89_ICON_CHECK : FW89_ICON_NONE, fw89_tr("ui.back"));
 }
 
@@ -834,7 +909,8 @@ static void edit(struct market *m);
 
 static bool list_key(fw89_screen *s, const struct fw89_key *k) {
 	struct market *m = state(s);
-	if (m->channel >= 0 || k->type != FW89_KEY_PRESS || k->role != FW89_ROLE_SOFT_LEFT)
+	if (m->packs || m->channel >= 0 || k->type != FW89_KEY_PRESS ||
+	        k->role != FW89_ROLE_SOFT_LEFT)
 		return false;
 	if (!m->timer && !m->request)
 		edit(m);
@@ -997,11 +1073,37 @@ static void upload_confirmed(fw89_screen *s, bool yes) {
 	}
 }
 
+static void pack_menu_row(fw89_screen *s, unsigned n, struct fw89_row *r) {
+	static const char *const keys[] = {"market.themes", "market.icons"};
+	static const unsigned icons[] = {FW89_ICON_FILE_IMAGE, FW89_ICON_SQUARES_FOUR};
+	r->label = fw89_tr(keys[n]);
+	r->icon = icons[n];
+	if (!strcmp(state(s)->platform, "sgold2-240x320"))
+		r->tail = FW89_TAIL_NEXT;
+}
+
+static void pack_menu_build(fw89_screen *s) {
+	fw89_title(s, fw89_tr("market.packs"));
+	fw89_list(s, 2, FW89_ROW_SINGLE, pack_menu_row, 0);
+	fw89_softkeys(s, NULL, FW89_ICON_CHECK, fw89_tr("ui.back"));
+}
+
+static void pack_menu_select(fw89_screen *s, unsigned row) {
+	struct market *m = state(s);
+	m->packs = row ? PACK_ICON : PACK_THEME;
+	m->bundle = false;
+	m->channel = -1;
+	browse(m, s, 1, "");
+}
+
+static const struct fw89_screen_def pack_menu = {
+        .id = "market-packs", .build = pack_menu_build, .activate = pack_menu_select};
+
 static void home_row(fw89_screen *s, unsigned n, struct fw89_row *r) {
-	static const char *const keys[] = {
-	        "market.catalog", "market.search", "market.updates", "market.upload", "settings.name"};
+	static const char *const keys[] = {"market.catalog", "market.search", "market.packs",
+	        "market.updates", "market.upload", "settings.name"};
 	static const unsigned icons[] = {FW89_ICON_SQUARES_FOUR, FW89_ICON_MAGNIFYING_GLASS_PLUS,
-	        FW89_ICON_DEVICE_MOBILE, FW89_ICON_ARROW_UP, FW89_ICON_GEAR_SIX};
+	        FW89_ICON_FILE_IMAGE, FW89_ICON_DEVICE_MOBILE, FW89_ICON_ARROW_UP, FW89_ICON_GEAR_SIX};
 	r->label = fw89_tr(keys[n]);
 	r->icon = icons[n];
 	if (!strcmp(state(s)->platform, "sgold2-240x320"))
@@ -1010,20 +1112,24 @@ static void home_row(fw89_screen *s, unsigned n, struct fw89_row *r) {
 
 static void home_build(fw89_screen *s) {
 	fw89_title(s, fw89_tr("market.name"));
-	fw89_list(s, 5, FW89_ROW_SINGLE, home_row, 0);
+	fw89_list(s, 6, FW89_ROW_SINGLE, home_row, 0);
 	fw89_softkeys(s, NULL, FW89_ICON_CHECK, fw89_tr("ui.back"));
 }
 
 static void home_select(fw89_screen *s, unsigned row) {
 	struct market *m = state(s);
 	m->channel = -1;
+	m->packs = PACK_NONE;
 	if (!row) {
 		browse(m, s, 1, "");
 	} else if (row == 1) {
 		edit(m);
 	} else if (row == 2) {
-		fw89_screen_push(m->app, &updates, NULL);
+		if (!fw89_screen_push(m->app, &pack_menu, NULL))
+			fw89_error(fw89_tr("ui.no_memory"));
 	} else if (row == 3) {
+		fw89_screen_push(m->app, &updates, NULL);
+	} else if (row == 4) {
 		char message[URL_MAX + 256];
 		snprintf(message, sizeof(message), "%s\n\n%s%s", fw89_tr("market.upload_confirm"),
 		        m->address, LOGS_PATH);
@@ -1049,6 +1155,7 @@ static int create(fw89_app *app) {
 		return -ENOMEM;
 	m->app = app;
 	m->front = true;
+	m->limit = PAGE;
 	load_endpoint(m);
 	fw89_device_info(&m->device);
 #ifdef FW89_SGOLD_FULL

@@ -2,14 +2,14 @@
 
 This is the public, sanitized handover for the EL89 base and its content-pack tooling. The
 private working log contains local test paths, phone identifiers and app-package notes and is
-not committed. The three applications (NatICQ, FasoleyRadio, Telegram) are separate `.pkg89`
-packages and are not part of this repository.
+not committed. The separate applications (ChatFX, NatICQ, FasoleyRadio, Telegram and the
+EL89 Browser) are `.pkg89` packages and are not part of this repository.
 
 ## Current state
 
-- The current 0.88.x tree is documented in [EL89.md](EL89.md): firmware 0.88.4 with Agave Browser 1.17 and the EL89 update store, API 0.106,
-  413 public SDK functions, with the old `.el89theme`/`.el89icons`/`.el89font` engines and the
-  old Typography/Selector/chrome restored.
+- The current 0.88.x tree is documented in [EL89.md](EL89.md): firmware 0.88.5 with Agave Browser 1.17, the EL89 update store and its
+  theme/icon-pack catalogs, API 0.106, 413 public SDK functions, with the old
+  `.el89theme`/`.el89icons`/`.el89font` engines and the old Typography/Selector/chrome restored.
 - The detailed sections below are the 0.87.0 base handover; the pack formats, content tooling
   and legacy engine notes are kept here, while the current UI integration is in EL89.md.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
@@ -17,6 +17,8 @@ packages and are not part of this repository.
   Storage setting.
 - Base binaries/fullflash are not in the repository: they contain stock firmware data and
   are built locally from the owner's EL71 backup.
+- The release kit and local Store carry the separate EL89 Browser 0.1 package (HTTPS, no
+  JavaScript) and ChatFX 2.7; their sources and packages stay outside Git.
 
 ## Build
 
