@@ -97,7 +97,7 @@ static void about_row(fw89_screen *s, unsigned row, struct fw89_row *r) {
 			r->kind = FW89_ROW_MENU;
 			r->flags = 0;
 			r->icon = FW89_ICON_EQUALIZER | FW89_ICON_FILL;
-			r->label = "FW89";
+			r->label = "EL89";
 			snprintf(b, n, "%s", d.version);
 			break;
 		case A_DEVICE:

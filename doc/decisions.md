@@ -2250,3 +2250,12 @@ opened from the launcher without a path, it asks for a file with the standard fi
 existing path opens directly. Speed Dial uses the current target store (a number or another
 assigned target) and keeps its own app id. The built-in app table grows from 40 to 42 places;
 API 0.106 is unchanged. [EL89.md](../EL89.md)
+
+### D223. About phone names EL89; FW89 remains the upstream base name
+
+The About phone screen's platform row and description show EL89. Diagnostics, the upstream
+base label and other FW89 mentions stay: they identify the shared codebase, not the product
+shown on this fork. Its version line follows `FW89_RELEASE` in `platform/version.h`, which
+the release script must keep in step with `FW89_VERSION` in `sdk/include/fw89/version.h`. The release kit and Store carry Telegram 1.1 with the built-in WebSocket
+proxy modes Auto (built-in), Custom and Off; Telegram sources stay outside Git and the
+firmware image's API remains 0.106. [EL89.md](../EL89.md)

@@ -7,11 +7,12 @@ EL89 Browser) are `.pkg89` packages and are not part of this repository.
 
 ## Current state
 
-- The current 0.88.x tree is documented in [EL89.md](EL89.md): firmware 0.88.7 with Agave Browser 1.17, the EL89 update store and its
+- The current 0.88.x tree is documented in [EL89.md](EL89.md): firmware 0.88.8 with Agave Browser 1.17, the EL89 update store and its
   theme/icon-pack catalogs, API 0.106, 413 public SDK functions, with the old
   `.el89theme`/`.el89icons`/`.el89font` engines and the old Typography/Selector/chrome restored.
   Themes, icon packs and fonts can be installed to and kept on the memory card (0.88.6); the
-  legacy Documents and Speed Dial from 0.85 are built into the image again (0.88.7).
+  legacy Documents and Speed Dial from 0.85 are built into the image again (0.88.7); About phone
+  names EL89, and the kit/Store ship Telegram 1.1 with the built-in Auto/Custom/Off proxy (0.88.8).
 - The detailed sections below are the 0.87.0 base handover; the pack formats, content tooling
   and legacy engine notes are kept here, while the current UI integration is in EL89.md.
 - Old `.pkg89` packages: NatICQ and FasoleyRadio are 0.81, built against API 0.81; API
