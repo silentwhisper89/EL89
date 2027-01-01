@@ -9,7 +9,7 @@ made for 7cmOS installs in FW89 and resolves to the same colours. Icons are a ch
 
 Settings > Appearance > Color scheme lists the built-in schemes and the installed ones, and a toggle for the
 light variant. Options installs a file, and shows, exports or deletes an installed scheme. Centre
-on a `.7cscheme` file in Files opens the same installer.
+on a `.7cscheme` or `.el89theme` file in Files opens the same installer.
 
 - **Trial:** colours of a file can make the phone unreadable, so an installed scheme is shown for
   15 s first. Without *Keep* the scheme before it returns, also after a restart. END counts as
@@ -64,6 +64,9 @@ UTF-8 JSON, 64 KiB at most:
 
 Colours are `#RRGGBB`. `dialog.scrim` and `statusbar.background` also take `#RRGGBBAA`. Repeated
 keys, bad colours and another `schema_version` are errors. Unknown tokens are kept and reported.
+The old EL89 root names (`bg`, `surface`, `line`, `bar`, and so on) are still read as the semantic
+tokens they name. Old `.el89theme` packs may give those roots `#RRGGBBAA`; the alpha is kept only
+where the target token takes it and is dropped on the others.
 
 A file that inherits `builtin.fw89` works only in FW89: 7cmOS has no such scheme.
 

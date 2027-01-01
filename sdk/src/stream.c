@@ -36,7 +36,7 @@ extern int sdk_audio_call(uint16_t type, const struct audiod_msg *m, size_t len,
 #define HEADER_MAX 8192
 #define FEED_CAP (288 * 1024)
 #define CONN_BUF 2048
-#define STREAM_STACK (32 * 1024)
+#define STREAM_STACK (64 * 1024) /* TLS, HTTP and play()'s reader and read buffer */
 #define IO_TIMEOUT_MS 30000
 #define CONNECT_TIMEOUT_MS 15000
 #define SILENT_MS 15000

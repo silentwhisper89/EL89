@@ -204,10 +204,11 @@ static void test_store_endpoint(void) {
 	struct url base, out;
 	char text[URL_MAX + 1];
 	CHECK(market_endpoint_parse(&base, MARKET_DEFAULT_URL) == 0);
-	CHECK_STR(base.host, "fw89.siepatch.dev");
+	CHECK_STR(base.host, "whisper.obeytheobservers.ru");
 	CHECK(base.https && url_port(&base) == 443);
 	CHECK(market_endpoint_request(&out, &base, "/v1/apps?q=") == 0);
-	CHECK_STR(url_text(&out, text, sizeof(text)), "https://fw89.siepatch.dev/v1/apps?q=");
+	CHECK_STR(url_text(&out, text, sizeof(text)),
+	        "https://whisper.obeytheobservers.ru/el89/v1/apps?q=");
 
 	CHECK(market_endpoint_parse(&base, " HTTPS://Mirror.Example:8443/store// ") == 0);
 	CHECK_STR(url_text(&base, text, sizeof(text)), "https://mirror.example:8443/store");

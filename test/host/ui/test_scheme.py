@@ -162,7 +162,18 @@ def main():
             if m in palettes:
                 assert next(out) == f'{MODES.index(m)} {line(palettes[m])}', f'{why}: {m}'
     assert near <= 5, f'{near} low contrast counts differ'
-    print(f'{len(expected)} built-in variants, {len(files)} files')
+    # Old .el89theme root names may carry an alpha the semantic token doesn't take.
+    legacy = {
+        'schema_version': 1, 'id': 'user.legacy', 'name': 'Legacy', 'version': '1.0',
+        'common': {'line': '#FFFFFF99', 'text.primary': '#FFFFFF'}, 'variants': {'dark': {}},
+    }
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / 'legacy.7cscheme'
+        path.write_text(json.dumps(legacy))
+        r = subprocess.run([dump, str(path)], check=True, capture_output=True, text=True)
+    head = r.stdout.splitlines()[0].split()
+    assert int(head[1]) == 0, f'legacy root alpha: {r.stdout}'
+    print(f'{len(expected)} built-in variants, {len(files)} files, legacy root alpha')
 
 
 if __name__ == '__main__':

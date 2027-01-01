@@ -599,16 +599,20 @@ void files_open_file(fw89_screen *s, const char *p) {
 			files_open_package(s, p);
 	} else if (!strcasecmp(fw89_path_ext(name), "upd89")) {
 		files_ask_update(s, p);
-	} else if (!strcasecmp(fw89_path_ext(name), "ttf")) {
+	} else if (!strcasecmp(fw89_path_ext(name), "ttf") ||
+	           !strcasecmp(fw89_path_ext(name), "el89font")) {
 		char arg[FOP_PATH_MAX + 6];
 		snprintf(arg, sizeof(arg), "font:%s", p);
 		fw89_app_start("settings", arg);
 	} else if (!strcasecmp(fw89_path_ext(name), "7cscheme") ||
-	           !strcasecmp(fw89_path_ext(name), "7cicons")) {
+	           !strcasecmp(fw89_path_ext(name), "el89theme") ||
+	           !strcasecmp(fw89_path_ext(name), "7cicons") ||
+	           !strcasecmp(fw89_path_ext(name), "el89icons")) {
 		/* Settings asks to install the colour scheme or the icon pack. */
 		char arg[FOP_PATH_MAX + 8];
-		snprintf(arg, sizeof(arg), "%s:%s",
-		        strcasecmp(fw89_path_ext(name), "7cicons") ? "theme" : "icons", p);
+		bool icons = !strcasecmp(fw89_path_ext(name), "7cicons") ||
+		             !strcasecmp(fw89_path_ext(name), "el89icons");
+		snprintf(arg, sizeof(arg), "%s:%s", icons ? "icons" : "theme", p);
 		fw89_app_start("settings", arg);
 	} else if (!files_own_app("j2me") &&
 	           (!strcasecmp(fw89_path_ext(name), "jad") || files_is_jar(name))) {

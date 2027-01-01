@@ -7,7 +7,7 @@ packages and are not part of this repository.
 
 ## Current state
 
-- The current 0.88.x tree is documented in [EL89.md](EL89.md): firmware 0.88.3 with Agave Browser 1.17, API 0.106,
+- The current 0.88.x tree is documented in [EL89.md](EL89.md): firmware 0.88.4 with Agave Browser 1.17 and the EL89 update store, API 0.106,
   413 public SDK functions, with the old `.el89theme`/`.el89icons`/`.el89font` engines and the
   old Typography/Selector/chrome restored.
 - The detailed sections below are the 0.87.0 base handover; the pack formats, content tooling

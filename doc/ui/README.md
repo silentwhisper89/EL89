@@ -2039,6 +2039,11 @@ normal and bold text together. **Bold font** overrides the strong styles and **C
 sets the large digits independently. **Restore defaults** keeps the installed fonts.
 Removing an active font switches its roles to the built-in faces.
 
+An `.el89font` pack (the EL89 0.87 families) is installed by opening it in Files or from
+**Settings → Appearance → Typography → Font → Install font pack**. It puts the seven TTF files
+under `/data/Fonts`, and the families are selected on the Typography page rather than under the
+user fonts above.
+
 The phone accepts up to eight distinct filenames and Unicode TrueType outlines up to
 4 MiB per input file. FreeType draws the default face without bytecode hinting. A regular
 face gets synthetic weight for bold text. Conversion covers printable ASCII, Latin-1

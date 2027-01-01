@@ -101,14 +101,24 @@ static const struct legacy_token {
 	{"scrim", "dialog.scrim"},
 };
 
-int ui_scheme_token(const char *name) {
+static int token_by_name(const char *name, bool *legacy) {
 	int c = standard_token(name);
+	if (legacy)
+		*legacy = false;
 	if (c >= 0)
 		return c;
-	for (unsigned i = 0; i < COUNT(legacy_tokens); i++)
-		if (!strcmp(name, legacy_tokens[i].name))
+	for (unsigned i = 0; i < COUNT(legacy_tokens); i++) {
+		if (!strcmp(name, legacy_tokens[i].name)) {
+			if (legacy)
+				*legacy = true;
 			return standard_token(legacy_tokens[i].token);
+		}
+	}
 	return -ENOENT;
+}
+
+int ui_scheme_token(const char *name) {
+	return token_by_name(name, NULL);
 }
 
 /* --- A file's colours ----------------------------------------------------------------------- */
@@ -232,11 +242,12 @@ static bool parse_color(const struct json_value *v, bool alpha, uint32_t *argb) 
 static void color_member(struct reader *r, struct layer *layer, const struct json_string *name,
         const struct json_value *v) {
 	char token[64];
+	bool legacy = false;
 	int c = -ENOENT;
 	if (name->len < sizeof(token)) {
 		memcpy(token, name->s, name->len);
 		token[name->len] = '\0';
-		c = ui_scheme_token(token);
+		c = token_by_name(token, &legacy);
 	}
 	if (c < 0) {
 		/* Old EL89 theme files carry their wallpaper and boot-glow roots here. The old theme
@@ -247,11 +258,17 @@ static void color_member(struct reader *r, struct layer *layer, const struct jso
 		r->info->unknown++;
 		return;
 	}
+	/* Old .el89theme files carry the alpha of their root colours, although the colour-only
+	   format allows it only on the two transparent tokens. Read it for the old roots and keep
+	   it where the target token supports it. */
+	bool alpha = ALPHA_TOKEN(c);
 	uint32_t argb;
-	if (!parse_color(v, ALPHA_TOKEN(c), &argb)) {
+	if (!parse_color(v, alpha || legacy, &argb)) {
 		r->bad_value = true;
 		return;
 	}
+	if (legacy && !alpha)
+		argb |= 0xFF000000u;
 	layer->argb[c] = argb;
 	layer->set[c] = true;
 	/* The old root "bar" named the header, status and soft-key surfaces; the new tables kept

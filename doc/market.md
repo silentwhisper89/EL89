@@ -25,14 +25,16 @@ firmware alone leaves the installed apps in place for the new core to relink.
 ## Store settings
 
 Open **App store → Settings → Store URL** to change the store, even while
-offline. The default is `https://fw89.siepatch.dev`. Enter an HTTPS URL or a
-hostname, such as `store.example.org`. A port and path prefix are optional,
-for example `https://store.example.org:8443/fw89`. A path prefix can be up to
-128 characters and applies to every store request. The URL accepts DNS names
-and IPv4 addresses. Leave out credentials, queries and fragments.
+offline. The EL89 default is `https://whisper.obeytheobservers.ru/el89`;
+that store serves EL89 releases and nothing from the upstream FW89 feed. Enter
+an HTTPS URL or a hostname, such as `store.example.org`. A port and path prefix
+are optional, for example `https://store.example.org:8443/fw89`. A path prefix
+can be up to 128 characters and applies to every store request. The URL accepts
+DNS names and IPv4 addresses. Leave out credentials, queries and fragments.
 
 The Store saves the address when you confirm the editor. **Reset URL** restores
-the default. Both addresses use HTTPS with the phone's normal certificate checks.
+the EL89 default. Both addresses use HTTPS with the phone's normal certificate
+checks.
 
 ## Upload logs
 

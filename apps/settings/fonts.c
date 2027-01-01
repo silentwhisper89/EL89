@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <fw89/system/fonts.h>
+#include <fw89/system/legacy_fonts.h>
 #include "settings.h"
 
 static void failed(int r) {
@@ -91,7 +94,76 @@ static bool install(fw89_screen *s, const struct fw89_key *k) {
 static const struct fw89_screen_def preview_def = {
         .id = "font-preview", .build = preview_build, .destroy = destroy, .key = install};
 
+/* --- The old .el89font packs ----------------------------------------------------------------- */
+
+struct legacy_import {
+	char *path;
+};
+
+static bool legacy_font_pack(const char *path) {
+	char magic[8];
+	int fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return false;
+	ssize_t got = read(fd, magic, sizeof(magic));
+	close(fd);
+	return got == (ssize_t)sizeof(magic) && !memcmp(magic, "EL89FONT", sizeof(magic));
+}
+
+static void legacy_import_build(fw89_screen *s) {
+	const struct legacy_import *p = fw89_screen_ctx(s);
+	fw89_title(s, fw89_tr("settings.font_install"));
+	fw89_textview(s, fw89_path_name(p->path));
+	fw89_softkeys(s, fw89_tr("theme.install"), FW89_ICON_CHECK, fw89_tr("ui.cancel"));
+}
+
+static bool legacy_import_key(fw89_screen *s, const struct fw89_key *k) {
+	if (k->type != FW89_KEY_PRESS)
+		return false;
+	const struct legacy_import *p = fw89_screen_ctx(s);
+	if (k->role == FW89_ROLE_CENTER || k->role == FW89_ROLE_SOFT_LEFT) {
+		int r = el89_legacy_font_pack_install(p->path);
+		if (r) {
+			fw89_error(fw89_tr(r == -EINVAL || r == -EBADMSG ? "settings.font_bad"
+			                                                : "fonts.failed"));
+			return true;
+		}
+		fw89_screen_pop(s);
+		fw89_toast(fw89_tr("settings.font_installed"), FW89_ICON_CHECK_CIRCLE);
+		return true;
+	}
+	if (k->role == FW89_ROLE_SOFT_RIGHT || k->role == FW89_ROLE_END) {
+		fw89_screen_pop(s);
+		return true;
+	}
+	return false;
+}
+
+static void legacy_import_destroy(fw89_screen *s) {
+	struct legacy_import *p = fw89_screen_ctx(s);
+	free(p->path);
+	free(p);
+}
+
+static const struct fw89_screen_def legacy_import_def = {
+        .id = "legacy-font-import", .build = legacy_import_build, .key = legacy_import_key,
+        .destroy = legacy_import_destroy};
+
 void fonts_import(fw89_app *app, const char *path) {
+	if (legacy_font_pack(path)) {
+		struct legacy_import *p = calloc(1, sizeof(*p));
+		if (!p || !(p->path = strdup(path))) {
+			free(p);
+			failed(-ENOMEM);
+			return;
+		}
+		if (!fw89_screen_push(app, &legacy_import_def, p)) {
+			free(p->path);
+			free(p);
+			failed(-ENOMEM);
+		}
+		return;
+	}
 	struct preview *p = calloc(1, sizeof(*p));
 	if (!p) {
 		failed(-ENOMEM);

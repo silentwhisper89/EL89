@@ -69,7 +69,9 @@ static void details_build(fw89_screen *s) {
 	fw89_title(s, fw89_tr(d->path[0] ? "icons.install_title" : "theme.info"));
 	fw89_textview(s, text);
 	if (d->path[0])
-		fw89_softkeys(s, fw89_tr(d->installed[0] ? "theme.replace" : "theme.install"),
+		fw89_softkeys(s, fw89_tr(fw89_icon_pack_in_image(i->id) ? "ui.select"
+		                                                       : d->installed[0] ? "theme.replace"
+		                                                                         : "theme.install"),
 		        FW89_ICON_CHECK, fw89_tr("ui.cancel"));
 	else
 		fw89_softkeys(s, NULL, FW89_ICON_NONE, fw89_tr("ui.back"));
@@ -115,6 +117,17 @@ static bool install_key(fw89_screen *s, const struct fw89_key *k) {
 	struct details *d = fw89_screen_ctx(s);
 	if (d->install || (!pressed(k, FW89_ROLE_SOFT_LEFT) && !pressed(k, FW89_ROLE_CENTER)))
 		return false;
+	if (fw89_icon_pack_in_image(d->info.id)) {
+		int ret = fw89_icon_pack_select(d->info.group, d->info.id);
+		if (ret) {
+			show_error(ret);
+			return true;
+		}
+		installed = true;
+		fw89_screen_pop(s);
+		fw89_toast(fw89_tr("icons.done"), FW89_ICON_CHECK_CIRCLE);
+		return true;
+	}
 	int ret = fw89_icon_install_open(d->path, &d->install);
 	if (!ret && !(d->timer = fw89_timer_start(fw89_screen_app(s), 1, true, install_step, s)))
 		ret = -ENOMEM;

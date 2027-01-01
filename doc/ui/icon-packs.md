@@ -18,8 +18,8 @@ it lacks included. Centre on a pack uses it at once. *FW89* brings FW89's own ic
 the pack in use and Settings > Reset settings.
 
 Options installs a file, and shows, exports or deletes a pack. The image's packs can't be deleted or
-replaced by a file. Centre on a `.7cicons` file in Files opens the same installer; the pack is then in
-use.
+replaced by a file; opening a file whose id is an image pack's selects that pack instead. Centre on a
+`.7cicons` or `.el89icons` file in Files opens the same installer; the pack is then in use.
 
 ## FW89's packs
 

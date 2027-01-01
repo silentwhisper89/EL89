@@ -49,7 +49,7 @@ def walk(name, board):
                     ('down', home), ('center', 'market/market+dialog'), ('soft_right', home),
                     ('down', home), *edit, ('2:long', editor), ('center', settings)):
         return err
-    if not saved(r'https://fw89\.siepatch\.dev2'):
+    if not saved(r'https://whisper\.obeytheobservers\.ru/el892'):
         return 'the custom address was not saved'
 
     failures = []
@@ -58,7 +58,7 @@ def walk(name, board):
     # Append to the address read by the new instance of the app.
     if err := steps(*launch, *[('down', home)] * 4, *edit, ('3:long', editor), ('center', settings)):
         return err
-    if not saved(r'https://fw89\.siepatch\.dev23'):
+    if not saved(r'https://whisper\.obeytheobservers\.ru/el8923'):
         return 'the Store did not reload the custom address after a restart'
     if err := steps(('down', settings), ('center', settings)):
         return err

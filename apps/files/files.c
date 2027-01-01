@@ -219,9 +219,12 @@ uint16_t files_icon(const char *name, bool dir) {
 		return FW89_ICON_SQUARES_FOUR;
 	if (!strcasecmp(fw89_path_ext(name), "upd89"))
 		return FW89_ICON_DEVICE_MOBILE;
-	if (!strcasecmp(fw89_path_ext(name), "ttf"))
+	if (!strcasecmp(fw89_path_ext(name), "ttf") || !strcasecmp(fw89_path_ext(name), "el89font"))
 		return FW89_ICON_FILE_TEXT;
-	if (!strcasecmp(fw89_path_ext(name), "7cscheme") || !strcasecmp(fw89_path_ext(name), "7cicons"))
+	if (!strcasecmp(fw89_path_ext(name), "7cscheme") ||
+	        !strcasecmp(fw89_path_ext(name), "el89theme") ||
+	        !strcasecmp(fw89_path_ext(name), "7cicons") ||
+	        !strcasecmp(fw89_path_ext(name), "el89icons"))
 		return FW89_ICON_IMAGES;
 	if (kind == FW89_FILE_DOCUMENT)
 		return !strcasecmp(fw89_path_ext(name), "pdf") ? FW89_ICON_FILE_PDF : FW89_ICON_FILE_ZIP;
