@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <platform/accessory.h>
 #include <platform/logs.h>
 #include <platform/power.h>
 #include <powerd/powerd.h>
@@ -125,10 +126,7 @@ void sampler_failed(int error) {
 
 static void usb_supply(enum power_charger c) {
 #ifndef FW89_RAMBOOT
-	/* The USB worker must look for a data-only cable such as the DCA-540, which
-	 * reports no charging supply.  It decides from the accessory lines itself. */
-	(void)c;
-	storaged_usb(true);
+	storaged_usb(c == POWER_CHARGER_USB || accessory_usb_cable());
 #else
 	(void)c;
 #endif
@@ -205,6 +203,9 @@ bool sgold_charge_poll(uint32_t now, int mv) {
 	bool publish = false;
 	struct power_charger_event ev;
 	bool removed = false;
+	/* The DCA-540 neither charges nor produces a charger event: follow the accessory
+	 * state on every poll so its worker starts and stops with the cable. */
+	usb_supply(S.charger);
 	while (power_charger_wait(&ev, 0)) {
 		removed |= (ev.events & POWER_CHARGER_EVT_REMOVED) != 0;
 		if (!S.fakes->charger)
