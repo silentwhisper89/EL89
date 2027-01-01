@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "name": "documents",
+  "version": "1.0",
+  "title": {
+    "en": "Documents",
+    "ru": "Документы"
+  },
+  "license": "MIT",
+  "description": {
+    "en": "Reads PDF files and browses archives.",
+    "ru": "Показывает PDF-файлы и просматривает архивы."
+  },
+  "build": {
+    "firmware": true,
+    "sources": [
+      "apps/documents/documents.c",
+      "apps/documents/pdf.c",
+      "apps/documents/pdfjob.c"
+    ]
+  }
+}

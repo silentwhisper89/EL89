@@ -478,7 +478,7 @@ struct fw89_app {
 
 /* The places for the image's own apps, the flashlight and the Phone menu included, and for apps from files running
    at the same time. */
-enum { UI_APPS_BUILTIN = 40, UI_APPS_FILES = 8 };
+enum { UI_APPS_BUILTIN = 42, UI_APPS_FILES = 8 };
 /* The static app table (generated from apps/ at build time). Its NULL has the flashlight's place, and the
    Phone menu needs one more. */
 #define UI_APP_TABLE_FITS \

@@ -2238,3 +2238,15 @@ in `/data/fw89var/settings/fonts` or `/card/Fonts`; the same font installed on t
 moved. Installing on one storage removes the same pack or files from the other. A card holding a
 pack or font is needed while it is used. [themes](ui/themes.md), [icons](ui/icon-packs.md),
 [fonts](ui/README.md#installing-truetype-fonts)
+
+### D222. EL89 0.88.7 restores the 0.85 Documents and Speed Dial apps in the image
+
+The 7cmOS launcher entries for Documents and Speed Dial were stale after the 0.88.0 sync: the
+app sources had been removed, so both entries said "Unavailable". EL89 0.85 is the last tree
+that has the apps; 0.88.7 builds both into the image again instead of hiding the entries or
+pointing them at the newer PDF Viewer and Shortcuts pages. Built-in keeps them present without
+an app package and matches how 0.85 shipped them. Documents keeps its PDF/archive handler; when
+opened from the launcher without a path, it asks for a file with the standard file picker, and an
+existing path opens directly. Speed Dial uses the current target store (a number or another
+assigned target) and keeps its own app id. The built-in app table grows from 40 to 42 places;
+API 0.106 is unchanged. [EL89.md](../EL89.md)

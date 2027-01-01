@@ -1339,6 +1339,7 @@ name = "PDF Viewer"
 name = "Archive Manager"
 
 [documents]
+name = "Documents"
 encrypted = "Encrypted PDF unsupported"
 password = "This archive has a password. It can't be opened here."
 loading = "Opening file"
