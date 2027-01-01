@@ -54,14 +54,14 @@ struct tp_key {
 
 static const struct tp_key keys[] = {
         {"theme.7cscheme", "theme.7cscheme", 0, 0, TP_TEXT},
-        {"wallpaper", "wallpaper.rgb565", UI_SCREEN_W, UI_SCREEN_H, TP_RGB565},
-        {"body", "body.rgb565", UI_SCREEN_W, UI_SCREEN_H, TP_RGB565},
-        {"header", "header.rgb565", UI_SCREEN_W, UI_BAR_HEADER, TP_RGB565},
-        {"statusbar", "statusbar.rgb565", UI_SCREEN_W, UI_BAR_STATUS, TP_RGB565},
-        {"softbar", "softbar.rgb565", UI_SCREEN_W, UI_BAR_SOFTKEY, TP_RGB565},
-        {"selection1", "selection1.rgb565a8", UI_SCREEN_W, UI_ROW_SINGLE, TP_RGB565A8},
-        {"selection2", "selection2.rgb565a8", UI_SCREEN_W, UI_ROW_DOUBLE, TP_RGB565A8},
-        {"selection3", "selection3.rgb565a8", UI_SCREEN_W, UI_ROW_MENU, TP_RGB565A8},
+        {"wallpaper", "wallpaper.rgb565", UI_MAX_W, UI_MAX_H, TP_RGB565},
+        {"body", "body.rgb565", UI_MAX_W, UI_MAX_H, TP_RGB565},
+        {"header", "header.rgb565", UI_MAX_W, UI_BAR_HEADER, TP_RGB565},
+        {"statusbar", "statusbar.rgb565", UI_MAX_W, UI_BAR_STATUS, TP_RGB565},
+        {"softbar", "softbar.rgb565", UI_MAX_W, UI_BAR_SOFTKEY, TP_RGB565},
+        {"selection1", "selection1.rgb565a8", UI_MAX_W, UI_ROW_SINGLE, TP_RGB565A8},
+        {"selection2", "selection2.rgb565a8", UI_MAX_W, UI_ROW_DOUBLE, TP_RGB565A8},
+        {"selection3", "selection3.rgb565a8", UI_MAX_W, UI_ROW_MENU, TP_RGB565A8},
 };
 
 #define TP_KEYS (sizeof(keys) / sizeof(keys[0]))
