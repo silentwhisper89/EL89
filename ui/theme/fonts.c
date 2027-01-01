@@ -40,7 +40,7 @@ enum {
 };
 static const char clock_chars[] = "0123456789:APM *";
 static const unsigned regular[] = {13, 13, 16, 16, 17, 22, 60};
-static const unsigned compact[] = {10, 10, 12, 12, 13, 16, 34};
+static const unsigned compact[] = {9, 9, 11, 11, 12, 14, 30};
 
 struct header {
 	uint32_t magic, size, check;

@@ -636,9 +636,10 @@ static void browse(struct market *m, fw89_screen *s, unsigned page, const char *
 		unsigned sdk = fw89_api_version();
 		int n;
 		if (m->packs) {
+			const char *packs_root = !strcmp(m->platform, "sgold") ? "/v1/sgold/packs" : "/v1/packs";
 			n = snprintf(path, sizeof(path),
-			        "/v1/packs/%s.json?platform=%s&screen=%dx%d&sdk=%u.%u&page=%u&limit=%u",
-			        m->packs == PACK_THEME ? "themes" : "icons", m->platform,
+			        "%s/%s.json?platform=%s&screen=%dx%d&sdk=%u.%u&page=%u&limit=%u",
+			        packs_root, m->packs == PACK_THEME ? "themes" : "icons", m->platform,
 			        fw89_ui_size(FW89_SIZE_SCREEN_W), fw89_ui_size(FW89_SIZE_SCREEN_H), sdk >> 8,
 			        sdk & 0xff, page, m->limit);
 			if (n < 0 || (size_t)n >= sizeof(path)) {
