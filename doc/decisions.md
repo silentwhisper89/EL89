@@ -2259,3 +2259,12 @@ shown on this fork. Its version line follows `FW89_RELEASE` in `platform/version
 the release script must keep in step with `FW89_VERSION` in `sdk/include/fw89/version.h`. The release kit and Store carry Telegram 1.1 with the built-in WebSocket
 proxy modes Auto (built-in), Custom and Off; Telegram sources stay outside Git and the
 firmware image's API remains 0.106. [EL89.md](../EL89.md)
+
+### D224. Flashlight and Screenshot are key actions
+
+Settings → Keyboard → Keys has two more actions: Flashlight toggles the torch through the
+same path as the Phone menu, and Screenshot saves the current frame at once through the
+same capture and writer as the switcher's `*`. Both can be assigned to a press or a hold;
+neither adds a key default and neither changes API 0.106. Flashlight is listed only when
+the board has a torch, Screenshot only when the build has the screenshot writer.
+[EL89.md](../EL89.md)

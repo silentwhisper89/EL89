@@ -2656,6 +2656,18 @@ static void run_action(enum ui_act act, const struct fw89_target *t) {
 			}
 			show_front();
 			break;
+		case UI_ACT_FLASHLIGHT:
+			torch_switch();
+			break;
+		case UI_ACT_SCREENSHOT:
+			if (!UI_SHELL_ONLY) {
+				struct fw89_screen *front = ui_front();
+				if (front) {
+					screenshot_prepare(front->obj);
+					screenshot_save();
+				}
+			}
+			break;
 		case UI_ACT_APP:
 		case UI_ACT_PAGE:
 		case UI_ACT_CALL:

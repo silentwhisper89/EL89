@@ -12,6 +12,7 @@
 
 #include <fw89/fs.h>
 #include <platform/board.h>
+#include <platform/display.h>
 
 #include "ui/core.h"
 #include "ui/keys.h"
@@ -42,6 +43,8 @@ static const struct fw89_key_action actions[UI_ACT_COUNT] = {
         [UI_ACT_VOLUME_UP] = {FW89_TARGET_ACTION "volume-up", "keys.key.volume_up"},
         [UI_ACT_VOLUME_DOWN] = {FW89_TARGET_ACTION "volume-down", "keys.key.volume_down"},
         [UI_ACT_CAMERA] = {FW89_TARGET_ACTION "camera", "keys.act.camera"},
+        [UI_ACT_FLASHLIGHT] = {FW89_TARGET_ACTION "flashlight", SMALL("keys.act.flashlight")},
+        [UI_ACT_SCREENSHOT] = {FW89_TARGET_ACTION "screenshot", SMALL("keys.act.screenshot")},
         [UI_ACT_APP] = {FW89_TARGET_APP, SMALL("keys.act.app")},
         [UI_ACT_PAGE] = {FW89_TARGET_PAGE, SMALL("keys.act.page")},
         [UI_ACT_CALL] = {FW89_TARGET_NUMBER, SMALL("keys.act.call")},
@@ -283,6 +286,8 @@ int fw89_keys_reset(void) {
 
 static bool here(enum ui_act a) {
 	return a == UI_ACT_CAMERA ? ui_image_app("camera") != NULL
+	       : a == UI_ACT_FLASHLIGHT ? display_torch_available()
+	       : a == UI_ACT_SCREENSHOT ? !UI_SHELL_ONLY
 	       : a == UI_ACT_CALL ? UI_HAS_GSM
 	                          : true;
 }

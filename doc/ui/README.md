@@ -287,6 +287,8 @@ screen does when it is pressed and when it is held.
 | Play/pause, Next track, Previous track | Playback; with a video in front Play/pause is the video's. Play/pause does nothing in a call; outside Music a toast confirms it |
 | Volume up, Volume down | The volume, with its overlay |
 | Open Camera | Opens Camera; in it, the shutter. Not on phones without a camera app |
+| Flashlight | Toggles the torch, the same action as the Phone menu's Flashlight. Not on phones without a torch |
+| Screenshot | Saves the current screen at once, the same frame the switcher's `*` would save. Not in the shell-only build |
 | Open app, Open Setting, Call number | What was chosen; no Call number on the SGOLD phones |
 | Nothing | Nothing |
 

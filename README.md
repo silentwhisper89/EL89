@@ -1,9 +1,10 @@
 # EL89 (FW89)
 
 This repository is the EL89 firmware for the Siemens EL71/E71, a fork of FW89 kept on the
-upstream tree. EL89 0.88.8 uses FW89 0.104 (SDK API 0.106), names EL89 in About phone,
-ships Telegram 1.1 with the built-in Auto/Custom/Off proxy, restores the legacy Documents
-and Speed Dial apps, and makes Agave Browser 1.17 the default Browser item, as a package
+upstream tree. EL89 0.88.9 uses FW89 0.104 (SDK API 0.106), adds Flashlight and Screenshot
+to the keyboard Keys actions, names EL89 in About phone, ships Telegram 1.1 with the
+built-in Auto/Custom/Off proxy, restores the legacy Documents and Speed Dial apps, and
+makes Agave Browser 1.17 the default Browser item, as a package
 among the default apps. It reads the old `.el89theme`/`.el89icons`/`.el89font` packs from
 both Settings and Files, keeps the old Typography and Selector style, lists themes and icon
 packs with previews in the App Store, lets themes, icon packs and fonts be kept on the
