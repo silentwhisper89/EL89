@@ -1051,6 +1051,29 @@ static const char *pinned_note(char *out, size_t cap) {
 	return *out ? out : none;
 }
 
+/* A user font can be wider than the generated one, especially on a 132x176 screen. Keep the
+ * home clock and date inside the widget by stepping down the text role until the text fits. */
+static enum ui_type home_fit_style(lv_obj_t *parent, const char *text, enum ui_type first,
+        int reserve) {
+	static const enum ui_type order[] = {
+	        UI_T_DISPLAY, UI_T_HEADLINE, UI_T_TITLE, UI_T_BODY, UI_T_CAPTION,
+	};
+	int avail = lv_obj_get_content_width(parent);
+	if (avail <= 0)
+		avail = UI_MAX_W;
+	avail -= reserve;
+	unsigned start = 0;
+	while (start < sizeof(order) / sizeof(order[0]) && order[start] != first)
+		start++;
+	for (unsigned i = start; i < sizeof(order) / sizeof(order[0]); i++) {
+		lv_point_t size;
+		lv_text_get_size(&size, text, ui_font(order[i]), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+		if (size.x <= avail)
+			return order[i];
+	}
+	return UI_T_CAPTION;
+}
+
 static void home_clock(lv_obj_t *c, bool compact_clock) {
 	int h, m, wd, md, mo, y;
 	char buf[48];
@@ -1061,15 +1084,24 @@ static void home_clock(lv_obj_t *c, bool compact_clock) {
 		snprintf(buf, sizeof(buf), "%02d:%02d", h, m);
 	else
 		snprintf(buf, sizeof(buf), "%d:%02d", h % 12 ? h % 12 : 12, m);
-	ui_label(clk, compact_clock ? UI_T_HEADLINE : UI_T_DISPLAY, UI_C_TEXT, buf);
+	const char *ap = h < 12 ? "AM" : "PM";
+	int reserve = 0;
 	if (!ui_status.h24) {
-		lv_obj_t *ap = ui_label(clk, UI_T_TITLE, UI_C_TEXT, h < 12 ? "AM" : "PM");
-		lv_obj_set_height(ap, LV_SIZE_CONTENT);
+		lv_point_t size;
+		lv_text_get_size(&size, ap, ui_font(UI_T_TITLE), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+		reserve = size.x + UI_SPACE_S;
+	}
+	enum ui_type style = home_fit_style(c, buf, compact_clock ? UI_T_HEADLINE : UI_T_DISPLAY,
+	        reserve);
+	ui_label(clk, style, UI_C_TEXT, buf);
+	if (!ui_status.h24) {
+		lv_obj_t *ap_label = ui_label(clk, UI_T_TITLE, UI_C_TEXT, ap);
+		lv_obj_set_height(ap_label, LV_SIZE_CONTENT);
 		lv_obj_set_style_pad_bottom(
-		        ap, compact_clock ? 0 : (UI_TYPE_DISPLAY_LINE - UI_TYPE_TITLE_LINE) / 4, 0);
+		        ap_label, compact_clock ? 0 : (UI_TYPE_DISPLAY_LINE - UI_TYPE_TITLE_LINE) / 4, 0);
 	}
 	ui_date_short(buf, sizeof(buf), wd, md, mo);
-	ui_label(c, UI_T_TITLE, UI_C_TEXT, buf);
+	ui_label(c, home_fit_style(c, buf, UI_T_TITLE, 0), UI_C_TEXT, buf);
 }
 
 static void home_line(lv_obj_t *box, int style, int color, const char *text) {
