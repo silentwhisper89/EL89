@@ -38,7 +38,10 @@ static const struct settings_key keys[] = {
 static const struct settings_ns usb_ns = {.name = "usb", .id = SETTINGS_NS_USB,
         .version = 1, .keys = keys, .n_keys = sizeof(keys) / sizeof(keys[0])};
 static struct settings *preferences;
-static unsigned preferred = BOTH;
+/* Mass storage is the default: a data-only cable such as the DCA-540 may not
+ * get a PC to configure the ADB interface, and until it attaches no USB app is
+ * there to turn ADB off.  ADB is still in the USB app when the disk attaches. */
+static unsigned preferred = DISKS;
 static bool dirty;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
