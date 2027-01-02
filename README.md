@@ -7,9 +7,10 @@ Typography/Selector/chrome, while taking current FW89 base updates. It is not a 
 kernel or telephony stack: the fork changes the desktop and content layer, the default
 packages, the Store and a few extras.
 
-The current source tree is **API 0.106 / firmware 0.88.9** (413 SDK functions). The EL71 image
+The current source tree is **API 0.106 / firmware 0.89.0** (413 SDK functions). The EL71 image
 is 6,460,160 bytes (82.1 % of the firmware region).
 
+- 0.89.0 shows **screenshots inside Store cards** and adds **SGOLD 132×176 / 130×130** theme targets.
 - 0.88.9 adds **Flashlight** and **Screenshot** to Settings → Keyboard → Keys.
 - 0.88.8 puts **EL89** in About phone and ships **Telegram 1.1** with the built-in
   Auto/Custom/Off proxy.
@@ -55,7 +56,7 @@ EL89 keeps updating that base and then keeps its own desktop and content layer o
   EL89's content formats. Settings, Files and the Store install them; themes, icon packs and
   fonts can be kept on the phone or on the memory card.
 - **The EL89 Store.** Its default URL is `https://whisper.obeytheobservers.ru/el89`, not
-  FW89's store. At 0.88.9 it carries 5 apps, 11 converted themes and 18 icon packs with
+  FW89's store. At 0.89.0 it carries 5 apps, 11 converted themes and 18 icon packs with
   previews, plus system updates.
 - **Default packages and apps.** Agave Browser 1.17 and the `icons` package are default app
   packages. EL89 Browser 0.1 is a separate HTTPS browser without JavaScript and does not

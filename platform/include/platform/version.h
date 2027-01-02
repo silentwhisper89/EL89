@@ -3,5 +3,5 @@
 
 /* FW89's own version, as the user sees it and as the network gets it in the IMEISV: 0.1 is 01. */
 #define FW89_RELEASE_MAJOR 0
-#define FW89_RELEASE_MINOR 88
-#define FW89_RELEASE "0.88.9"
+#define FW89_RELEASE_MINOR 89
+#define FW89_RELEASE "0.89.0"

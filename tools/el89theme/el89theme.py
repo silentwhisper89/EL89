@@ -19,16 +19,55 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-W, H = 240, 320
-SAMPLES = {
-    'wallpaper': (240, 320),
-    'body': (240, 320),
-    'header': (240, 28),
-    'statusbar': (240, 20),
-    'softbar': (240, 26),
-    'selection1': (240, 35),
-    'selection2': (240, 49),
-    'selection3': (240, 56),
+PROFILES = {
+    'el89': {
+        'label': 'EL89 240x320',
+        'screen': (240, 320),
+        'samples': {
+            'wallpaper': (240, 320),
+            'body': (240, 320),
+            'header': (240, 28),
+            'statusbar': (240, 20),
+            'softbar': (240, 26),
+            'selection1': (240, 35),
+            'selection2': (240, 49),
+            'selection3': (240, 56),
+        },
+        'pack_prefix': 'el89.theme.',
+        'scheme_suffix': '',
+    },
+    'sgold132': {
+        'label': 'SGOLD 132x176',
+        'screen': (132, 176),
+        'samples': {
+            'wallpaper': (132, 176),
+            'body': (132, 176),
+            'header': (132, 18),
+            'statusbar': (132, 14),
+            'softbar': (132, 16),
+            'selection1': (132, 21),
+            'selection2': (132, 32),
+            'selection3': (132, 40),
+        },
+        'pack_prefix': 'el89.sg132.',
+        'scheme_suffix': '.sg132',
+    },
+    'sgold130': {
+        'label': 'SGOLD 130x130',
+        'screen': (130, 130),
+        'samples': {
+            'wallpaper': (130, 130),
+            'body': (130, 130),
+            'header': (130, 18),
+            'statusbar': (130, 14),
+            'softbar': (130, 16),
+            'selection1': (130, 21),
+            'selection2': (130, 32),
+            'selection3': (130, 40),
+        },
+        'pack_prefix': 'el89.sg130.',
+        'scheme_suffix': '.sg130',
+    },
 }
 RESAMPLE = getattr(Image, 'Resampling', Image).LANCZOS
 ROLE_ALIASES = {
@@ -133,8 +172,8 @@ def mean_rgb(im):
     return tuple(int(round(v)) for v in st.mean)
 
 
-def mean_over(im, base):
-    fit = fit_rgba(im, (W, H))
+def mean_over(im, base, size):
+    fit = fit_rgba(im, size)
     if fit is None:
         return base
     out = Image.new('RGBA', fit.size, (base[0], base[1], base[2], 255))
@@ -216,7 +255,10 @@ def pack_record(key, w, h, fmt, data):
     return bytes(out) + data + b'\0' * ((-len(data)) & 3)
 
 
-def convert_one(path, outdir, used_slugs, display_title=None):
+def convert_one(path, outdir, used_slugs, display_title=None, platform='el89'):
+    profile = PROFILES[platform]
+    samples = profile['samples']
+    W, H = profile['screen']
     with zipfile.ZipFile(path) as z:
         colors = load_colors(z)
         roles, names, title, version, author = parse_roles(z)
@@ -273,7 +315,7 @@ def convert_one(path, outdir, used_slugs, display_title=None):
 
         sel_avg = body_avg
         if images.get('selection1'):
-            sel_avg = mean_over(images['selection1'], body_avg)
+            sel_avg = mean_over(images['selection1'], body_avg, (W, H))
 
         # Choose the primary text colour against the body image. Several bright Siemens
         # wallpapers pair white text with a shadow; without the stock renderer's shadow,
@@ -290,7 +332,7 @@ def convert_one(path, outdir, used_slugs, display_title=None):
         on_accent = choose_text(c16, [accent, sel_avg])
         accent_soft = lerp(accent, body_avg, 0.35)
         bar = c7[:3] if c7[3] >= 128 else (
-            mean_rgb(flatten(images.get('header'), (W, 28), body_avg))
+            mean_rgb(flatten(images.get('header'), (W, samples['header'][1]), body_avg))
             if images.get('header') else body_avg)
         line = c18 if c18[3] > 0 else (*lerp(text, body_avg, 0.5), 160)
         scrim = c19 if c19[3] > 0 else (0, 0, 0, 166)
@@ -321,7 +363,7 @@ def convert_one(path, outdir, used_slugs, display_title=None):
 
         scheme = {
             'schema_version': 1,
-            'id': f'user.{slug}',
+            'id': f'user.{slug}{profile["scheme_suffix"]}',
             'name': title,
             'version': version,
             'author': author,
@@ -338,18 +380,21 @@ def convert_one(path, outdir, used_slugs, display_title=None):
         for key in ('wallpaper', 'body', 'header', 'statusbar', 'softbar'):
             if key not in images:
                 continue
-            size = SAMPLES[key]
+            size = samples[key]
             bw = bar if key in ('header', 'statusbar', 'softbar') else bg_base
             img = flatten(images[key], size, bw)
             records.append((key, size[0], size[1], 1, rgb565(img)))
         for key in ('selection1', 'selection2', 'selection3'):
             if key not in images:
                 continue
-            size = SAMPLES[key]
+            size = samples[key]
             fit = fit_rgba(images[key], size)
             records.append((key, size[0], size[1], 2, rgb565(fit, alpha=True)))
 
-        pack_id = f'el89.theme.{slug}'
+        pack_id = f'{profile["pack_prefix"]}{slug}'
+        theme_id = f'user.{slug}{profile["scheme_suffix"]}'
+        if len(pack_id) >= 32 or len(theme_id) >= 47:
+            raise SystemExit(f'generated id is too long: {pack_id} / {theme_id}')
         header = bytearray()
         header += b'EL89THEM'
         header += struct.pack('<HH', 1, 1)
@@ -366,7 +411,7 @@ def convert_one(path, outdir, used_slugs, display_title=None):
         outdir.mkdir(parents=True, exist_ok=True)
         dest = outdir / f'{pack_id}.el89theme'
         dest.write_bytes(out)
-        print(f'{path.name}: {dest.name} ({len(out)} bytes), theme=user.{slug}, colours=bg {common["bg"]} accent {common["accent"]} text {common["text"]}')
+        print(f'{path.name}: {dest.name} ({len(out)} bytes), theme={theme_id}, platform={profile["label"]}, colours=bg {common["bg"]} accent {common["accent"]} text {common["text"]}')
 
 
 def theme_title(path):
@@ -377,6 +422,8 @@ def theme_title(path):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument('--platform', choices=sorted(PROFILES), default='el89',
+                    help='target screen: el89 (240x320), sgold132 (132x176), sgold130 (130x130)')
     ap.add_argument('outdir', type=Path)
     ap.add_argument('themes', nargs='+', type=Path)
     args = ap.parse_args()
@@ -387,7 +434,7 @@ def main():
     for theme, title in zip(args.themes, titles):
         # Several .sdt files share a generic title; keep them distinguishable.
         display = theme.stem if counts[title] > 1 else title
-        convert_one(theme, args.outdir, used, display)
+        convert_one(theme, args.outdir, used, display, args.platform)
 
 
 if __name__ == '__main__':

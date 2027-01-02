@@ -36,22 +36,68 @@ namespace El89ThemeTool
         public byte[] Data;
     }
 
+    internal sealed class PlatformProfile
+    {
+        public string Key, Label, PackPrefix, SchemeSuffix;
+        public int W, H;
+        public Dictionary<string, int[]> Samples;
+    }
+
+    internal static class Platforms
+    {
+        private static int[] S(int w, int h) { return new[] { w, h }; }
+
+        public static readonly PlatformProfile[] All = new[]
+        {
+            new PlatformProfile
+            {
+                Key = "el89", Label = "EL89 240x320", PackPrefix = "el89.theme.", SchemeSuffix = "",
+                W = 240, H = 320,
+                Samples = new Dictionary<string, int[]>
+                {
+                    { "wallpaper", S(240, 320) }, { "body", S(240, 320) }, { "header", S(240, 28) },
+                    { "statusbar", S(240, 20) }, { "softbar", S(240, 26) },
+                    { "selection1", S(240, 35) }, { "selection2", S(240, 49) },
+                    { "selection3", S(240, 56) }
+                }
+            },
+            new PlatformProfile
+            {
+                Key = "sgold132", Label = "SGOLD 132x176", PackPrefix = "el89.sg132.", SchemeSuffix = ".sg132",
+                W = 132, H = 176,
+                Samples = new Dictionary<string, int[]>
+                {
+                    { "wallpaper", S(132, 176) }, { "body", S(132, 176) }, { "header", S(132, 18) },
+                    { "statusbar", S(132, 14) }, { "softbar", S(132, 16) },
+                    { "selection1", S(132, 21) }, { "selection2", S(132, 32) },
+                    { "selection3", S(132, 40) }
+                }
+            },
+            new PlatformProfile
+            {
+                Key = "sgold130", Label = "SGOLD 130x130", PackPrefix = "el89.sg130.", SchemeSuffix = ".sg130",
+                W = 130, H = 130,
+                Samples = new Dictionary<string, int[]>
+                {
+                    { "wallpaper", S(130, 130) }, { "body", S(130, 130) }, { "header", S(130, 18) },
+                    { "statusbar", S(130, 14) }, { "softbar", S(130, 16) },
+                    { "selection1", S(130, 21) }, { "selection2", S(130, 32) },
+                    { "selection3", S(130, 40) }
+                }
+            }
+        };
+
+        public static PlatformProfile Get(string key)
+        {
+            foreach (PlatformProfile p in All)
+                if (String.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            return All[0];
+        }
+    }
+
     internal static class ThemeConverter
     {
-        private const int W = 240;
-        private const int H = 320;
-
-        private static readonly Dictionary<string, int[]> Samples = new Dictionary<string, int[]>
-        {
-            { "wallpaper", new[] { 240, 320 } },
-            { "body", new[] { 240, 320 } },
-            { "header", new[] { 240, 28 } },
-            { "statusbar", new[] { 240, 20 } },
-            { "softbar", new[] { 240, 26 } },
-            { "selection1", new[] { 240, 35 } },
-            { "selection2", new[] { 240, 49 } },
-            { "selection3", new[] { 240, 56 } }
-        };
 
         private static string[] RoleAliases(string key)
         {
@@ -444,9 +490,9 @@ namespace El89ThemeTool
             return new Rgba(Clamp(sr / n), Clamp(sg / n), Clamp(sb / n), 255);
         }
 
-        private static Rgba MeanOver(Image src, Rgba baseColor)
+        private static Rgba MeanOver(Image src, Rgba baseColor, int w, int h)
         {
-            using (Bitmap flat = Flatten(src, W, H, baseColor))
+            using (Bitmap flat = Flatten(src, w, h, baseColor))
                 return MeanRgb(flat);
         }
 
@@ -510,7 +556,7 @@ namespace El89ThemeTool
             }
         }
 
-        public static int ConvertMany(string[] files, string outDir, Action<string> log, out int failed)
+        public static int ConvertMany(string[] files, string outDir, PlatformProfile platform, Action<string> log, out int failed)
         {
             failed = 0;
             int ok = 0;
@@ -534,7 +580,7 @@ namespace El89ThemeTool
                 string display = counts[titles[i]] > 1 ? Stem(files[i]) : titles[i];
                 try
                 {
-                    string line = ConvertOne(files[i], outDir, used, display);
+                    string line = ConvertOne(files[i], outDir, used, display, platform);
                     log(line);
                     ok++;
                 }
@@ -547,8 +593,10 @@ namespace El89ThemeTool
             return ok;
         }
 
-        private static string ConvertOne(string path, string outDir, HashSet<string> usedSlugs, string displayTitle)
+        private static string ConvertOne(string path, string outDir, HashSet<string> usedSlugs, string displayTitle, PlatformProfile platform)
         {
+            int W = platform.W;
+            int H = platform.H;
             List<Rgba> colors;
             ThemeMeta meta;
             Dictionary<string, Bitmap> images = new Dictionary<string, Bitmap>();
@@ -617,7 +665,7 @@ namespace El89ThemeTool
                 }
                 Rgba selAvg = bodyAvg;
                 if (images.ContainsKey("selection1"))
-                    selAvg = MeanOver(images["selection1"], bodyAvg);
+                    selAvg = MeanOver(images["selection1"], bodyAvg, W, H);
 
                 Rgba text = ChooseText(c20, new[] { bodyAvg }, 2.5);
                 Rgba text2 = Lerp(text, bodyAvg, 0.28);
@@ -637,7 +685,7 @@ namespace El89ThemeTool
                 if (c7.A >= 128) bar = new Rgba(c7.R, c7.G, c7.B, 255);
                 else if (images.ContainsKey("header"))
                 {
-                    using (Bitmap flat = Flatten(images["header"], W, 28, bodyAvg)) bar = MeanRgb(flat);
+                    using (Bitmap flat = Flatten(images["header"], W, platform.Samples["header"][1], bodyAvg)) bar = MeanRgb(flat);
                 }
                 else bar = bodyAvg;
                 Rgba line;
@@ -668,7 +716,8 @@ namespace El89ThemeTool
                 StringBuilder sb = new StringBuilder();
                 sb.Append("{\n");
                 sb.Append("  \"schema_version\": 1,\n");
-                sb.Append("  \"id\": \"").Append(JsonEscape("user." + slug)).Append("\",\n");
+                string themeId = "user." + slug + platform.SchemeSuffix;
+                sb.Append("  \"id\": \"").Append(JsonEscape(themeId)).Append("\",\n");
                 sb.Append("  \"name\": \"").Append(JsonEscape(title)).Append("\",\n");
                 sb.Append("  \"version\": \"").Append(JsonEscape(version)).Append("\",\n");
                 sb.Append("  \"author\": \"").Append(JsonEscape(author)).Append("\",\n");
@@ -691,7 +740,7 @@ namespace El89ThemeTool
                 foreach (string key in new[] { "wallpaper", "body", "header", "statusbar", "softbar" })
                 {
                     if (!images.ContainsKey(key)) continue;
-                    int[] size = Samples[key];
+                    int[] size = platform.Samples[key];
                     Rgba bg = (key == "header" || key == "statusbar" || key == "softbar") ? bar : bgBase;
                     using (Bitmap flat = Flatten(images[key], size[0], size[1], bg))
                     {
@@ -701,14 +750,16 @@ namespace El89ThemeTool
                 foreach (string key in new[] { "selection1", "selection2", "selection3" })
                 {
                     if (!images.ContainsKey(key)) continue;
-                    int[] size = Samples[key];
+                    int[] size = platform.Samples[key];
                     using (Bitmap fit = Fit(images[key], size[0], size[1]))
                     {
                         records.Add(new PackEntry { Key = key, W = size[0], H = size[1], Format = 2, Data = ToRgb565(fit, true) });
                     }
                 }
 
-                string packId = "el89.theme." + slug;
+                string packId = platform.PackPrefix + slug;
+                if (packId.Length >= 32 || themeId.Length >= 47)
+                    throw new Exception("generated id is too long: " + packId + " / " + themeId);
                 string dest = Path.Combine(outDir, packId + ".el89theme");
                 using (FileStream fs = File.Create(dest))
                 using (BinaryWriter w = new BinaryWriter(fs))
@@ -723,8 +774,8 @@ namespace El89ThemeTool
                     w.Write((ushort)0);
                     foreach (PackEntry e in records) WriteRecord(w, e);
                 }
-                return String.Format("{0}: {1} ({2} bytes), theme=user.{3}, colours=bg {4} accent {5} text {6}",
-                    Path.GetFileName(path), Path.GetFileName(dest), new FileInfo(dest).Length, slug,
+                return String.Format("{0}: {1} ({2} bytes), theme={3}, platform={4}, colours=bg {5} accent {6} text {7}",
+                    Path.GetFileName(path), Path.GetFileName(dest), new FileInfo(dest).Length, themeId, platform.Label,
                     ColorHex(new Rgba(bodyAvg.R, bodyAvg.G, bodyAvg.B, 255)), ColorHex(accent), ColorHex(text));
             }
             finally
@@ -742,6 +793,7 @@ namespace El89ThemeTool
         private TextBox outputBox;
         private TextBox logBox;
         private Button addButton, clearButton, browseButton, convertButton, openButton;
+        private ComboBox platformBox;
 
         public MainForm(string[] initialFiles)
         {
@@ -787,6 +839,23 @@ namespace El89ThemeTool
             clearButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             clearButton.Click += delegate { fileList.Items.Clear(); logBox.Clear(); };
             Controls.Add(clearButton);
+
+            Label platformLabel = new Label();
+            platformLabel.Text = "Платформа:";
+            platformLabel.Location = new Point(568, 144);
+            platformLabel.Size = new Size(216, 20);
+            platformLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            Controls.Add(platformLabel);
+
+            platformBox = new ComboBox();
+            platformBox.Location = new Point(568, 166);
+            platformBox.Size = new Size(216, 24);
+            platformBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            platformBox.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            foreach (PlatformProfile profile in Platforms.All)
+                platformBox.Items.Add(profile.Label);
+            platformBox.SelectedIndex = 0;
+            Controls.Add(platformBox);
 
             Label outLabel = new Label();
             outLabel.Text = "Папка для готовых .el89theme:";
@@ -908,12 +977,13 @@ namespace El89ThemeTool
             addButton.Enabled = clearButton.Enabled = browseButton.Enabled = convertButton.Enabled = openButton.Enabled = false;
             Cursor = Cursors.WaitCursor;
             logBox.Clear();
-            logBox.AppendText("Конвертирую " + files.Length + " файл(ов)..." + Environment.NewLine);
+            PlatformProfile platform = Platforms.All[Math.Max(0, platformBox.SelectedIndex)];
+            logBox.AppendText("Конвертирую " + files.Length + " файл(ов), " + platform.Label + "..." + Environment.NewLine);
             Application.DoEvents();
             int failed;
             try
             {
-                int ok = ThemeConverter.ConvertMany(files, outDir, delegate(string line)
+                int ok = ThemeConverter.ConvertMany(files, outDir, platform, delegate(string line)
                 {
                     logBox.AppendText(line + Environment.NewLine);
                     Application.DoEvents();
@@ -939,8 +1009,9 @@ namespace El89ThemeTool
 
     internal static class Program
     {
-        private static int Batch(string[] args)
+        private static int Batch(string[] args, string platformKey)
         {
+            PlatformProfile platform = Platforms.Get(platformKey);
             string outDir = args[1];
             string[] files = new string[args.Length - 2];
             Array.Copy(args, 2, files, 0, files.Length);
@@ -949,7 +1020,8 @@ namespace El89ThemeTool
             using (StreamWriter log = new StreamWriter(logPath, false, new UTF8Encoding(false)))
             {
                 int failed;
-                int ok = ThemeConverter.ConvertMany(files, outDir, delegate(string line)
+                log.WriteLine("Платформа: " + platform.Label);
+                int ok = ThemeConverter.ConvertMany(files, outDir, platform, delegate(string line)
                 {
                     log.WriteLine(line);
                     log.Flush();
@@ -962,11 +1034,25 @@ namespace El89ThemeTool
         [STAThread]
         private static int Main(string[] args)
         {
-            if (args.Length >= 3 && args[0] == "--batch")
-                return Batch(args);
+            string platformKey = "el89";
+            List<string> rest = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--platform" && i + 1 < args.Length)
+                {
+                    platformKey = args[i + 1];
+                    i++;
+                }
+                else if (args[i].StartsWith("--platform=", StringComparison.OrdinalIgnoreCase))
+                    platformKey = args[i].Substring("--platform=".Length);
+                else
+                    rest.Add(args[i]);
+            }
+            if (rest.Count >= 3 && rest[0] == "--batch")
+                return Batch(rest.ToArray(), platformKey);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(args));
+            Application.Run(new MainForm(rest.ToArray()));
             return 0;
         }
     }
