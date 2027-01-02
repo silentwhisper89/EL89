@@ -275,7 +275,7 @@ bool accessory_uart_peer(void) {
 }
 
 bool accessory_usb_cable(void) {
-	return state == OTHER && code == 0xdd;
+	return state == OTHER && (code == 0xdd || code == 0x44);
 }
 
 bool accessory_vibra_locked(void) {

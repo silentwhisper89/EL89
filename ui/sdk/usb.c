@@ -75,8 +75,9 @@ uint32_t ui_usb_tick(void) {
 	if (UI_SHELL_ONLY)
 		return UI_TICK_NONE;
 	/* A missed show message must not leave the USB controls unreachable. */
-	if (usb.phase != STORAGED_USB_OFF && usb.phase != STORAGED_USB_DISCONNECTED &&
-	        !ui_app_running(APP))
+	/* USB controls belong in front even when the app is already running in
+	 * the background; open_app() brings a running app back. */
+	if (usb.phase != STORAGED_USB_OFF && usb.phase != STORAGED_USB_DISCONNECTED)
 		show = true;
 	/* The progress of a change to the apps stays in front. */
 	if (show && !store_busy()) {
