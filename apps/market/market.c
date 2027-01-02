@@ -43,7 +43,8 @@ enum action {
 	CORE,
 	SHOT,
 	AUTO_FW,
-	AUTO_APPS
+	AUTO_APPS,
+	APP_UPDATES
 };
 enum pack_kind {
 	PACK_NONE,
@@ -82,9 +83,9 @@ struct market {
 	struct fw89_picture *shot_pic;
 	char *shot_data;
 	size_t shot_data_len;
-	unsigned shot, mode, auto_hours, auto_apps_seen;
+	unsigned shot, mode, auto_hours, auto_apps_seen, batch_index;
 	char feed[8], auto_fw_seen[20];
-	bool shot_loaded, shot_tried;
+	bool shot_loaded, shot_tried, batch_update, batch_then_release;
 };
 
 static const struct fw89_screen_def results, detail, updates;
@@ -100,6 +101,11 @@ static void auto_step(struct market *m);
 static void auto_fw_done(struct market *m, char *body, size_t len);
 static void auto_apps_done(struct market *m, char *body, size_t len);
 static bool auto_action(enum action action);
+static void start_app_updates(fw89_screen *s);
+static void app_updates_received(fw89_screen *s, char *body, size_t len);
+static void batch_confirm(fw89_screen *s, bool yes);
+static void batch_install_done(fw89_screen *s, int ret, const char *why);
+static void failed(int err);
 
 static struct market *state(fw89_screen *s) {
 	return fw89_app_data(fw89_screen_app(s));
@@ -399,6 +405,18 @@ static void downloaded(fw89_screen *s) {
 	}
 	if (m->action == PACK) {
 		pack_open(m);
+		return;
+	}
+	if (m->batch_update && m->action == INSTALL) {
+		int ret = fw89_store_run(s, FW89_STORE_JOB_INSTALL, m->path, batch_install_done);
+
+		if (ret) {
+			m->batch_update = false;
+			m->batch_then_release = false;
+			release_install(m, false);
+			clear_list(m);
+			failed(ret);
+		}
 		return;
 	}
 	char note[768], name[128];
@@ -722,6 +740,135 @@ static void auto_apps_done(struct market *m, char *body, size_t len) {
 	auto_step(m);
 }
 
+static void start_app_updates(fw89_screen *s) {
+	struct market *m = state(s);
+	char path[256];
+	unsigned sdk = fw89_api_version();
+
+	if (m->request || m->download || m->pending_install || fw89_store_running())
+		return;
+	snprintf(path, sizeof(path),
+	        "/v1/apps?platform=%s&screen=%dx%d&sdk=%u.%u&page=1&limit=64&q=", m->platform,
+	        fw89_ui_size(FW89_SIZE_SCREEN_W), fw89_ui_size(FW89_SIZE_SCREEN_H), sdk >> 8,
+	        sdk & 0xff);
+	m->action = APP_UPDATES;
+	start(m, s, path, 0);
+}
+
+static void app_updates_received(fw89_screen *s, char *body, size_t len) {
+	struct market *m = state(s);
+	struct catalog apps = {0};
+	unsigned newer = 0;
+
+	if (fw89_catalog_read(&apps, body, len, m->platform, m->device.model, false)) {
+		free(body);
+		fw89_error(fw89_tr("market.invalid"));
+		return;
+	}
+	for (unsigned i = 0; i < apps.count; i++) {
+		char installed[16];
+
+		if (installed_version(apps.items[i].file.name, installed, sizeof(installed)) &&
+		        version_cmp(apps.items[i].file.version, installed) > 0) {
+			if (newer != i)
+				apps.items[newer] = apps.items[i];
+			newer++;
+		}
+	}
+	apps.count = newer;
+	if (!apps.count) {
+		free(apps.items);
+		free(body);
+		check_release(s, FW89_UPDATE_APPS, "stable");
+		return;
+	}
+
+	char text[640];
+	size_t used = 0;
+
+	text[0] = 0;
+	for (unsigned i = 0; i < apps.count && i < 6; i++) {
+		char installed[16] = "";
+		const char *title = apps.items[i].file.title ? apps.items[i].file.title
+		                                             : apps.items[i].file.name;
+		int n;
+
+		installed_version(apps.items[i].file.name, installed, sizeof(installed));
+		n = snprintf(text + used, sizeof(text) - used, "%s %s -> %s%s", title, installed,
+		        apps.items[i].file.version, i + 1 < apps.count && i < 5 ? "\n" : "");
+		if (n < 0 || (size_t)n >= sizeof(text) - used)
+			break;
+		used += (size_t)n;
+	}
+	if (apps.count > 6 && used < sizeof(text))
+		snprintf(text + used, sizeof(text) - used, "\n+%u", apps.count - 6);
+
+	clear_list(m);
+	m->body = body;
+	m->catalog = apps;
+	m->channel = -1;
+	m->packs = PACK_NONE;
+	m->bundle = false;
+	m->firmware = false;
+	fw89_dialog_show(s,
+	        &(struct fw89_dialog){.icon = FW89_ICON_ARROWS_CLOCKWISE,
+	                .tone = FW89_TONE_WARN,
+	                .title = fw89_tr("market.apps_only"),
+	                .text = text,
+	                .left = fw89_tr("market.install"),
+	                .right = fw89_tr("ui.cancel"),
+	                .done = batch_confirm});
+}
+
+static void batch_confirm(fw89_screen *s, bool yes) {
+	struct market *m = state(s);
+
+	if (!yes) {
+		clear_list(m);
+		return;
+	}
+	if (!m->catalog.count) {
+		clear_list(m);
+		check_release(s, FW89_UPDATE_APPS, "stable");
+		return;
+	}
+	m->batch_update = true;
+	m->batch_then_release = true;
+	m->batch_index = 0;
+	m->item = &m->catalog.items[0];
+	transfer(s, INSTALL, 0);
+}
+
+static void batch_install_done(fw89_screen *s, int ret, const char *why) {
+	struct market *m = state(s);
+
+	if (!m->batch_update)
+		return;
+	if (ret) {
+		m->batch_update = false;
+		m->batch_then_release = false;
+		release_install(m, false);
+		clear_list(m);
+		fw89_error(why && why[0] ? why : fw89_tr("market.failed"));
+		return;
+	}
+	release_install(m, false);
+	m->batch_index++;
+	if (m->batch_index < m->catalog.count) {
+		m->item = &m->catalog.items[m->batch_index];
+		transfer(s, INSTALL, 0);
+		return;
+	}
+	m->batch_update = false;
+	fw89_toast(fw89_tr("market.complete"), FW89_ICON_CHECK);
+	if (m->batch_then_release) {
+		m->batch_then_release = false;
+		clear_list(m);
+		check_release(s, FW89_UPDATE_APPS, "stable");
+	} else
+		clear_list(m);
+}
+
 static void auto_tick(void *ctx) {
 	struct market *m = ctx;
 
@@ -820,6 +967,12 @@ static void tick(void *ctx) {
 		return;
 	}
 	if (err) {
+		if (m->batch_update) {
+			m->batch_update = false;
+			m->batch_then_release = false;
+			release_install(m, false);
+			clear_list(m);
+		}
 		free(res.body);
 		m->path[0] = 0;
 		if (res.status && res.status != 200) {
@@ -862,6 +1015,8 @@ static void tick(void *ctx) {
 			evaluate(s);
 	} else if (m->action == CORE)
 		firmware_received(s);
+	else if (m->action == APP_UPDATES)
+		app_updates_received(s, res.body, res.len);
 	else if (m->action == BROWSE)
 		receive(m, res.body, res.len);
 	else
@@ -1340,6 +1495,10 @@ static void channel_select(fw89_screen *s, unsigned row) {
 			return;
 		}
 		if (row < 4) {
+			if (row == 2) {
+				start_app_updates(s);
+				return;
+			}
 			check_release(s, row == 3 ? 0 : row, row == 3 ? "testing" : "stable");
 			return;
 		}
