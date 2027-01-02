@@ -1981,7 +1981,9 @@ static bool menu_key(fw89_screen *s, const struct fw89_key *k) {
 }
 
 static void menu_build(fw89_screen *s) {
-	if (!other_open) {
+	/* The new launcher is a 3x4 grid and ignores the 3x3 menu setting.  Square
+	 * phones keep the original grid, where the 3x3 switch works. */
+	if (!other_open && !UI_SQUARE) {
 		ui_launcher_build(s);
 		return;
 	}
