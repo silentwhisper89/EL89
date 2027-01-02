@@ -204,7 +204,8 @@ bool sgold_charge_poll(uint32_t now, int mv) {
 	struct power_charger_event ev;
 	bool removed = false;
 	/* The DCA-540 neither charges nor produces a charger event: follow the accessory
-	 * state on every poll so its worker starts and stops with the cable. */
+	 * state on every poll so its worker starts and stops with the cable.  While the
+	 * session owns the connector, accessory_usb_cable() keeps reporting the cable. */
 	usb_supply(S.charger);
 	while (power_charger_wait(&ev, 0)) {
 		removed |= (ev.events & POWER_CHARGER_EVT_REMOVED) != 0;
