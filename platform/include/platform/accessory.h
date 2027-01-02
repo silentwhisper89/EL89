@@ -66,8 +66,9 @@ bool accessory_vibra_locked(void);
    only. */
 bool accessory_uart_peer(void);
 
-/* A data-only USB cable such as the DCA-540 (code 0xDD), which supplies no charging
- * current.  The DCA-510 serial cable is 0xCC and is not one. */
+/* The connector is a USB data cable (DCA-540 codes 0xDD and 0x44), which supplies no charging
+ * current, or a USB session currently owns the connector and the accessory detector is parked.
+ * The DCA-510 serial cable is 0xCC and is not one. */
 bool accessory_usb_cable(void);
 
 /* Sample only before handover, while the UART side of the switch is connected. */
