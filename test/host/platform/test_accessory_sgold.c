@@ -257,8 +257,14 @@ static void usb(void) {
 	CHECK(accessory_usb_sample(accessory_lines()) == ACCESSORY_USB_CANDIDATE, "USB at once");
 	run(1000);
 	tx_lows = 0;
+	CHECK(accessory_usb_cable(), "USB cable 77 is not recognised");
 	CHECK(uart && accessory_usb_sample(accessory_lines()) == ACCESSORY_USB_CANDIDATE && accessory_usb_confirm(), "USB");
 	accessory_usb_session(true);
+	CHECK(accessory_usb_cable(), "USB cable lost while the session owns the connector");
+	set("0010");
+	CHECK(!accessory_usb_cable(), "a swapped data cable looks like USB");
+	set("0000");
+	CHECK(accessory_usb_cable(), "USB cable not seen after the swap");
 	check_no_edges("USB");
 	memcpy(before, config + FW89_GPIO_AC_RX, sizeof(before));
 	static const char *const levels[] = {"T10T", "0111", "T0T0", "1010", "0111"};
