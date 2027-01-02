@@ -182,6 +182,11 @@ static void on_timer(void *arg) {
 			if (!(r & LINES)) {
 				empty();
 			} else if (!may_be_headset(r)) {
+				/* The stock's USB cable is code 77: all four lines low, read with AC_TX
+				 * high and with no second reading.  Other non-headset accessories leave the
+				 * code empty. */
+				if ((r & 0x0f) == 0x07)
+					code = 0x77;
 				other();
 			} else {
 				take();
@@ -275,10 +280,11 @@ bool accessory_uart_peer(void) {
 }
 
 bool accessory_usb_cable(void) {
-	/* While a USB session owns the connector the detector is parked and the state is USB.
-	 * Report the cable as present then too, or the charge poll stops the worker at once and
-	 * the cable starts it again on its next poll. */
-	return state == USB || (state == OTHER && (code == 0xdd || code == 0x44));
+	/* The stock's USB cable is code 0x77; the DCA-540 data-only cables seen here are 0xDD
+	 * and 0x44.  While a USB session owns the connector the detector is parked and the
+	 * state is USB; report the cable then too, or the charge poll stops the worker at once
+	 * and the cable starts it again on its next poll. */
+	return state == USB || (state == OTHER && (code == 0x77 || code == 0xdd || code == 0x44));
 }
 
 bool accessory_vibra_locked(void) {
@@ -304,9 +310,10 @@ enum accessory_headset accessory_headset(void) {
  * headset whose button is held then reads the same. */
 enum accessory_usb_path accessory_usb_sample(uint32_t lines) {
 	uint32_t high = lines & (ACCESSORY_RX | ACCESSORY_CTS | ACCESSORY_RTS | ACCESSORY_DCD);
-	/* DCA-540: a data-only USB cable, codes 0xDD and 0x44.  It has no charging supply, and its
-	 * lines read like a serial cable's, so the generic sample below would call it
-	 * "a PC's power, no USB cable".  The stock sees it as USB; do the same. */
+	/* The stock's USB cable is code 0x77.  The DCA-540 data-only cables seen here are 0xDD
+	 * and 0x44: they have no charging supply, and their lines read like a serial cable's,
+	 * so the generic sample below would call them "a PC's power, no USB cable".  The stock
+	 * sees them as USB; do the same. */
 	if (accessory_usb_cable())
 		return ACCESSORY_USB_CANDIDATE;
 	return taken || high ? ACCESSORY_USB_WAIT : ACCESSORY_USB_CANDIDATE;
