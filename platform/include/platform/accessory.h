@@ -66,6 +66,10 @@ bool accessory_vibra_locked(void);
    only. */
 bool accessory_uart_peer(void);
 
+/* The connector is the stock's USB cable (code 0x77), or a USB session owns it and the cable
+   still holds AC_RTS low; a DCA-510 serial cable (code 0xCC) and an unplugged cable don't. */
+bool accessory_usb_cable(void);
+
 /* Sample only before handover, while the UART side of the switch is connected. */
 enum accessory_usb_path {
 	ACCESSORY_USB_WAIT,      /* not a USB cable (S75, SGOLD phones), or a serial one */

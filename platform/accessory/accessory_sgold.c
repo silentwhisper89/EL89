@@ -182,6 +182,11 @@ static void on_timer(void *arg) {
 			if (!(r & LINES)) {
 				empty();
 			} else if (!may_be_headset(r)) {
+				/* The stock's USB cable is code 77: all four lines low, read with AC_TX
+				 * high and without a second reading.  Other non-headset accessories leave
+				 * the code empty. */
+				if ((r & 0x0f) == 0x07)
+					code = 0x77;
 				other();
 			} else {
 				take();
@@ -272,6 +277,16 @@ bool accessory_uart_peer(void) {
 	const uint8_t s = state;
 
 	return s != HEADSET && (s != EMPTY || hal_gpio_read(FW89_GPIO_AC_RX));
+}
+
+bool accessory_usb_cable(void) {
+	/* The stock's USB cable is code 77: all four lines low.  During a USB session the
+	 * detector is parked, and the cable still holds RTS low; an unplugged cable or the
+	 * DCA-510 serial cable (code 0xCC) leaves RTS high.  Follow RTS, so the worker stops
+	 * as soon as the cable goes and OBEX can take the UART back. */
+	if (state == USB)
+		return !hal_gpio_read(FW89_GPIO_AC_RTS);
+	return state == OTHER && code == 0x77;
 }
 
 bool accessory_vibra_locked(void) {
