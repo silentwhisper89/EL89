@@ -38,8 +38,6 @@ static const struct settings_key keys[] = {
 static const struct settings_ns usb_ns = {.name = "usb", .id = SETTINGS_NS_USB,
         .version = 1, .keys = keys, .n_keys = sizeof(keys) / sizeof(keys[0])};
 static struct settings *preferences;
-/* Both interfaces, as before: mass-storage-only did not enumerate on the
- * DCA-540.  The USB app can switch ADB off once it shows up. */
 static unsigned preferred = BOTH;
 static bool dirty;
 

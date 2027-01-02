@@ -66,12 +66,6 @@ bool accessory_vibra_locked(void);
    only. */
 bool accessory_uart_peer(void);
 
-/* The connector is a USB data cable (the stock's code 0x77, and the DCA-540 data-only codes
- * 0xDD and 0x44 seen in the field), which supplies no charging current, or a USB session
- * currently owns the connector and the accessory detector is parked.  The DCA-510 serial
- * cable is 0xCC and is not one. */
-bool accessory_usb_cable(void);
-
 /* Sample only before handover, while the UART side of the switch is connected. */
 enum accessory_usb_path {
 	ACCESSORY_USB_WAIT,      /* not a USB cable (S75, SGOLD phones), or a serial one */
