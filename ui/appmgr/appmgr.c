@@ -1852,8 +1852,11 @@ static void collect_other(void) {
 	nmenu = 0;
 	for (unsigned i = 0; i < nbuiltin; i++) {
 		const struct fw89_app_def *def = apps[i].def;
-		if ((def->menu_hidden && strcmp(def->id, "about")) || grid_has_app(def->id) ||
-		        (!strcmp(def->id, "simmenu") && !sim_menu_there))
+		/* The USB app is always available in Other: it is the only place its
+		 * ADB/disk switches can be reached when the PC does not configure ADB. */
+		if (strcmp(def->id, "usb") &&
+		    ((def->menu_hidden && strcmp(def->id, "about")) || grid_has_app(def->id) ||
+		     (!strcmp(def->id, "simmenu") && !sim_menu_there)))
 			continue;
 		unsigned at = nmenu++;
 		for (; at && other_before(def, apps[menu_apps[at - 1]].def); at--)
