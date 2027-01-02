@@ -45,9 +45,9 @@ static void take(const struct bus_msg *m) {
 		ui_notice_show(ui_tr("usb.twice_title"), ui_tr("usb.twice"));
 	if (usb.busy != old.busy)
 		ui_notice_show(ui_tr("usb.busy_title"), ui_tr("usb.busy"));
-	/* Any active USB phase brings the app to the front: with mass storage by
-	 * default a PC can go straight to CONNECTED, without ADB or LISTING. */
-	bool began = usb.phase != old.phase && usb.phase != STORAGED_USB_OFF;
+	bool began = (usb.phase == STORAGED_USB_LISTING && old.phase != usb.phase) ||
+	        (old.phase == STORAGED_USB_OFF &&
+	                (usb.phase == STORAGED_USB_ADB || usb.phase == STORAGED_USB_DISCONNECTED));
 	/* A save of nothing but the PC's own bookkeeping is over at once. */
 	bool saves = usb.phase == STORAGED_USB_SAVING && usb.writes && !(old.phase == usb.phase && old.writes);
 	show = (show || began || saves) && usb.phase != STORAGED_USB_OFF;
@@ -74,11 +74,6 @@ void ui_usb_in(const struct bus_msg *m) {
 uint32_t ui_usb_tick(void) {
 	if (UI_SHELL_ONLY)
 		return UI_TICK_NONE;
-	/* A missed show message must not leave the USB controls unreachable. */
-	/* USB controls belong in front even when the app is already running in
-	 * the background; open_app() brings a running app back. */
-	if (usb.phase != STORAGED_USB_OFF && usb.phase != STORAGED_USB_DISCONNECTED)
-		show = true;
 	/* The progress of a change to the apps stays in front. */
 	if (show && !store_busy()) {
 		show = false;

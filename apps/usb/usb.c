@@ -205,7 +205,5 @@ const struct fw89_app_def fw89_app_usb = {
         .resume = resumed,
         .pause = paused,
         .destroy = paused,
-        /* Hidden from the grid, but collect_other keeps it in Other and
-         * ui/sdk/usb.c auto-shows it while USB is active. */
         .menu_hidden = true,
 };
