@@ -40,8 +40,8 @@ Deliberate differences from the stock:
   or one of those with the button's line). A data cable pulls all three low, so the console stays.
 - **AC_RX isn't watched**, because the UART owns it. An accessory that moves only AC_RX (a boot box)
   isn't noticed until something reads the lines.
-- **Types.** Only the headsets are told apart; anything else is "other", without the stock's extra
-  steps for a TTY or a USB cable.
+- **Types.** The headsets and the stock's USB cable code are told apart; anything else is "other",
+  without the stock's extra steps for a TTY.
 - **The charge supply is left alone.** FW89's charging code decides about it
   ([sgold-s66-charging.md](sgold-s66-charging.md)).
 - **After five readings without a headset's code** FW89 waits for the accessory to go. The stock reads

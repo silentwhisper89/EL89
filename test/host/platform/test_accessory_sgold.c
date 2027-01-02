@@ -257,6 +257,7 @@ static void usb(void) {
 	CHECK(accessory_usb_sample(accessory_lines()) == ACCESSORY_USB_CANDIDATE, "USB at once");
 	run(1000);
 	tx_lows = 0;
+	CHECK(accessory_usb_cable(), "USB cable 77 is not recognised");
 	CHECK(uart && accessory_usb_sample(accessory_lines()) == ACCESSORY_USB_CANDIDATE && accessory_usb_confirm(), "USB");
 	accessory_usb_session(true);
 	check_no_edges("USB");
