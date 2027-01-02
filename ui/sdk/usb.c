@@ -45,9 +45,9 @@ static void take(const struct bus_msg *m) {
 		ui_notice_show(ui_tr("usb.twice_title"), ui_tr("usb.twice"));
 	if (usb.busy != old.busy)
 		ui_notice_show(ui_tr("usb.busy_title"), ui_tr("usb.busy"));
-	bool began = (usb.phase == STORAGED_USB_LISTING && old.phase != usb.phase) ||
-	        (old.phase == STORAGED_USB_OFF &&
-	                (usb.phase == STORAGED_USB_ADB || usb.phase == STORAGED_USB_DISCONNECTED));
+	/* Any active USB phase brings the app to the front: with mass storage by
+	 * default a PC can go straight to CONNECTED, without ADB or LISTING. */
+	bool began = usb.phase != old.phase && usb.phase != STORAGED_USB_OFF;
 	/* A save of nothing but the PC's own bookkeeping is over at once. */
 	bool saves = usb.phase == STORAGED_USB_SAVING && usb.writes && !(old.phase == usb.phase && old.writes);
 	show = (show || began || saves) && usb.phase != STORAGED_USB_OFF;
