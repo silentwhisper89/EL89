@@ -205,5 +205,6 @@ const struct fw89_app_def fw89_app_usb = {
         .resume = resumed,
         .pause = paused,
         .destroy = paused,
-        .menu_hidden = true,
+        /* Reachable by hand: on a data-only DCA-540 the auto-show may not run. */
+        .menu_hidden = false,
 };
