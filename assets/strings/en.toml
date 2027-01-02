@@ -2629,6 +2629,13 @@ themes = "Themes"
 icons = "Icon packs"
 url = "Store URL"
 url_reset = "Reset URL"
+auto_check = "Update checks"
+auto_off = "Off"
+auto_every = { one = "Every {n} hour", other = "Every {n} hours" }
+auto_fw = "Firmware update:"
+auto_apps = { one = "{n} app update available", other = "{n} app updates available" }
+installed = "Installed"
+update = "Update"
 url_invalid = "Enter a valid HTTPS store address."
 request_long = "Store request is too long."
 stable = "Stable"

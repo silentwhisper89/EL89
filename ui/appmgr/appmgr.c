@@ -3350,6 +3350,14 @@ void ui_appmgr_init(void) {
 	if (fw89_release_enabled())
 		retry_timer = fw89_timer_start(NULL, 12000, false, resume_update, NULL);
 #endif
+	/* The Store checks for firmware and app updates every configured period. It runs
+	   behind the launcher, with no screen in front; its own setting can close it. */
+	if (!ui_app_running("market") && ui_app_background("market") == 0) {
+		struct fw89_app *market = ui_app_running("market");
+
+		if (market && market->def->open)
+			market->def->open(market, "background");
+	}
 }
 
 /* --- ui-bench ------------------------------------------------------------------------------- */

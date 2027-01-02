@@ -10,7 +10,7 @@ packages, the Store and a few extras.
 The current source tree is **API 0.106 / firmware 0.89.0** (413 SDK functions). The EL71 image
 is 6,460,160 bytes (82.1 % of the firmware region).
 
-- 0.89.0 shows **screenshots inside Store cards** and adds **SGOLD 132×176 / 130×130** theme targets.
+- 0.89.0 checks for firmware and app updates in the background every 2 hours by default, shows **screenshots inside Store cards** and adds **SGOLD 132×176 / 130×130** theme targets.
 - 0.88.9 adds **Flashlight** and **Screenshot** to Settings → Keyboard → Keys.
 - 0.88.8 puts **EL89** in About phone and ships **Telegram 1.1** with the built-in
   Auto/Custom/Off proxy.
